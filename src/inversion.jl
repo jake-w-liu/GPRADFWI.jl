@@ -352,11 +352,12 @@ function run_fwi(config::FDTDConfig,
         n_backtracks = 0
 
         ls_success = false
-        for _ in 1:20
+        for trial in 1:20
             if f_new <= f_val + c1_armijo * alpha * dg
                 ls_success = true
                 break
             end
+            trial == 20 && break
             alpha *= 0.5
             n_backtracks += 1
             x_trial = x .+ alpha .* direction
@@ -795,7 +796,7 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
         n_backtracks = 0
 
         ls_success = false
-        for _ in 1:20
+        for trial in 1:20
             # Sufficient decrease along the realized, bound-projected step
             # (SPG-style). dot(grad, x_trial - x) equals alpha*dg when no bound
             # is active, but correctly discounts components pinned at a bound, so
@@ -809,6 +810,7 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                 ls_success = true
                 break
             end
+            trial == 20 && break
             alpha *= 0.5
             n_backtracks += 1
             x_trial = clamp.(x .+ alpha .* direction, lb_vec, ub_vec)
