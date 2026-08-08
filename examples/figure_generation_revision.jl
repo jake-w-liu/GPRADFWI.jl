@@ -1,7 +1,7 @@
 # figure_generation_revision.jl — Generate figures for revision experiments
 #
 # New figures for C1 (dispersive vs. non-dispersive) and M1 (noise robustness):
-#   1. fig_results_dispersive_comparison_convergence.pdf  — Convergence overlay
+#   1. (dispersive-vs-non-dispersive convergence: see figure_generation_m1_m3.jl)
 #   2. fig_results_dispersive_comparison_1d.pdf           — 1D reconstruction overlay
 #   3. fig_results_dispersive_comparison_2d.pdf           — 2D reconstruction (non-dispersive)
 #   4. fig_results_noise_robustness_1d.pdf                — 1D reconstruction at 3 SNR levels
@@ -18,8 +18,26 @@ const IEEE_SINGLE_COL_W = 504
 const IEEE_SINGLE_COL_H = 360
 const IEEE_DOUBLE_COL_W = 1008
 
-datadir = joinpath(@__DIR__, "..", "..", "paper", "data")
-figdir  = joinpath(@__DIR__, "..", "..", "paper", "figs")
+# NOTE ON COLORBAR TITLES: these are plain text with Plotly's <sub> markup,
+# deliberately NOT MathJax. A MathJax colorbar title ignores its font size and
+# will not rotate with side="right", so it renders horizontally at roughly 3 pt
+# on a third-column panel. Plain text honours both the size and the rotation,
+# and <sub> gives the same notation. Axis labels and legends keep MathJax --
+# they honour size and orientation correctly.
+# Decade-only tick labels with power-of-ten formatting on logarithmic axes.
+# Plotly's SI-prefix defaults ("10k", "1M") are not journal notation.
+function _log_ticks!(fig; x::Bool=false, y::Bool=false)
+    if x
+        relayout!(fig, xaxis_exponentformat="power", xaxis_showexponent="all", xaxis_dtick=1)
+    end
+    if y
+        relayout!(fig, yaxis_exponentformat="power", yaxis_showexponent="all", yaxis_dtick=1)
+    end
+    return fig
+end
+
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
+figdir  = get(ENV, "GPR_FIGDIR", joinpath(@__DIR__, "..", "..", "paper", "figs"))
 mkpath(figdir)
 
 # Helper to read CSV
@@ -60,38 +78,10 @@ end
 # C1: Dispersive vs. Non-Dispersive Comparison
 # ══════════════════════════════════════════════════════════════════════════
 
-# Figure C1a: Convergence comparison
-println("Generating fig_results_dispersive_comparison_convergence.pdf ...")
-conv_disp = joinpath(datadir, "fwi_large_convergence.csv")
-conv_nondisp = joinpath(datadir, "fwi_nondispersive_convergence.csv")
-
-if isfile(conv_disp) && isfile(conv_nondisp)
-    raw_d = read_csv(conv_disp)
-    raw_n = read_csv(conv_nondisp)
-
-    iter_d = Float64.(raw_d[:, 1])
-    loss_d = Float64.(raw_d[:, 2])
-    iter_n = Float64.(raw_n[:, 1])
-    loss_n = Float64.(raw_n[:, 2])
-
-    fig_cc = plot_scatter(iter_d, loss_d;
-        xlabel="Iteration", ylabel="Regularized Objective",
-        mode="lines+markers", color=COLORS[1], dash=DASHES[1],
-        legend="Dispersive FWI", linewidth=2, marker_size=4,
-        yscale="log")
-
-    plot_scatter!(fig_cc, iter_n, loss_n;
-        color=COLORS[2], dash=DASHES[2], mode="lines+markers",
-        legend="Non-dispersive FWI", linewidth=2, marker_size=4)
-
-    # Legend: topright is least obstructive because both convergence traces drop away from that corner.
-    set_legend!(fig_cc; position=:topright)
-    savefig(fig_cc, joinpath(figdir, "fig_results_dispersive_comparison_convergence.pdf");
-            width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
-    println("  Saved fig_results_dispersive_comparison_convergence.pdf")
-else
-    println("  SKIPPED (data not found)")
-end
+# Figure C1a (dispersive vs non-dispersive convergence) is produced by
+# figure_generation_m1_m3.jl, which draws the three-way comparison
+# (dispersive, non-dispersive eps_s, non-dispersive eps_inf) that the
+# manuscript reports. Generating a two-trace version here would overwrite it.
 
 # Figure C1b: 1D reconstruction comparison
 println("Generating fig_results_dispersive_comparison_1d.pdf ...")
@@ -109,7 +99,7 @@ if isfile(recon_disp) && isfile(recon_nondisp)
     eps_init = Float64.(raw_d[:, 3])
 
     fig_cr = plot_scatter(depth, eps_true;
-        xlabel="Depth [cm]", ylabel="Relative Permittivity (eps_inf)",
+        xlabel="Depth [cm]", ylabel=raw"$\varepsilon_\infty\;[-]$",
         mode="lines", color=COLORS[1], dash=DASHES[1],
         legend="True", linewidth=2)
 
@@ -159,6 +149,7 @@ if isfile(recon_2d_nondisp)
         colorscale="Viridis", zrange=[zmin, zmax],
         equalar=true,
         yrange=[maximum(y_n), minimum(y_n)])
+    fig_n2d.data[1].colorbar = attr(title=attr(text="ε<sub>∞</sub> [-]", side="right", font=attr(size=12)))
     savefig(fig_n2d, joinpath(figdir, "fig_results_reconstruction_2d_nondispersive.pdf");
             width=336, height=IEEE_SINGLE_COL_H)
     println("  Saved fig_results_reconstruction_2d_nondispersive.pdf")
@@ -193,7 +184,7 @@ if has_multiseed_recon
     eps_clean = Float64.(raw_ref[:, 4])
 
     fig_nr = plot_scatter(depth, eps_true;
-        xlabel="Depth [cm]", ylabel="Relative Permittivity (eps_inf)",
+        xlabel="Depth [cm]", ylabel=raw"$\varepsilon_\infty\;[-]$",
         mode="lines", color=COLORS[1], dash=DASHES[1],
         legend="True", linewidth=2)
 
@@ -224,7 +215,7 @@ elseif isfile(recon_clean) && any_noisy
     eps_true = Float64.(raw_c[:, 2])
 
     fig_nr = plot_scatter(depth, eps_true;
-        xlabel="Depth [cm]", ylabel="Relative Permittivity (eps_inf)",
+        xlabel="Depth [cm]", ylabel=raw"$\varepsilon_\infty\;[-]$",
         mode="lines", color=COLORS[1], dash=DASHES[1],
         legend="True", linewidth=2)
 
@@ -286,6 +277,7 @@ if has_multiseed_conv
         end
     end
 
+    _log_ticks!(fig_nc; y=true)
     # Legend: topright is least obstructive because the log-scale curves occupy the lower-left trend region.
     set_legend!(fig_nc; position=:topright)
     savefig(fig_nc, joinpath(figdir, "fig_results_noise_robustness_convergence.pdf");
@@ -314,6 +306,7 @@ elseif isfile(conv_clean) && any_noisy_conv
         end
     end
 
+    _log_ticks!(fig_nc; y=true)
     # Legend: topright is least obstructive because the log-scale curves occupy the lower-left trend region.
     set_legend!(fig_nc; position=:topright)
     savefig(fig_nc, joinpath(figdir, "fig_results_noise_robustness_convergence.pdf");

@@ -90,6 +90,45 @@ const MP = GPRADFWI
         @test maximum(abs, trace) > 0.0
     end
 
+    @testset "multipole input contracts fail closed" begin
+        config = multipole_test_config(nx=20, ny=18, nt=4)
+        nx, ny = config.nx, config.ny
+        eps_inf = fill(4.0, nx, ny)
+        sigma = zeros(nx, ny)
+        medium = MP.MultiPoleDebyeMedium(fill(1.0, nx, ny, 1),
+                                          fill(1e-9, nx, ny, 1))
+        source = zeros(config.nt)
+        observed = zeros(config.nt, length(config.rx_ix))
+        mask = falses(nx, ny)
+        mask[nx ÷ 2, ny ÷ 2] = true
+
+        @test_throws DimensionMismatch MP.multipole_forward_misfit_eps(
+            [4.0, 5.0], config, observed, source, eps_inf, medium, sigma, mask)
+        @test_throws DimensionMismatch MP.multipole_forward_misfit_eps(
+            [4.0], config, observed[1:end-1, :], source,
+            eps_inf, medium, sigma, mask)
+        @test_throws DimensionMismatch MP.multipole_forward_misfit_eps(
+            [4.0], config, observed, source, eps_inf, medium, sigma,
+            falses(nx - 1, ny))
+        @test_throws DimensionMismatch MP.run_forward_multipole!(
+            config, eps_inf, medium, sigma, zeros(config.nt + 1))
+
+        invalid_eps = copy(eps_inf)
+        invalid_eps[1, 1] = NaN
+        @test_throws DomainError MP.run_forward_multipole!(
+            config, invalid_eps, medium, sigma, source)
+        invalid_sigma = copy(sigma)
+        invalid_sigma[1, 1] = -1.0
+        @test_throws DomainError MP.run_forward_multipole!(
+            config, eps_inf, medium, invalid_sigma, source)
+
+        medium.tau[1, 1, 1] = 0.0
+        @test_throws DomainError MP.run_forward_multipole!(
+            config, eps_inf, medium, sigma, source)
+        @test_throws ArgumentError MP.discrete_debye_susceptibility(
+            [0.0], [NaN], 1.0, 1e-12)
+    end
+
     @testset "Enzyme directional derivative matches central FD" begin
         config = multipole_test_config(nx=24, ny=20, nt=240)
         nx, ny = config.nx, config.ny

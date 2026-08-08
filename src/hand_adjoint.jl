@@ -22,6 +22,7 @@ struct HandAdjointTape
 end
 
 function HandAdjointTape(config::FDTDConfig)
+    _validate_config(config)
     nx, ny, nt = config.nx, config.ny, config.nt
     p = config.cpml.npml
     ns = nt + 1
@@ -43,6 +44,7 @@ This excludes Julia array headers, receiver data, coefficients, and reverse
 scratch arrays.
 """
 function hand_adjoint_store_all_bytes(config::FDTDConfig)
+    _validate_config(config)
     nx, ny, nt = config.nx, config.ny, config.nt
     p = config.cpml.npml
     values_per_state = 4 * nx * ny + 4 * p * ny + 4 * nx * p
@@ -71,14 +73,7 @@ function run_forward_hand_tape(config::FDTDConfig,
     p = config.cpml.npml
     si, sj = config.source.ix, config.source.iy
 
-    @assert size(eps_inf) == (nx, ny) "eps_inf size mismatch"
-    @assert size(deps) == (nx, ny) "deps size mismatch"
-    @assert size(tau) == (nx, ny) "tau size mismatch"
-    @assert size(sigma) == (nx, ny) "sigma size mismatch"
-    @assert length(src_waveform) == nt "source length mismatch"
-    @assert length(config.rx_ix) == length(config.rx_iy) "receiver size mismatch"
-    @assert 0 <= p < min(nx, ny) "invalid CPML thickness"
-    @assert 2 <= si <= nx - 1 && 2 <= sj <= ny - 1 "source must be an updated E node"
+    _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
 
     dc = init_debye_coeffs(eps_inf, deps, tau, sigma, dt, nx, ny)
     cpml = init_cpml(config)
@@ -224,8 +219,10 @@ function hand_adjoint_gradient(config::FDTDConfig,
     si, sj = config.source.ix, config.source.iy
     nrx = length(config.rx_ix)
 
-    @assert size(obs_data) == (nt, nrx) "observed-data size mismatch"
-    @assert size(param_mask) == (nx, ny) "parameter-mask size mismatch"
+    size(obs_data) == (nt, nrx) ||
+        throw(DimensionMismatch("obs_data must have size ($(nt), $(nrx)); got $(size(obs_data))"))
+    size(param_mask) == (nx, ny) ||
+        throw(DimensionMismatch("param_mask must have size ($(nx), $(ny)); got $(size(param_mask))"))
 
     syn, tape = run_forward_hand_tape(config, eps_inf, deps, tau, sigma, src_waveform)
     dc = init_debye_coeffs(eps_inf, deps, tau, sigma, dt, nx, ny)
@@ -297,8 +294,13 @@ function hand_adjoint_gradient(config::FDTDConfig,
             lPold[i, j] = dc.c1[i, j] * lp + dc.cp[i, j] * le
 
             # c1 and c2 are independent of eps_inf when deps/tau are fixed.
-            denom = eps0 * eps_inf[i, j] + dc.c2[i, j] + sigma[i, j] * dt / 2.0
-            numer = eps0 * eps_inf[i, j] - sigma[i, j] * dt / 2.0
+            # Match the forward init_debye_coeffs effective permittivity in every
+            # branch: the zero-relaxation pole (tau=0, deps!=0) folds deps into the
+            # effective permittivity, whereas the Debye branch carries it in c2.
+            eff = (tau[i, j] == 0.0 && deps[i, j] != 0.0) ?
+                   eps_inf[i, j] + deps[i, j] : eps_inf[i, j]
+            denom = eps0 * eff + dc.c2[i, j] + sigma[i, j] * dt / 2.0
+            numer = eps0 * eff - sigma[i, j] * dt / 2.0
             inv_denom2 = 1.0 / (denom * denom)
             dca = eps0 * (denom - numer) * inv_denom2
             dcb = -eps0 * dt * inv_denom2
@@ -430,7 +432,9 @@ function hand_adjoint_gradient(params_flat::Vector{Float64},
                                sigma::Matrix{Float64},
                                param_mask::AbstractMatrix{Bool};
                                diagnostics::Bool=false)
-    @assert length(params_flat) == count(param_mask) "parameter count mismatch"
+    expected_params = count(param_mask)
+    length(params_flat) == expected_params ||
+        throw(DimensionMismatch("parameter vector must have length $expected_params; got $(length(params_flat))"))
     eps_inf = copy(eps_inf_bg)
     k = 0
     @inbounds for j in axes(param_mask, 2), i in axes(param_mask, 1)

@@ -23,6 +23,7 @@ Pre-compute the source time series for all time steps.
 Returns a vector of length config.nt.
 """
 function create_source(config::FDTDConfig)
+    _validate_config(config)
     src = Vector{Float64}(undef, config.nt)
     for n in 1:config.nt
         t = (n - 0.5) * config.dt  # half-step offset for Ez update

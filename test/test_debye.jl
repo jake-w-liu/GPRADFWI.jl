@@ -142,17 +142,19 @@
 
     # ── Category E: Error handling ────────────────────────────────────────
 
-    @testset "Dimension assertions" begin
+    @testset "Input validation" begin
         dt = 1e-11
-        # Wrong-sized arrays should trigger assertion
-        @test_throws AssertionError init_debye(
+        @test_throws DimensionMismatch init_debye(
             fill(1.0, 3, 3), fill(0.0, 2, 3), fill(0.0, 3, 3), fill(0.0, 3, 3),
             dt, 3, 3
         )
-        # Negative dt should trigger assertion
-        @test_throws AssertionError init_debye(
+        @test_throws ArgumentError init_debye(
             fill(1.0, 2, 2), fill(0.0, 2, 2), fill(0.0, 2, 2), fill(0.0, 2, 2),
             -1e-11, 2, 2
+        )
+        @test_throws ArgumentError init_debye(
+            fill(1.0, 2, 2), fill(0.0, 2, 2), fill(0.0, 2, 2), fill(0.0, 2, 2),
+            Inf, 2, 2
         )
     end
 
@@ -201,4 +203,6 @@ end
         eps_inf, deps, fill(-1e-9, 1, 1), sigma, dt, 1, 1)
     @test_throws DomainError GPRADFWI.init_debye_coeffs(
         eps_inf, deps, tau, fill(-1e-3, 1, 1), dt, 1, 1)
+    @test_throws DomainError GPRADFWI.init_debye_coeffs(
+        eps_inf, fill(-1.0, 1, 1), tau, sigma, dt, 1, 1)
 end

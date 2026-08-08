@@ -28,6 +28,57 @@ import PlotlySupply: savefig
 using DelimitedFiles
 using Printf
 
+# NOTE ON COLORBAR TITLES: these are plain text with Plotly's <sub> markup,
+# deliberately NOT MathJax. A MathJax colorbar title ignores its font size and
+# will not rotate with side="right", so it renders horizontally at roughly 3 pt
+# on a third-column panel. Plain text honours both the size and the rotation,
+# and <sub> gives the same notation. Axis labels and legends keep MathJax --
+# they honour size and orientation correctly.
+# --- Shared map styling (matches the revision figure convention) -------------
+# Journal font + white background + right margin wide enough for a right-side
+# colorbar title (MathJax renders here only when the margin does not clip it).
+# Margins scale with font so larger-font panels (single-column subfigures at
+# fontsize=24) do not clip their axis titles/ticks. Base margins are for size 12.
+_map_margins(fontsize::Int) = (
+    l = round(Int, 72 * (0.5 + 0.5 * fontsize / 12)),
+    r = round(Int, 82 * (0.5 + 0.5 * fontsize / 12)),
+    t = round(Int, 36 * (0.5 + 0.5 * fontsize / 12)),
+    b = round(Int, 62 * (0.5 + 0.5 * fontsize / 12)),
+)
+
+function _style_map!(fig; fontsize::Int=12)
+    m = _map_margins(fontsize)
+    relayout!(fig,
+        font=attr(family="Times New Roman, Times, serif", size=fontsize, color="#2F3437"),
+        paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
+        margin=attr(l=m.l, r=m.r, t=m.t, b=m.b))
+    return fig
+end
+
+# Decade-only tick labels with power-of-ten formatting on logarithmic axes.
+# Plotly's default SI-prefix labels ("10k", "1M", "100n") and its minor-tick
+# numerals are not journal notation; this renders 10^3, 10^4, ... instead.
+function _log_ticks!(fig; x::Bool=false, y::Bool=false)
+    if x
+        relayout!(fig, xaxis_exponentformat="power", xaxis_showexponent="all", xaxis_dtick=1)
+    end
+    if y
+        relayout!(fig, yaxis_exponentformat="power", yaxis_showexponent="all", yaxis_dtick=1)
+    end
+    return fig
+end
+
+# Figure height that makes a same-unit map fill the canvas at equal aspect
+# (no blank band): plot-area aspect is matched to the true domain aspect, using
+# the same margins _style_map! applies for the given font size.
+function _map_height(x, y; width::Int=504, fontsize::Int=12)
+    m = _map_margins(fontsize)
+    plot_w = width - m.l - m.r
+    aspect = (maximum(x) - minimum(x)) / (maximum(y) - minimum(y))
+    plot_h = plot_w / aspect
+    return round(Int, plot_h + m.t + m.b)
+end
+
 # IEEE figure constants (colorblind-safe Wong palette)
 const COLORS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7"]
 const DASHES = ["solid", "dash", "dashdot", "dot"]
@@ -35,8 +86,17 @@ const IEEE_SINGLE_COL_W = 504   # 3.5in at 144 DPI
 const IEEE_SINGLE_COL_H = 360   # ~2.5in at 144 DPI
 const IEEE_DOUBLE_COL_W = 1008  # 7.0in at 144 DPI
 
-datadir = joinpath(@__DIR__, "..", "..", "paper", "data")
-figdir  = joinpath(@__DIR__, "..", "..", "paper", "figs")
+# Panels placed three-across via \subfloat at 0.33\columnwidth. A vector panel
+# is rescaled to its target width on the page, so the on-page type size is
+# fontsize * (target width) / (export width). With a 6.5in text column the
+# target is 154 pt, so this pair lands near 9 pt — above the 8 pt floor —
+# while the doubled canvas keeps the plot area from being crowded out by the
+# correspondingly larger margins.
+const THIRD_PANEL_W = 672
+const THIRD_PANEL_FONT = 40
+
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
+figdir  = get(ENV, "GPR_FIGDIR", joinpath(@__DIR__, "..", "..", "paper", "figs"))
 mkpath(figdir)
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -56,7 +116,7 @@ nrx = size(raw, 2) - 1
 trace_ids = round.(Int, range(1, nrx, length=5))
 
 fig1 = plot_scatter(time_ns, Float64.(raw[:, trace_ids[1]+1]);
-    xlabel="Time [ns]", ylabel="Ez [V/m]",
+    xlabel="Time [ns]", ylabel=raw"$E_z\;[\mathrm{a.u.}]$",
     mode="lines", color=COLORS[1], dash=DASHES[1],
     legend="Rx $(trace_ids[1])", linewidth=2)
 
@@ -96,20 +156,23 @@ delta_eps_sub = delta_eps[mask]
 fig2 = plot_scatter(depth_sub .* 100, eps_inf_sub;
     xlabel="Depth [cm]", ylabel="Relative Permittivity",
     mode="lines", color=COLORS[1], dash=DASHES[1],
-    legend="eps_inf", linewidth=2)
+    legend=raw"$\varepsilon_\infty$", linewidth=2)
 
 plot_scatter!(fig2, depth_sub .* 100, delta_eps_sub;
     color=COLORS[2], dash=DASHES[2], mode="lines",
-    legend="delta_eps", linewidth=2)
+    legend=raw"$\Delta\varepsilon$", linewidth=2)
 
 # Total static permittivity
 eps_s_sub = eps_inf_sub .+ delta_eps_sub
 plot_scatter!(fig2, depth_sub .* 100, eps_s_sub;
     color=COLORS[3], dash=DASHES[3], mode="lines",
-    legend="eps_s = eps_inf + delta_eps", linewidth=2)
+    legend=raw"$\varepsilon_s=\varepsilon_\infty+\Delta\varepsilon$", linewidth=2)
 
-# Legend: topright is least obstructive because layer transitions occupy the lower and mid-depth profile.
-set_legend!(fig2; position=:topright)
+# Legend: bottomright is least obstructive. Three flat profiles span the deep
+# half, so any right-side box grazes one of them; the deep low-permittivity
+# corner costs only a flat segment, whereas topright covers the static-
+# permittivity line right where the anomaly step is read.
+set_legend!(fig2; position=:bottomright)
 savefig(fig2, joinpath(figdir, "fig_results_material_profile.pdf");
         width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
 println("  Saved fig_results_material_profile.pdf")
@@ -168,8 +231,9 @@ if isfile(conv_file_fwi)
     fig4 = plot_scatter(iters, loss_vals;
         xlabel="Iteration", ylabel="Regularized Objective",
         mode="lines+markers", color=COLORS[1], dash=DASHES[1],
-        legend="Loss", linewidth=2, marker_size=4,
+        legend=raw"$\mathcal{J}_{\mathrm{reg}}$", linewidth=2, marker_size=4,
         yscale="log")
+    _log_ticks!(fig4; y=true)
 
     # Legend: topright is least obstructive because the single loss trace leaves the upper-right log panel sparse.
     set_legend!(fig4; position=:topright)
@@ -197,7 +261,7 @@ if isfile(recon1d_file_fwi)
     eps_est     = Float64.(raw_r[:, 4])
 
     fig5 = plot_scatter(depth_cm, eps_true;
-        xlabel="Depth [cm]", ylabel="Relative Permittivity (eps_inf)",
+        xlabel="Depth [cm]", ylabel=raw"$\varepsilon_\infty\;[-]$",
         mode="lines", color=COLORS[1], dash=DASHES[1],
         legend="True", linewidth=2)
 
@@ -209,8 +273,10 @@ if isfile(recon1d_file_fwi)
         color=COLORS[3], dash=DASHES[3], mode="lines",
         legend="Initial", linewidth=2)
 
-    # Legend: topright is least obstructive because profile changes occur mainly at depth transitions below it.
-    set_legend!(fig5; position=:topright)
+    # Legend: topleft is least obstructive. The anomaly plateau and the
+    # reconstructed peak occupy the upper-right; the shallow depths carry only
+    # the background value, leaving the upper-left corner empty.
+    set_legend!(fig5; position=:topleft)
     savefig(fig5, joinpath(figdir, "fig_results_fwi_reconstruction_1d.pdf");
             width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
     println("  Saved fig_results_fwi_reconstruction_1d.pdf")
@@ -266,8 +332,10 @@ if isfile(mat2d_file)
         colorscale="Viridis",
         equalar=true,
         yrange=[maximum(y_mat_cm), minimum(y_mat_cm)])  # depth increases downward
+    fig6.data[1].colorbar = attr(title=attr(text="ε<sub>∞</sub> [-]", side="right", font=attr(size=12)))
+    _style_map!(fig6)
     savefig(fig6, joinpath(figdir, "fig_results_material_map_2d.pdf");
-            width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
+            width=IEEE_SINGLE_COL_W, height=_map_height(x_mat .* 100.0, y_mat_cm))
     println("  Saved fig_results_material_map_2d.pdf")
 else
     println("  SKIPPED (data not found: $mat2d_file)")
@@ -308,9 +376,11 @@ for (k, fname) in enumerate(snap_files)
             equalar=true,
             yrange=[maximum(y_s_cm), minimum(y_s_cm)],
             title="t = $(snap_times[k]) ns")
+        fig_snap.data[1].colorbar = attr(title=attr(text="E<sub>z</sub> [a.u.]", side="right", font=attr(size=24)))
+        _style_map!(fig_snap; fontsize=24)
         outname = @sprintf("fig_results_field_snapshot_t%02dns.pdf", snap_times[k])
         savefig(fig_snap, joinpath(figdir, outname);
-                width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
+                width=IEEE_SINGLE_COL_W, height=_map_height(x_s .* 100.0, y_s_cm; fontsize=24))
         println("  Saved $outname")
     else
         println("  SKIPPED (data not found: $fpath)")
@@ -344,6 +414,8 @@ if isfile(bscan_axes_file) && isfile(bscan_file)
         colorscale="RdBu",
         zrange=[-bmax, bmax],
         yrange=[maximum(time_ns), 0.0])  # time increases downward
+    fig8.data[1].colorbar = attr(title=attr(text="E<sub>z</sub> [a.u.]", side="right", font=attr(size=12)))
+    _style_map!(fig8)
     savefig(fig8, joinpath(figdir, "fig_results_bscan_heatmap.pdf");
             width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
     println("  Saved fig_results_bscan_heatmap.pdf")
@@ -378,9 +450,12 @@ if isfile(recon_true_file) && isfile(recon_init_file) && isfile(recon_est_file)
             colorscale="Viridis", zrange=[zmin, zmax],
             equalar=true,
             yrange=[maximum(y_v), minimum(y_v)])
+        fig_r.data[1].colorbar = attr(title=attr(text="ε<sub>∞</sub> [-]", side="right", font=attr(size=THIRD_PANEL_FONT)))
+        _style_map!(fig_r; fontsize=THIRD_PANEL_FONT)
         outname = "fig_results_fwi_reconstruction_2d_$(label).pdf"
         savefig(fig_r, joinpath(figdir, outname);
-                width=336, height=IEEE_SINGLE_COL_H)
+                width=THIRD_PANEL_W,
+                height=_map_height(x_v, y_v; width=THIRD_PANEL_W, fontsize=THIRD_PANEL_FONT))
         println("  Saved $outname")
     end
 else
@@ -400,8 +475,10 @@ if isfile(grad_sens_file)
         colorscale="Viridis",
         equalar=true,
         yrange=[maximum(y_g), minimum(y_g)])
+    fig10.data[1].colorbar = attr(title=attr(text="|∇<sub>m</sub>J| [a.u.]", side="right", font=attr(size=12)))
+    _style_map!(fig10)
     savefig(fig10, joinpath(figdir, "fig_results_gradient_sensitivity.pdf");
-            width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
+            width=IEEE_SINGLE_COL_W, height=_map_height(x_g, y_g))
     println("  Saved fig_results_gradient_sensitivity.pdf")
 else
     println("  SKIPPED (data not found: $grad_sens_file)")

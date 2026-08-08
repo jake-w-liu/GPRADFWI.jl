@@ -229,7 +229,7 @@ The forward solver implements the standard Yee FDTD scheme for 2D TM-mode Maxwel
 
 Enzyme operates at the LLVM compiler level, transforming the compiled forward solver into its reverse-mode adjoint. This differentiates through the entire time-stepping loop---including Debye ADE updates, CPML boundary updates, and source injection---without hand-derived adjoint equations. Changing the forward physics (e.g., adding multi-pole Debye or Cole-Cole dispersion) requires only modifying the forward solver; the AD gradient follows automatically.
 
-The L-BFGS optimizer uses a memory depth of 5, Armijo backtracking line search, safeguarded descent direction checks, and best-iterate tracking. Tikhonov smoothness regularization penalizes spatial gradients of the parameter field, with the regularization gradient computed analytically (discrete Laplacian).
+The L-BFGS optimizer uses a memory depth of 5, Armijo backtracking, safeguarded descent checks, and projected bounds in the multi-source driver. Returned models are the final adopted iterates represented by the last loss-history entries. Tikhonov smoothness regularization penalizes spatial gradients of the parameter field, with its gradient computed analytically as a discrete Laplacian.
 
 ## License
 

@@ -72,10 +72,25 @@ function init_multipole_coeffs(eps_inf::Matrix{Float64},
                                dt::Float64,
                                nx::Int,
                                ny::Int)
-    @assert size(eps_inf) == (nx, ny) "eps_inf size mismatch"
-    @assert size(sigma) == (nx, ny) "sigma size mismatch"
-    @assert size(medium.deps, 1) == nx && size(medium.deps, 2) == ny "pole-map size mismatch"
-    @assert dt > 0.0 "dt must be positive"
+    expected_size = (nx, ny)
+    size(eps_inf) == expected_size || throw(DimensionMismatch("eps_inf must have size $expected_size; got $(size(eps_inf))"))
+    size(sigma) == expected_size || throw(DimensionMismatch("sigma must have size $expected_size; got $(size(sigma))"))
+    (size(medium.deps, 1), size(medium.deps, 2)) == expected_size || throw(DimensionMismatch("pole maps must have first two dimensions $expected_size; got $(size(medium.deps))"))
+    isfinite(dt) && dt > 0.0 || throw(ArgumentError("dt must be finite and positive"))
+
+    for k in eachindex(eps_inf, sigma)
+        ei = eps_inf[k]
+        sg = sigma[k]
+        isfinite(ei) && ei > 0.0 || throw(DomainError(ei, "eps_inf must be finite and positive"))
+        isfinite(sg) && sg >= 0.0 || throw(DomainError(sg, "sigma must be finite and nonnegative"))
+    end
+    for k in eachindex(medium.deps, medium.tau)
+        de = medium.deps[k]
+        ta = medium.tau[k]
+        isfinite(de) && de >= 0.0 || throw(DomainError(de, "Debye strengths must be finite and nonnegative"))
+        isfinite(ta) && ta >= 0.0 || throw(DomainError(ta, "relaxation times must be finite and nonnegative"))
+        de == 0.0 || ta > 0.0 || throw(DomainError(ta, "every active pole must have tau > 0"))
+    end
 
     npoles = size(medium.deps, 3)
     c1 = Array{Float64,3}(undef, nx, ny, npoles)
@@ -125,15 +140,16 @@ function discrete_debye_susceptibility(deps::AbstractVector{<:Real},
                                        omega::Real,
                                        dt::Real)
     length(deps) == length(tau) || throw(DimensionMismatch("deps and tau lengths differ"))
-    dt > 0.0 || throw(ArgumentError("dt must be positive"))
-    omega >= 0.0 || throw(ArgumentError("omega must be nonnegative"))
+    isfinite(dt) && dt > 0.0 || throw(ArgumentError("dt must be finite and positive"))
+    isfinite(omega) && omega >= 0.0 || throw(ArgumentError("omega must be finite and nonnegative"))
 
     z = cis(Float64(omega * dt))
     chi = 0.0 + 0.0im
     for p in eachindex(deps, tau)
         de = Float64(deps[p])
         ta = Float64(tau[p])
-        de >= 0.0 || throw(ArgumentError("Debye strengths must be nonnegative"))
+        isfinite(de) && de >= 0.0 || throw(ArgumentError("Debye strengths must be finite and nonnegative"))
+        isfinite(ta) && ta >= 0.0 || throw(ArgumentError("relaxation times must be finite and nonnegative"))
         if de != 0.0
             ta > 0.0 || throw(ArgumentError("every active pole must have tau > 0"))
             denom_p = 2.0 * ta + Float64(dt)
@@ -212,10 +228,10 @@ function run_forward_multipole!(config::FDTDConfig,
     dy = config.dy
     npoles = size(medium.deps, 3)
 
-    @assert size(eps_inf) == (nx, ny) "eps_inf must be $nx x $ny"
-    @assert size(sigma) == (nx, ny) "sigma must be $nx x $ny"
-    @assert size(medium.deps, 1) == nx && size(medium.deps, 2) == ny "pole-map size mismatch"
-    @assert length(src_waveform) == nt "source length must be $nt"
+    _validate_forward_inputs(config, eps_inf,
+                             @view(medium.deps[:, :, 1]),
+                             @view(medium.tau[:, :, 1]),
+                             sigma, src_waveform)
 
     Ez = zeros(nx, ny)
     Hx = zeros(nx, ny)
@@ -265,6 +281,13 @@ function multipole_forward_misfit_eps(params_flat::Vector{Float64},
                                       medium::MultiPoleDebyeMedium,
                                       sigma::Matrix{Float64},
                                       param_mask::BitMatrix)
+    nx, ny = config.nx, config.ny
+    size(param_mask) == (nx, ny) || throw(DimensionMismatch("param_mask must have size ($(nx), $(ny)); got $(size(param_mask))"))
+    expected_params = count(param_mask)
+    length(params_flat) == expected_params || throw(DimensionMismatch("parameter vector must have length $expected_params; got $(length(params_flat))"))
+    expected_obs_size = (config.nt, length(config.rx_ix))
+    size(obs_data) == expected_obs_size || throw(DimensionMismatch("obs_data must have size $expected_obs_size; got $(size(obs_data))"))
+
     eps_inf = copy(eps_inf_bg)
     idx = 1
     for j in 1:config.ny, i in 1:config.nx

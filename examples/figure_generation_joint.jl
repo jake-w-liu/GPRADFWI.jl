@@ -5,6 +5,15 @@
 #   2. fig_results_joint_reconstruction_1d.pdf    — 1D reconstruction (eps + sigma subplots)
 #   3. fig_results_joint_reconstruction_2d_eps_*.pdf  — 2D eps_inf maps
 #   4. fig_results_joint_reconstruction_2d_sigma_*.pdf — 2D sigma maps
+# Explicit publication outputs from interpolated save paths:
+#   fig_results_joint_reconstruction_1d_eps.pdf
+#   fig_results_joint_reconstruction_1d_sigma.pdf
+#   fig_results_joint_reconstruction_2d_eps_true.pdf
+#   fig_results_joint_reconstruction_2d_eps_initial.pdf
+#   fig_results_joint_reconstruction_2d_eps_estimated.pdf
+#   fig_results_joint_reconstruction_2d_sigma_true.pdf
+#   fig_results_joint_reconstruction_2d_sigma_initial.pdf
+#   fig_results_joint_reconstruction_2d_sigma_estimated.pdf
 
 using PlotlySupply
 import PlotlySupply: savefig
@@ -17,8 +26,68 @@ const IEEE_SINGLE_COL_W = 504
 const IEEE_SINGLE_COL_H = 360
 const IEEE_DOUBLE_COL_W = 1008
 
-datadir = joinpath(@__DIR__, "..", "..", "paper", "data")
-figdir  = joinpath(@__DIR__, "..", "..", "paper", "figs")
+# NOTE ON COLORBAR TITLES: these are plain text with Plotly's <sub> markup,
+# deliberately NOT MathJax. A MathJax colorbar title ignores its font size and
+# will not rotate with side="right", so it renders horizontally at roughly 3 pt
+# on a third-column panel. Plain text honours both the size and the rotation,
+# and <sub> gives the same notation. Axis labels and legends keep MathJax --
+# they honour size and orientation correctly.
+# --- Shared map styling (matches figure_generation.jl convention) -------------
+_map_margins(fontsize::Int) = (
+    l = round(Int, 72 * (0.5 + 0.5 * fontsize / 12)),
+    r = round(Int, 82 * (0.5 + 0.5 * fontsize / 12)),
+    t = round(Int, 36 * (0.5 + 0.5 * fontsize / 12)),
+    b = round(Int, 62 * (0.5 + 0.5 * fontsize / 12)),
+)
+function _style_map!(fig; fontsize::Int=12)
+    m = _map_margins(fontsize)
+    relayout!(fig,
+        font=attr(family="Times New Roman, Times, serif", size=fontsize, color="#2F3437"),
+        paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
+        margin=attr(l=m.l, r=m.r, t=m.t, b=m.b))
+    return fig
+end
+# Decade-only tick labels with power-of-ten formatting on logarithmic axes.
+function _log_ticks!(fig; x::Bool=false, y::Bool=false)
+    if x
+        relayout!(fig, xaxis_exponentformat="power", xaxis_showexponent="all", xaxis_dtick=1)
+    end
+    if y
+        relayout!(fig, yaxis_exponentformat="power", yaxis_showexponent="all", yaxis_dtick=1)
+    end
+    return fig
+end
+
+# Three-across (0.33 col) and two-across (0.48 col) panel geometry: on-page type
+# size is fontsize * (target width) / (export width).
+const THIRD_PANEL_W = 672
+const THIRD_PANEL_FONT = 40
+const HALF_PANEL_FONT = 24
+# Taller canvas for half-column panels: at doubled font the scaled top/bottom
+# margins would otherwise leave the plot area squat.
+const HALF_PANEL_H = 460
+
+# Half-column (0.48 col) line panels run at double font, so the default
+# margins no longer clear the rotated axis title and its tick labels. Scale
+# them with the font instead of letting the label clip at the canvas edge.
+function _style_half_panel!(fig; fontsize::Int=HALF_PANEL_FONT)
+    scale = fontsize / 12
+    relayout!(fig,
+        font=attr(family="Times New Roman, Times, serif", size=fontsize),
+        margin=attr(l=round(Int, 72 * scale), r=round(Int, 30 * scale),
+                    t=round(Int, 20 * scale), b=round(Int, 58 * scale)))
+    return fig
+end
+
+function _map_height(x, y; width::Int=504, fontsize::Int=12)
+    m = _map_margins(fontsize)
+    plot_w = width - m.l - m.r
+    aspect = (maximum(x) - minimum(x)) / (maximum(y) - minimum(y))
+    return round(Int, plot_w / aspect + m.t + m.b)
+end
+
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
+figdir  = get(ENV, "GPR_FIGDIR", joinpath(@__DIR__, "..", "..", "paper", "figs"))
 mkpath(figdir)
 
 function read_csv(filepath)
@@ -69,8 +138,9 @@ if isfile(conv_joint)
     fig_conv = plot_scatter(iter_j, loss_j;
         xlabel="Iteration", ylabel="Regularized Objective",
         mode="lines+markers", color=COLORS[2], dash=DASHES[2],
-        legend="Joint (eps_inf + sigma)", linewidth=2, marker_size=3,
+        legend=raw"Joint ($\varepsilon_\infty+\sigma$)", linewidth=2, marker_size=3,
         yscale="log")
+    _log_ticks!(fig_conv; y=true)
 
     # Overlay single-parameter convergence if available
     if isfile(conv_single)
@@ -79,7 +149,7 @@ if isfile(conv_joint)
         loss_s = Float64.(raw_s[:, 2])
         plot_scatter!(fig_conv, iter_s, loss_s;
             color=COLORS[1], dash=DASHES[1], mode="lines+markers",
-            legend="Single (eps_inf only)", linewidth=2, marker_size=3)
+            legend=raw"Single ($\varepsilon_\infty$ only)", linewidth=2, marker_size=3)
     end
 
     # Legend: topright is least obstructive because the convergence traces fall away from that corner.
@@ -109,19 +179,22 @@ if isfile(recon1d)
 
     # Panel (a): eps_inf — displayed as subfigure, so use larger font
     fig_eps = plot_scatter(depth, eps_true;
-        xlabel="Depth [cm]", ylabel="Relative Permittivity",
+        xlabel="Depth [cm]", ylabel=raw"$\varepsilon_\infty\;[-]$",
         mode="lines", color=COLORS[1], dash=DASHES[1],
-        legend="True", linewidth=2, fontsize=22)
+        legend="True", linewidth=2, fontsize=HALF_PANEL_FONT)
     plot_scatter!(fig_eps, depth, eps_init;
         mode="lines", color=COLORS[3], dash=DASHES[3],
         legend="Initial", linewidth=2)
     plot_scatter!(fig_eps, depth, eps_est;
         mode="lines+markers", color=COLORS[2], dash=DASHES[2],
         legend="Joint FWI", linewidth=2, marker_size=3)
-    # Legend: topright is least obstructive because profile separation is strongest below the shallow interval.
-    set_legend!(fig_eps; position=:topright)
+    # Legend: bottomright is least obstructive. The anomaly plateau spans the
+    # upper middle of the panel, so both top corners sit on it; the deep corner
+    # holds only the flat background level, which is readable elsewhere.
+    _style_half_panel!(fig_eps)
+    set_legend!(fig_eps; position=:bottomright)
     savefig(fig_eps, joinpath(figdir, "fig_results_joint_reconstruction_1d_eps.pdf");
-            width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
+            width=IEEE_SINGLE_COL_W, height=HALF_PANEL_H)
     println("  Saved fig_results_joint_reconstruction_1d_eps.pdf")
 
     # Panel (b): sigma
@@ -130,7 +203,7 @@ if isfile(recon1d)
     fig_sig = plot_scatter(depth, sigma_true .* 1e3;
         xlabel="Depth [cm]", ylabel="Conductivity [mS/m]",
         mode="lines", color=COLORS[1], dash=DASHES[1],
-        legend="True", linewidth=2, fontsize=22)
+        legend="True", linewidth=2, fontsize=HALF_PANEL_FONT)
     plot_scatter!(fig_sig, depth, sigma_init .* 1e3;
         mode="lines", color=COLORS[3], dash=DASHES[3],
         legend="Initial", linewidth=2)
@@ -138,9 +211,14 @@ if isfile(recon1d)
         mode="lines+markers", color=COLORS[2], dash=DASHES[2],
         legend="Joint FWI", linewidth=2, marker_size=3)
     # Legend: topright is least obstructive because conductivity variation is concentrated below the shallow interval.
-    set_legend!(fig_sig; position=:topright)
+    # Legend: bottomright is least obstructive. The spurious conductivity
+    # excursion rises across the upper half of the panel and is the result the
+    # figure exists to show, so every top position sits on its crest; the deep
+    # corner costs only the flat true/initial levels.
+    _style_half_panel!(fig_sig)
+    set_legend!(fig_sig; position=:bottomright)
     savefig(fig_sig, joinpath(figdir, "fig_results_joint_reconstruction_1d_sigma.pdf");
-            width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
+            width=IEEE_SINGLE_COL_W, height=HALF_PANEL_H)
     println("  Saved fig_results_joint_reconstruction_1d_sigma.pdf")
 else
     println("  SKIPPED (data not found)")
@@ -174,7 +252,10 @@ if all(isfile(f) for (_, f) in eps_files)
             colorscale="Viridis", zrange=[zmin_e, zmax_e],
             equalar=true,
             yrange=[maximum(y), minimum(y)])
-        savefig(fig, joinpath(figdir, fname); width=336, height=IEEE_SINGLE_COL_H)
+        fig.data[1].colorbar = attr(title=attr(text="ε<sub>∞</sub> [-]", side="right", font=attr(size=THIRD_PANEL_FONT)))
+        _style_map!(fig; fontsize=THIRD_PANEL_FONT)
+        savefig(fig, joinpath(figdir, fname); width=THIRD_PANEL_W,
+                height=_map_height(x, y; width=THIRD_PANEL_W, fontsize=THIRD_PANEL_FONT))
         println("  Saved $fname")
     end
 else
@@ -209,7 +290,10 @@ if all(isfile(f) for (_, f) in sigma_files)
             colorscale="Viridis", zrange=[zmin_s, zmax_s],
             equalar=true,
             yrange=[maximum(y), minimum(y)])
-        savefig(fig, joinpath(figdir, fname); width=336, height=IEEE_SINGLE_COL_H)
+        fig.data[1].colorbar = attr(title=attr(text="σ [mS/m]", side="right", font=attr(size=THIRD_PANEL_FONT)))
+        _style_map!(fig; fontsize=THIRD_PANEL_FONT)
+        savefig(fig, joinpath(figdir, fname); width=THIRD_PANEL_W,
+                height=_map_height(x, y; width=THIRD_PANEL_W, fontsize=THIRD_PANEL_FONT))
         println("  Saved $fname")
     end
 else

@@ -183,4 +183,26 @@
         @test [GPRADFWI._right_pml_compact_index(i, nx, npml) for i in right_x] == collect(1:npml)
         @test [GPRADFWI._right_pml_compact_index(j, ny, npml) for j in top_y] == collect(1:npml)
     end
+
+    @testset "Zero-width CPML is a finite no-PML configuration" begin
+        config = create_config(
+            nx=20, ny=18, dx=0.01, fc=300e6, npml=0,
+            src_ix=10, src_iy=9, rx_iy=9, rx_ix_list=[8, 10, 12], nt=20,
+        )
+        cpml = GPRADFWI.init_cpml(config)
+        @test GPRADFWI._pml_distance_e(config.nx, config.nx, 0) == -1.0
+        @test GPRADFWI._pml_distance_h(config.nx, config.nx, 0) == -1.0
+        @test all(isfinite, vcat(cpml.be_x, cpml.ce_x, cpml.bh_x, cpml.ch_x,
+                                cpml.kappa_ex, cpml.kappa_hx, cpml.be_y,
+                                cpml.ce_y, cpml.bh_y, cpml.ch_y,
+                                cpml.kappa_ey, cpml.kappa_hy))
+        @test size(cpml.psi_ezx_x1) == (0, config.ny)
+        @test size(cpml.psi_ezy_y1) == (config.nx, 0)
+
+        eps_inf = fill(4.0, config.nx, config.ny)
+        rec = run_forward!(config, eps_inf, zeros(size(eps_inf)),
+                           zeros(size(eps_inf)), zeros(size(eps_inf)),
+                           create_source(config))
+        @test all(isfinite, rec)
+    end
 end

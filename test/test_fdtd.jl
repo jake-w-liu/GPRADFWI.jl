@@ -11,6 +11,35 @@
         )
     end
 
+    @testset "Configuration validation" begin
+        base = (; nx=20, ny=18, dx=0.01, fc=300e6, npml=3,
+                src_ix=10, src_iy=9, rx_iy=5, rx_ix_list=[8, 10], nt=20)
+        @test_throws ArgumentError create_config(; base..., dx=0.0)
+        @test_throws ArgumentError create_config(; base..., fc=Inf)
+        @test_throws ArgumentError create_config(; base..., npml=9)
+        @test_throws ArgumentError create_config(; base..., src_ix=1)
+        @test_throws ArgumentError create_config(; base..., rx_ix_list=Int[])
+        @test_throws ArgumentError create_config(; base..., nt=-1)
+
+        config = create_config(; base...)
+        invalid_cpml = CPMLParams(config.cpml.npml, 0, config.cpml.kappa_max,
+                                  config.cpml.alpha_max, config.cpml.sigma_fac)
+        invalid_config = FDTDConfig(
+            config.nx, config.ny, config.dx, config.dy, config.dt, config.nt,
+            invalid_cpml, config.source, config.rx_ix, config.rx_iy,
+        )
+        @test_throws ArgumentError create_source(invalid_config)
+
+        zero_sigma_cpml = CPMLParams(config.cpml.npml, config.cpml.order,
+                                     config.cpml.kappa_max,
+                                     config.cpml.alpha_max, 0.0)
+        invalid_config = FDTDConfig(
+            config.nx, config.ny, config.dx, config.dy, config.dt, config.nt,
+            zero_sigma_cpml, config.source, config.rx_ix, config.rx_iy,
+        )
+        @test_throws ArgumentError create_source(invalid_config)
+    end
+
     # ── Category A: Free-space propagation amplitude ──────────────────────
 
     @testset "Free-space simulation — basic sanity" begin
@@ -364,5 +393,8 @@ end
         alpha = 3.0
         Z = zeros(2, 2)
         @test isapprox(compute_misfit(alpha .* A, Z), 0.5 * alpha^2 * norm(A)^2; rtol=1e-14)
+
+        @test_throws DimensionMismatch compute_misfit(zeros(3, 2), zeros(2, 2))
+        @test_throws DimensionMismatch compute_misfit(zeros(1, 2), zeros(2, 2))
     end
 end

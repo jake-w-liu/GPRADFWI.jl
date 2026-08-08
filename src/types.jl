@@ -85,6 +85,48 @@ struct FDTDConfig
     rx_iy::Vector{Int}
 end
 
+function _validate_config(config::FDTDConfig)
+    nx, ny = config.nx, config.ny
+    nx >= 3 || throw(ArgumentError("nx must be at least 3"))
+    ny >= 3 || throw(ArgumentError("ny must be at least 3"))
+    isfinite(config.dx) && config.dx > 0.0 ||
+        throw(ArgumentError("dx must be finite and positive"))
+    isfinite(config.dy) && config.dy > 0.0 ||
+        throw(ArgumentError("dy must be finite and positive"))
+    isfinite(config.dt) && config.dt > 0.0 ||
+        throw(ArgumentError("dt must be finite and positive"))
+    config.nt > 0 || throw(ArgumentError("nt must be positive"))
+
+    p = config.cpml
+    (0 <= p.npml && 2 * p.npml < min(nx, ny)) ||
+        throw(ArgumentError("npml must be nonnegative and smaller than half the minimum grid dimension"))
+    p.order >= 1 || throw(ArgumentError("CPML order must be positive"))
+    isfinite(p.kappa_max) && p.kappa_max >= 1.0 ||
+        throw(ArgumentError("CPML kappa_max must be finite and at least 1"))
+    isfinite(p.alpha_max) && p.alpha_max >= 0.0 ||
+        throw(ArgumentError("CPML alpha_max must be finite and nonnegative"))
+    isfinite(p.sigma_fac) &&
+        (p.npml == 0 ? p.sigma_fac >= 0.0 : p.sigma_fac > 0.0) ||
+        throw(ArgumentError("CPML sigma_fac must be finite and positive when npml > 0"))
+
+    source = config.source
+    isfinite(source.fc) && source.fc > 0.0 ||
+        throw(ArgumentError("source frequency must be finite and positive"))
+    isfinite(source.t0) && source.t0 >= 0.0 ||
+        throw(ArgumentError("source delay must be finite and nonnegative"))
+    (2 <= source.ix <= nx - 1 && 2 <= source.iy <= ny - 1) ||
+        throw(ArgumentError("source must lie on an updated interior E node"))
+
+    length(config.rx_ix) == length(config.rx_iy) ||
+        throw(DimensionMismatch("rx_ix and rx_iy must have equal length"))
+    isempty(config.rx_ix) && throw(ArgumentError("at least one receiver is required"))
+    all(i -> 1 <= i <= nx, config.rx_ix) ||
+        throw(ArgumentError("receiver x index is outside 1:$nx"))
+    all(j -> 1 <= j <= ny, config.rx_iy) ||
+        throw(ArgumentError("receiver y index is outside 1:$ny"))
+    return nothing
+end
+
 """
     GPRSetup
 
@@ -135,6 +177,20 @@ function create_config(;
     rx_ix_list::Vector{Int},
     nt::Int = 0,
 )
+    nx >= 3 || throw(ArgumentError("nx must be at least 3"))
+    ny >= 3 || throw(ArgumentError("ny must be at least 3"))
+    isfinite(dx) && dx > 0.0 || throw(ArgumentError("dx must be finite and positive"))
+    isfinite(fc) && fc > 0.0 || throw(ArgumentError("fc must be finite and positive"))
+    nt >= 0 || throw(ArgumentError("nt must be nonnegative; use 0 for automatic selection"))
+    (0 <= npml && 2 * npml < min(nx, ny)) ||
+        throw(ArgumentError("npml must be nonnegative and smaller than half the minimum grid dimension"))
+    (2 <= src_ix <= nx - 1 && 2 <= src_iy <= ny - 1) ||
+        throw(ArgumentError("source must lie on an updated interior E node"))
+    1 <= rx_iy <= ny || throw(ArgumentError("receiver y index is outside 1:$ny"))
+    isempty(rx_ix_list) && throw(ArgumentError("at least one receiver is required"))
+    all(i -> 1 <= i <= nx, rx_ix_list) ||
+        throw(ArgumentError("receiver x index is outside 1:$nx"))
+
     dy = dx
     # CFL condition for 2D: dt ≤ 1/(c0 * sqrt(1/dx² + 1/dy²))
     dt = 0.99 / (c0 * sqrt(1.0 / dx^2 + 1.0 / dy^2))
@@ -153,5 +209,7 @@ function create_config(;
     cpml = CPMLParams(npml=npml)
     rx_iy_vec = fill(rx_iy, length(rx_ix_list))
 
-    return FDTDConfig(nx, ny, dx, dy, dt, nt, cpml, source, rx_ix_list, rx_iy_vec)
+    config = FDTDConfig(nx, ny, dx, dy, dt, nt, cpml, source, rx_ix_list, rx_iy_vec)
+    _validate_config(config)
+    return config
 end

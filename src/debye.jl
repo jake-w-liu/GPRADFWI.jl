@@ -55,11 +55,16 @@ where ca, cb, cp absorb ε∞, Δε, τ, σ, and dt.
 function init_debye_coeffs(eps_inf::Matrix{Float64}, deps::Matrix{Float64},
                            tau::Matrix{Float64}, sigma::Matrix{Float64},
                            dt::Float64, nx::Int, ny::Int)
-    @assert size(eps_inf) == (nx, ny) "eps_inf size mismatch"
-    @assert size(deps) == (nx, ny) "deps size mismatch"
-    @assert size(tau) == (nx, ny) "tau size mismatch"
-    @assert size(sigma) == (nx, ny) "sigma size mismatch"
-    @assert dt > 0 "dt must be positive"
+    expected_size = (nx, ny)
+    size(eps_inf) == expected_size ||
+        throw(DimensionMismatch("eps_inf must have size $expected_size; got $(size(eps_inf))"))
+    size(deps) == expected_size ||
+        throw(DimensionMismatch("deps must have size $expected_size; got $(size(deps))"))
+    size(tau) == expected_size ||
+        throw(DimensionMismatch("tau must have size $expected_size; got $(size(tau))"))
+    size(sigma) == expected_size ||
+        throw(DimensionMismatch("sigma must have size $expected_size; got $(size(sigma))"))
+    isfinite(dt) && dt > 0.0 || throw(ArgumentError("dt must be finite and positive"))
     c1 = Matrix{Float64}(undef, nx, ny)
     c2 = Matrix{Float64}(undef, nx, ny)
     ca = Matrix{Float64}(undef, nx, ny)
@@ -73,7 +78,8 @@ function init_debye_coeffs(eps_inf::Matrix{Float64}, deps::Matrix{Float64},
         sg  = sigma[i, j]
 
         isfinite(ei) && ei > 0.0 || throw(DomainError(ei, "eps_inf must be finite and positive"))
-        isfinite(de) || throw(DomainError(de, "deps must be finite"))
+        isfinite(de) && de >= 0.0 ||
+            throw(DomainError(de, "deps must be finite and nonnegative"))
         isfinite(ta) && ta >= 0.0 || throw(DomainError(ta, "tau must be finite and nonnegative"))
         isfinite(sg) && sg >= 0.0 || throw(DomainError(sg, "sigma must be finite and nonnegative"))
 

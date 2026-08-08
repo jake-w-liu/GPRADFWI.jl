@@ -64,6 +64,8 @@
         # Error bound: O(h²) for central FD; for quadratic, higher-order terms vanish
         # → limited only by Float64 round-off
         @test isapprox(g, x; rtol=1e-9)  # rtol=1e-9: h=1e-5, round-off ≈ eps/h ≈ 1e-11
+        @test_throws ArgumentError fd_gradient(f_quad, x; h=0.0)
+        @test_throws ArgumentError fd_gradient(f_quad, x; h=Inf)
     end
 
     @testset "fd_gradient — Rosenbrock function" begin
@@ -361,5 +363,61 @@ end
 
         # The single inverted parameter should move toward true value (5.0)
         @test result.eps_inf_est[15, 13] > 3.5  # moved from 3.0 toward 5.0
+    end
+
+    @testset "Initial convergence avoids a no-op line search" begin
+        config = small_config(nx=20, ny=20, npml=4, nt=4)
+        eps_inf = fill(4.0, config.nx, config.ny)
+        deps = zeros(config.nx, config.ny)
+        tau = zeros(config.nx, config.ny)
+        sigma = zeros(config.nx, config.ny)
+        source = zeros(config.nt)
+        observed = zeros(config.nt, length(config.rx_ix))
+        mask = falses(config.nx, config.ny)
+        mask[10, 10] = true
+
+        single = run_fwi(config, observed, source, eps_inf, deps, tau,
+                         sigma, mask; max_iter=5, use_ad=false, verbose=false)
+        multi = run_fwi_multisource([config], [observed], [source], eps_inf,
+                                    deps, tau, sigma, mask; max_iter=5,
+                                    use_ad=false, verbose=false)
+        @test single.n_iter == 0
+        @test multi.n_iter == 0
+        @test length(single.loss_history) == 1
+        @test length(multi.loss_history) == 1
+    end
+
+    @testset "Bounded optimizer contracts and projected stationarity" begin
+        @test GPRADFWI._projected_gradient_norm(
+            [1.0, 2.0, 3.0], [2.0, -3.0, 4.0],
+            [1.0, 0.0, 0.0], [5.0, 2.0, 5.0],
+        ) == 4.0
+
+        config = small_config(nx=20, ny=20, npml=4, nt=4)
+        eps_inf = fill(4.0, config.nx, config.ny)
+        deps = zeros(config.nx, config.ny)
+        tau = zeros(config.nx, config.ny)
+        sigma = zeros(config.nx, config.ny)
+        source = zeros(config.nt)
+        observed = zeros(config.nt, length(config.rx_ix))
+        mask = falses(config.nx, config.ny)
+        mask[10, 10] = true
+
+        args = ([config], [observed], [source], eps_inf, deps, tau, sigma, mask)
+        @test_throws ArgumentError run_fwi_multisource(
+            args...; use_ad=false, verbose=false, lambda=-1.0,
+        )
+        @test_throws ArgumentError run_fwi_multisource(
+            args...; use_ad=false, verbose=false,
+            lower_bound=5.0, upper_bound=4.0,
+        )
+        @test_throws DomainError run_fwi_multisource(
+            args...; use_ad=false, verbose=false,
+            lower_bound=5.0, upper_bound=6.0,
+        )
+        @test_throws ArgumentError run_fwi(
+            config, observed, source, eps_inf, deps, tau, sigma,
+            falses(config.nx, config.ny); use_ad=false, verbose=false,
+        )
     end
 end

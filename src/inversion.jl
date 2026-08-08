@@ -15,6 +15,7 @@ Reference implementation for validating AD gradients.
 Uses step size h with relative scaling: h_i = h * max(|x_i|, 1).
 """
 function fd_gradient(f::Function, x::Vector{Float64}; h::Float64=1e-5)
+    isfinite(h) && h > 0.0 || throw(ArgumentError("finite-difference step h must be finite and positive"))
     n = length(x)
     grad = Vector{Float64}(undef, n)
     x_p = copy(x)
@@ -42,6 +43,20 @@ function ad_gradient(f::Function, x::Vector{Float64})
 end
 
 _line_search_needs_fallback(ls_success::Bool) = !ls_success
+
+function _projected_gradient_norm(x::Vector{Float64}, grad::Vector{Float64},
+                                  lower::Vector{Float64}, upper::Vector{Float64})
+    length(x) == length(grad) == length(lower) == length(upper) ||
+        throw(DimensionMismatch("projected-gradient vectors must have equal lengths"))
+    norm_sq = 0.0
+    for k in eachindex(x, grad, lower, upper)
+        gk = grad[k]
+        blocked = (x[k] <= lower[k] && gk > 0.0) ||
+                  (x[k] >= upper[k] && gk < 0.0)
+        blocked || (norm_sq += gk * gk)
+    end
+    return sqrt(norm_sq)
+end
 
 function _invoke_iterate_callback(callback, iteration::Int, x::Vector{Float64},
                                   loss_total::Float64, loss_data::Float64,
@@ -199,6 +214,7 @@ function run_fwi(config::FDTDConfig,
     max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
     _validate_forward_inputs(config, eps_inf_init, deps_map, tau_map, sigma_init, src_waveform)
     size(param_mask) == (nx, ny) || throw(DimensionMismatch("param_mask must have size ($(nx), $(ny)); got $(size(param_mask))"))
+    count(param_mask) > 0 || throw(ArgumentError("param_mask must select at least one parameter cell"))
     expected_obs_size = (config.nt, length(config.rx_ix))
     size(obs_data) == expected_obs_size || throw(DimensionMismatch("obs_data must have size $expected_obs_size; got $(size(obs_data))"))
 
@@ -237,6 +253,19 @@ function run_fwi(config::FDTDConfig,
                               param_mask, param_type)
     end
 
+    # Feasibility-robust wrapper for line-search TRIAL evaluations only. An
+    # overshooting unbounded step can produce an unphysical model (e.g.
+    # non-positive permittivity), which makes the forward solver throw a
+    # DomainError; returning Inf instead lets the backtracking line search
+    # reject and shrink the step. The differentiated objective and the
+    # committed iterates keep using `objective` directly, so Enzyme never sees
+    # the try/catch.
+    safe_objective(xt) = try
+        objective(xt)
+    catch err
+        err isa DomainError ? Inf : rethrow(err)
+    end
+
     # L-BFGS optimization with safeguarded line search
     x = copy(x0)
     step_size = 1.0
@@ -249,6 +278,8 @@ function run_fwi(config::FDTDConfig,
     # Initial gradient
     grad = use_ad ? ad_gradient(objective, x) : fd_gradient(objective, x)
     f_val = objective(x)
+    isfinite(f_val) || throw(DomainError(f_val, "initial objective must be finite"))
+    all(isfinite, grad) || throw(DomainError(grad, "initial gradient must be finite"))
 
     push!(loss_history, f_val)
     push!(grad_norm_history, norm(grad))
@@ -266,6 +297,11 @@ function run_fwi(config::FDTDConfig,
     end
 
     for iter in 1:max_iter
+        if norm(grad) < 1e-10 * max(abs(f_val), 1.0)
+            verbose && println("  Converged (gradient norm).")
+            break
+        end
+
         # L-BFGS two-loop recursion to compute search direction
         q = copy(grad)
         alphas = Float64[]
@@ -312,7 +348,7 @@ function run_fwi(config::FDTDConfig,
         alpha = step_size
         c1_armijo = 1e-4
         x_trial = x .+ alpha .* direction
-        f_new = objective(x_trial)
+        f_new = safe_objective(x_trial)
         n_backtracks = 0
 
         ls_success = false
@@ -324,7 +360,7 @@ function run_fwi(config::FDTDConfig,
             alpha *= 0.5
             n_backtracks += 1
             x_trial = x .+ alpha .* direction
-            f_new = objective(x_trial)
+            f_new = safe_objective(x_trial)
         end
 
         # If Armijo failed, reset L-BFGS memory and use the manuscript fallback.
@@ -339,12 +375,19 @@ function run_fwi(config::FDTDConfig,
             alpha = min(1e-2, 1.0 / gnorm)
             direction = -grad
             x_trial = x .+ alpha .* direction
-            f_new = objective(x_trial)
+            f_new = safe_objective(x_trial)
+        end
+
+        # Monotonic safeguard: commit only a finite, strictly decreasing step.
+        if !isfinite(f_new) || f_new >= f_val
+            verbose && (@printf("  [Line search could not decrease objective; stopping]\n"); flush(stdout))
+            break
         end
 
         # Update
         x_new = x_trial
         grad_new = use_ad ? ad_gradient(objective, x_new) : fd_gradient(objective, x_new)
+        all(isfinite, grad_new) || throw(DomainError(grad_new, "optimizer gradient must remain finite"))
 
         # Store L-BFGS pairs
         s_k = x_new .- x
@@ -462,10 +505,25 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
     length(src_waveforms) == nsrc || throw(DimensionMismatch("need one src_waveform per source"))
     max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
     param_stride = _parameter_stride(param_type)
+    isfinite(lambda) && lambda >= 0.0 ||
+        throw(ArgumentError("lambda must be finite and nonnegative"))
+    (isfinite(lambda_sigma) && (lambda_sigma == -1.0 || lambda_sigma >= 0.0)) ||
+        throw(ArgumentError("lambda_sigma must be -1 or finite and nonnegative"))
+    isfinite(lambda_damp) && lambda_damp >= 0.0 ||
+        throw(ArgumentError("lambda_damp must be finite and nonnegative"))
+    (isfinite(lambda_damp_sigma) &&
+     (lambda_damp_sigma == -1.0 || lambda_damp_sigma >= 0.0)) ||
+        throw(ArgumentError("lambda_damp_sigma must be -1 or finite and nonnegative"))
+    isfinite(lower_bound) && isfinite(upper_bound) && lower_bound <= upper_bound ||
+        throw(ArgumentError("permittivity bounds must be finite and ordered"))
+    isfinite(lower_bound_sigma) && isfinite(upper_bound_sigma) &&
+        lower_bound_sigma <= upper_bound_sigma ||
+        throw(ArgumentError("conductivity bounds must be finite and ordered"))
 
     nx = configs[1].nx
     ny = configs[1].ny
     size(param_mask) == (nx, ny) || throw(DimensionMismatch("param_mask must have size ($(nx), $(ny)); got $(size(param_mask))"))
+    count(param_mask) > 0 || throw(ArgumentError("param_mask must select at least one parameter cell"))
     for k in 1:nsrc
         configs[k].nx == nx && configs[k].ny == ny || throw(DimensionMismatch("all source configurations must use the same grid dimensions"))
         _validate_forward_inputs(configs[k], eps_inf_init, deps_map, tau_map, sigma_init, src_waveforms[k])
@@ -508,6 +566,8 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
         lb_vec = fill(param_type == :sigma ? lower_bound_sigma : lower_bound, n_cells)
         ub_vec = fill(param_type == :sigma ? upper_bound_sigma : upper_bound, n_cells)
     end
+    all(lb_vec .<= x0 .<= ub_vec) ||
+        throw(DomainError(x0, "initial parameters must lie within the requested bounds"))
 
     if verbose
         @printf("Multi-source FWI: %d sources, %d parameters, max %d iterations\n",
@@ -659,6 +719,8 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
     grad = multi_gradient(x)
     terms = objective_terms(x)
     f_val = terms.total
+    isfinite(f_val) || throw(DomainError(f_val, "initial objective must be finite"))
+    all(isfinite, grad) || throw(DomainError(grad, "initial gradient must be finite"))
 
     push!(loss_history, f_val)
     push!(grad_norm_history, norm(grad))
@@ -676,6 +738,12 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
     end
 
     for iter in 1:max_iter
+        if _projected_gradient_norm(x, grad, lb_vec, ub_vec) <
+           1e-10 * max(abs(f_val), 1.0)
+            verbose && println("  Converged (gradient norm).")
+            break
+        end
+
         # L-BFGS two-loop recursion
         q = copy(grad)
         alphas = Float64[]
@@ -728,7 +796,16 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
 
         ls_success = false
         for _ in 1:20
-            if f_new <= f_val + c1_armijo * alpha * dg
+            # Sufficient decrease along the realized, bound-projected step
+            # (SPG-style). dot(grad, x_trial - x) equals alpha*dg when no bound
+            # is active, but correctly discounts components pinned at a bound, so
+            # a clamped step is not judged against descent that never happened.
+            dg_proj = dot(grad, x_trial .- x)
+            # Require genuine projected descent: when bound clamping leaves the
+            # realized step non-descending (dg_proj >= 0), keep backtracking so
+            # the bounds progressively release rather than accepting a step with
+            # no decrease and stalling the monotonic guard below.
+            if dg_proj < 0 && f_new <= f_val + c1_armijo * dg_proj
                 ls_success = true
                 break
             end
@@ -756,9 +833,21 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
             f_new = terms_new.total
         end
 
+        # Monotonic safeguard: commit only a finite, strictly decreasing step.
+        # If even the steepest-descent fallback fails to decrease it, no further
+        # progress is possible from this iterate, so stop at the last good model.
+        if !isfinite(f_new) || f_new >= f_val
+            if verbose
+                @printf("  [Line search could not decrease objective; stopping]\n")
+                flush(stdout)
+            end
+            break
+        end
+
         # Update (x_trial already projected onto bounds)
         x_new = x_trial
         grad_new = multi_gradient(x_new)
+        all(isfinite, grad_new) || throw(DomainError(grad_new, "optimizer gradient must remain finite"))
 
         # Store L-BFGS pairs
         s_k = x_new .- x

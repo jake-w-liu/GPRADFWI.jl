@@ -29,6 +29,7 @@ function _validate_forward_inputs(config::FDTDConfig,
                                   tau::AbstractMatrix,
                                   sigma::AbstractMatrix,
                                   src_waveform::AbstractVector)
+    _validate_config(config)
     nx, ny, nt = config.nx, config.ny, config.nt
     expected_size = (nx, ny)
     size(eps_inf) == expected_size || throw(DimensionMismatch("eps_inf must have size $expected_size; got $(size(eps_inf))"))
@@ -36,13 +37,6 @@ function _validate_forward_inputs(config::FDTDConfig,
     size(tau) == expected_size || throw(DimensionMismatch("tau must have size $expected_size; got $(size(tau))"))
     size(sigma) == expected_size || throw(DimensionMismatch("sigma must have size $expected_size; got $(size(sigma))"))
     length(src_waveform) == nt || throw(DimensionMismatch("source waveform must have length $nt; got $(length(src_waveform))"))
-    length(config.rx_ix) == length(config.rx_iy) || throw(DimensionMismatch("rx_ix and rx_iy must have equal length"))
-    (1 <= config.source.ix <= nx && 1 <= config.source.iy <= ny) ||
-        throw(BoundsError(eps_inf, (config.source.ix, config.source.iy)))
-    all(i -> 1 <= i <= nx, config.rx_ix) || throw(ArgumentError("receiver x index is outside 1:$nx"))
-    all(j -> 1 <= j <= ny, config.rx_iy) || throw(ArgumentError("receiver y index is outside 1:$ny"))
-    (0 <= config.cpml.npml && 2 * config.cpml.npml < min(nx, ny)) ||
-        throw(ArgumentError("npml must be nonnegative and smaller than half the minimum grid dimension"))
     return nothing
 end
 
@@ -393,6 +387,8 @@ end
 L2 norm misfit: 0.5 * ||syn - obs||²
 """
 function compute_misfit(syn_data::Matrix{Float64}, obs_data::Matrix{Float64})
+    size(syn_data) == size(obs_data) ||
+        throw(DimensionMismatch("synthetic and observed data must have identical sizes; got $(size(syn_data)) and $(size(obs_data))"))
     misfit = 0.0
     for j in axes(obs_data, 2), i in axes(obs_data, 1)
         r = syn_data[i, j] - obs_data[i, j]

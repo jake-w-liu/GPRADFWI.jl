@@ -103,6 +103,17 @@ end
 
     problem = _matched_hand_problem()
 
+    @testset "input validation matches production solver" begin
+        @test_throws DimensionMismatch GPRADFWI.hand_adjoint_gradient(
+            problem.x0, problem.config, problem.obs[1:end-1, :], problem.src,
+            problem.eps_bg, problem.deps, problem.tau, problem.sigma, problem.mask,
+        )
+        @test_throws DimensionMismatch GPRADFWI.hand_adjoint_gradient(
+            problem.x0[1:end-1], problem.config, problem.obs, problem.src,
+            problem.eps_bg, problem.deps, problem.tau, problem.sigma, problem.mask,
+        )
+    end
+
     @testset "matched corrected production forward" begin
         rec_prod = run_forward!(
             problem.config, problem.eps_bg, problem.deps, problem.tau,
@@ -172,5 +183,46 @@ end
         adj = dot(g_hand, direction)
         rel = abs(adj - fd) / max(abs(adj), abs(fd), 1e-12)
         @test rel < 2e-4
+    end
+
+    @testset "zero-relaxation eps_inf gradient (tau=0, deps!=0)" begin
+        # Exercises the zero-relaxation branch of init_debye_coeffs, where deps
+        # folds into the effective permittivity instead of into c2. The hand
+        # reverse must reconstruct the same effective denominator; a mismatch
+        # here mis-scales d(ca)/d(eps_inf) and d(cb)/d(eps_inf).
+        nx, ny, p, nt = 18, 16, 3, 38
+        config = create_config(
+            nx=nx, ny=ny, dx=0.01, fc=600e6, npml=p,
+            src_ix=9, src_iy=7, rx_iy=5, rx_ix_list=[4, 9, 14], nt=nt,
+        )
+        src = zeros(nt); src[2] = 1.0e-3; src[3] = -6.0e-4; src[4] = 2.0e-4
+        eps_bg = fill(3.2, nx, ny)
+        deps = fill(1.4, nx, ny)          # nonzero relaxation strength
+        tau = zeros(nx, ny)               # zero relaxation time -> instantaneous
+        sigma = fill(0.002, nx, ny)
+        mask = falses(nx, ny)
+        mask[9, 8] = true; mask[10, 8] = true
+        mask[nx - p, 8] = true; mask[9, ny - p] = true
+        eps_true = copy(eps_bg)
+        for (k, idx) in enumerate(findall(mask))
+            i, j = Tuple(idx)
+            eps_true[i, j] += (0.6, 0.35, 0.5, 0.4)[k]
+        end
+        obs = run_forward!(config, eps_true, deps, tau, sigma, src)
+        x0 = [eps_bg[i, j] for j in 1:ny for i in 1:nx if mask[i, j]]
+        g_hand = GPRADFWI.hand_adjoint_gradient(
+            x0, config, obs, src, eps_bg, deps, tau, sigma, mask,
+        )
+        g_ad = zeros(length(x0))
+        Enzyme.autodiff(
+            Enzyme.Reverse, GPRADFWI.forward_misfit, Enzyme.Active,
+            Enzyme.Duplicated(x0, g_ad),
+            Enzyme.Const(config), Enzyme.Const(obs), Enzyme.Const(src),
+            Enzyme.Const(eps_bg), Enzyme.Const(deps), Enzyme.Const(tau),
+            Enzyme.Const(sigma), Enzyme.Const(mask), Enzyme.Const(:eps_inf),
+        )
+        rel_l2 = norm(g_hand - g_ad) / max(norm(g_ad), 1e-30)
+        @test rel_l2 < 1e-9
+        @test all(isfinite, g_hand)
     end
 end

@@ -49,6 +49,7 @@ Initialize CPML coefficients and zero-valued auxiliary fields.
 Polynomial grading of σ, κ, α from domain interior to PML edge.
 """
 function init_cpml(config::FDTDConfig)
+    _validate_config(config)
     npml = config.cpml.npml
     nx = config.nx
     ny = config.ny
@@ -132,6 +133,7 @@ Normalized distance from boundary for E-nodes (integer positions).
 Returns -1.0 if not in PML.
 """
 function _pml_distance_e(i::Int, n::Int, npml::Int)
+    npml == 0 && return -1.0
     if i <= npml
         return (npml - i + 1.0) / npml  # left/bottom PML
     elseif i > n - npml
@@ -146,6 +148,7 @@ Normalized distance from boundary for H-nodes (half-integer positions i+0.5).
 Returns -1.0 if not in PML.
 """
 function _pml_distance_h(i::Int, n::Int, npml::Int)
+    npml == 0 && return -1.0
     if i <= npml
         return (npml - i + 0.5) / npml
     elseif i >= n - npml

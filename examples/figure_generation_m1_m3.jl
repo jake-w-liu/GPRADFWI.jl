@@ -22,8 +22,73 @@ const DASHES = ["solid", "dash", "dashdot", "dot"]
 const IEEE_SINGLE_COL_W = 504
 const IEEE_SINGLE_COL_H = 360
 
-datadir = joinpath(@__DIR__, "..", "..", "paper", "data")
-figdir  = joinpath(@__DIR__, "..", "..", "paper", "figs")
+# --- Shared map styling (matches figure_generation.jl convention) -------------
+# NOTE ON COLORBAR TITLES: these are plain text with Plotly's <sub> markup,
+# deliberately NOT MathJax. A MathJax colorbar title ignores its font size and
+# will not rotate with side="right", so it renders horizontally at roughly 3 pt
+# on a third-column panel. Plain text honours both the size and the rotation,
+# and <sub> gives the same notation. Axis labels and legends keep MathJax --
+# they honour size and orientation correctly.
+_map_margins(fontsize::Int) = (
+    l = round(Int, 72 * (0.5 + 0.5 * fontsize / 12)),
+    r = round(Int, 82 * (0.5 + 0.5 * fontsize / 12)),
+    t = round(Int, 36 * (0.5 + 0.5 * fontsize / 12)),
+    b = round(Int, 62 * (0.5 + 0.5 * fontsize / 12)),
+)
+
+function _style_map!(fig; fontsize::Int=12)
+    m = _map_margins(fontsize)
+    relayout!(fig,
+        font=attr(family="Times New Roman, Times, serif", size=fontsize, color="#2F3437"),
+        paper_bgcolor="#FFFFFF", plot_bgcolor="#FFFFFF",
+        margin=attr(l=m.l, r=m.r, t=m.t, b=m.b))
+    return fig
+end
+
+# Decade-only tick labels with power-of-ten formatting on logarithmic axes.
+# Plotly's default SI-prefix labels ("10k", "1M") are not journal notation.
+function _log_ticks!(fig; x::Bool=false, y::Bool=false)
+    if x
+        relayout!(fig, xaxis_exponentformat="power", xaxis_showexponent="all", xaxis_dtick=1)
+    end
+    if y
+        relayout!(fig, yaxis_exponentformat="power", yaxis_showexponent="all", yaxis_dtick=1)
+    end
+    return fig
+end
+
+# Panels placed three-across at 0.33\columnwidth; on-page type size is
+# fontsize * (target width) / (export width), so this pair lands near 9 pt.
+const THIRD_PANEL_W = 672
+const THIRD_PANEL_FONT = 40
+# Panels placed two-across at 0.48\columnwidth land near 11 pt at fontsize 24.
+const HALF_PANEL_FONT = 24
+# Taller canvas for half-column panels: at doubled font the scaled top/bottom
+# margins would otherwise leave the plot area squat.
+const HALF_PANEL_H = 460
+
+# Half-column (0.48 col) line panels run at double font, so the default
+# margins no longer clear the rotated axis title and its tick labels. Scale
+# them with the font instead of letting the label clip at the canvas edge.
+function _style_half_panel!(fig; fontsize::Int=HALF_PANEL_FONT)
+    scale = fontsize / 12
+    relayout!(fig,
+        font=attr(family="Times New Roman, Times, serif", size=fontsize),
+        margin=attr(l=round(Int, 72 * scale), r=round(Int, 30 * scale),
+                    t=round(Int, 20 * scale), b=round(Int, 58 * scale)))
+    return fig
+end
+
+function _map_height(x, y; width::Int=504, fontsize::Int=12)
+    m = _map_margins(fontsize)
+    plot_w = width - m.l - m.r
+    aspect = (maximum(x) - minimum(x)) / (maximum(y) - minimum(y))
+    plot_h = plot_w / aspect
+    return round(Int, plot_h + m.t + m.b)
+end
+
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
+figdir  = get(ENV, "GPR_FIGDIR", joinpath(@__DIR__, "..", "..", "paper", "figs"))
 mkpath(figdir)
 
 function read_csv(filepath)
@@ -85,6 +150,7 @@ if isfile(conv_disp) && isfile(conv_nondisp) && isfile(conv_eps_s)
         mode="lines+markers", color=COLORS[1], dash=DASHES[1],
         legend="Dispersive FWI", linewidth=2, marker_size=4,
         yscale="log")
+    _log_ticks!(fig_cc; y=true)
 
     plot_scatter!(fig_cc, iter_s, loss_s;
         color=COLORS[3], dash=DASHES[3], mode="lines+markers",
@@ -94,8 +160,11 @@ if isfile(conv_disp) && isfile(conv_nondisp) && isfile(conv_eps_s)
         color=COLORS[2], dash=DASHES[2], mode="lines+markers",
         legend=raw"Non-dispersive ($\varepsilon_\infty$)", linewidth=2, marker_size=4)
 
-    # Legend: topright is least obstructive because all convergence curves move away from that corner.
-    set_legend!(fig_cc; position=:topright)
+    # Legend: :right is least obstructive. Both non-dispersive traces stall as
+    # flat lines across the top of the panel, so topright would sit on them,
+    # while the dispersive trace drops to the bottom decade -- leaving the
+    # mid-height right-hand band empty.
+    set_legend!(fig_cc; position=:right)
     savefig(fig_cc, joinpath(figdir, "fig_results_dispersive_comparison_convergence.pdf");
             width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
     println("  Saved fig_results_dispersive_comparison_convergence.pdf")
@@ -133,6 +202,7 @@ if isfile(conv_two)
         mode="lines+markers", color=COLORS[1], dash=DASHES[1],
         legend="Two-anomaly FWI", linewidth=2, marker_size=4,
         yscale="log")
+    _log_ticks!(fig_tc; y=true)
     # Legend: topright is least obstructive because the single convergence trace leaves that corner sparse.
     set_legend!(fig_tc; position=:topright)
     savefig(fig_tc, joinpath(figdir, "fig_results_two_anomaly_convergence.pdf");
@@ -159,8 +229,11 @@ if all(isfile(f[2]) for f in files_2d)
             colorscale="Viridis", zrange=[1.0, 16.0],
             equalar=true,
             yrange=[maximum(y), minimum(y)])
+        fig_2d.data[1].colorbar = attr(title=attr(text="ε<sub>∞</sub> [-]", side="right", font=attr(size=THIRD_PANEL_FONT)))
+        _style_map!(fig_2d; fontsize=THIRD_PANEL_FONT)
         savefig(fig_2d, joinpath(figdir, "fig_results_two_anomaly_2d_$(tag).pdf");
-                width=336, height=IEEE_SINGLE_COL_H)
+                width=THIRD_PANEL_W,
+                height=_map_height(x, y; width=THIRD_PANEL_W, fontsize=THIRD_PANEL_FONT))
         println("  Saved fig_results_two_anomaly_2d_$(tag).pdf")
     end
 else
@@ -187,9 +260,9 @@ if isfile(recon_pipe) && isfile(recon_void)
 
     # Pipe slice
     fig_p = plot_scatter(depth_p, eps_true_p;
-        xlabel="Depth [cm]", ylabel=raw"$\varepsilon_\infty$",
+        xlabel="Depth [cm]", ylabel=raw"$\varepsilon_\infty\;[-]$",
         mode="lines", color=COLORS[1], dash=DASHES[1],
-        legend="True", linewidth=2)
+        legend="True", linewidth=2, fontsize=HALF_PANEL_FONT)
     plot_scatter!(fig_p, depth_p, eps_init_p;
         color=COLORS[3], dash=DASHES[3], mode="lines",
         legend="Initial", linewidth=2)
@@ -197,26 +270,30 @@ if isfile(recon_pipe) && isfile(recon_void)
         color=COLORS[2], dash=DASHES[2], mode="lines+markers",
         legend="Estimated", linewidth=2, marker_size=4)
     # Legend: topright is least obstructive because pipe-slice differences are strongest below the shallow interval.
+    _style_half_panel!(fig_p)
     set_legend!(fig_p; position=:topright)
     savefig(fig_p, joinpath(figdir, "fig_results_two_anomaly_1d_pipe.pdf");
-            width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
+            width=IEEE_SINGLE_COL_W, height=HALF_PANEL_H)
     println("  Saved fig_results_two_anomaly_1d_pipe.pdf")
 
     # Void slice
     fig_v = plot_scatter(depth_v, eps_true_v;
-        xlabel="Depth [cm]", ylabel=raw"$\varepsilon_\infty$",
+        xlabel="Depth [cm]", ylabel=raw"$\varepsilon_\infty\;[-]$",
         mode="lines", color=COLORS[1], dash=DASHES[1],
-        legend="True", linewidth=2)
+        legend="True", linewidth=2, fontsize=HALF_PANEL_FONT)
     plot_scatter!(fig_v, depth_v, eps_init_v;
         color=COLORS[3], dash=DASHES[3], mode="lines",
         legend="Initial", linewidth=2)
     plot_scatter!(fig_v, depth_v, eps_est_v;
         color=COLORS[2], dash=DASHES[2], mode="lines+markers",
         legend="Estimated", linewidth=2, marker_size=4)
-    # Legend: topright is least obstructive because void-slice differences are strongest below the shallow interval.
-    set_legend!(fig_v; position=:topright)
+    # Legend: topleft is least obstructive. The recovered profile overshoots at
+    # both clay steps on the right of the panel, so topright sits on the feature
+    # under discussion; the shallow interval holds only the flat background.
+    _style_half_panel!(fig_v)
+    set_legend!(fig_v; position=:topleft)
     savefig(fig_v, joinpath(figdir, "fig_results_two_anomaly_1d_void.pdf");
-            width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
+            width=IEEE_SINGLE_COL_W, height=HALF_PANEL_H)
     println("  Saved fig_results_two_anomaly_1d_void.pdf")
 else
     println("  SKIPPED: 1D data not found")
