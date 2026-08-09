@@ -1,4 +1,4 @@
-# inversion.jl — FWI gradient computation (AD + finite-difference) and optimization
+# inversion.jl: FWI gradient computation (AD + finite-difference) and optimization
 #
 # Two gradient methods:
 #   1. Finite-difference (reference, always works)
@@ -173,14 +173,15 @@ end
 
 """
     run_fwi(config, obs_data, src_waveform, eps_inf_init, deps_map, tau_map,
-            sigma_init, param_mask; max_iter, param_type, use_ad, verbose)
+            sigma_init, param_mask; max_iter=30, param_type=:eps_inf,
+            use_ad=false, verbose=true, callback=nothing)
 
 Run a minimal single-source full-waveform inversion using L-BFGS.
 
 This helper optimizes only the data misfit returned by `forward_misfit`.
 It does not add Tikhonov regularization or projected parameter bounds.
-The manuscript-level inversion workflow and archived paper figures use
-`run_fwi_multisource` via the example drivers under `GPRADFWI.jl/examples/`.
+Use `run_fwi_multisource` when the inversion needs multiple sources,
+regularization, or parameter bounds.
 
 # Arguments
 - `config`: FDTD configuration
@@ -193,6 +194,11 @@ The manuscript-level inversion workflow and archived paper figures use
 - `param_type`: :eps_inf, :sigma, or :both
 - `use_ad`: true for Enzyme AD, false for finite differences
 - `verbose`: print progress
+- `callback`: optional function called at iteration 0 and after every accepted
+  step with a named tuple of the current parameters and diagnostics
+
+# Returns
+- `FWIResult`: the final accepted model and its iteration histories
 """
 function run_fwi(config::FDTDConfig,
                  obs_data::Matrix{Float64},
@@ -455,17 +461,19 @@ function run_fwi(config::FDTDConfig,
 end
 
 """
-    run_fwi_multisource(configs, obs_datas, src_waveforms, eps_inf_init, deps_map,
-                         tau_map, sigma_init, param_mask; kwargs...)
+    run_fwi_multisource(configs, obs_datas, src_waveforms, eps_inf_init,
+                        deps_map, tau_map, sigma_init, param_mask;
+                        max_iter=50, param_type=:eps_inf, use_ad=true,
+                        verbose=true, lower_bound=1.0, upper_bound=25.0,
+                        lower_bound_sigma=0.0, upper_bound_sigma=0.1,
+                        lambda=0.0, lambda_sigma=-1.0,
+                        lambda_damp=0.0, lambda_damp_sigma=-1.0,
+                        callback=nothing)
 
 Run multi-source full-waveform inversion using L-BFGS optimization.
 Each source position has its own FDTDConfig and observed data. The total misfit
 is the sum over all sources, and gradients are accumulated per-source to keep
 peak memory at single-source level.
-
-This is the bounded/regularized driver used by the paper example scripts,
-including `run_fwi_large_domain.jl`, `run_fwi_joint.jl`,
-`run_fwi_noisy_multiseed.jl`, and `run_fwi_uncertainty.jl`.
 
 # Arguments
 - `configs`: vector of FDTDConfig (one per source position)
@@ -478,6 +486,17 @@ including `run_fwi_large_domain.jl`, `run_fwi_joint.jl`,
 - `param_type`: :eps_inf, :sigma, or :both
 - `use_ad`: true for Enzyme AD, false for finite differences
 - `verbose`: print progress
+- `lower_bound, upper_bound`: permittivity bounds
+- `lower_bound_sigma, upper_bound_sigma`: conductivity bounds in S/m
+- `lambda`: permittivity Tikhonov coefficient
+- `lambda_sigma`: conductivity Tikhonov coefficient; `-1.0` uses `lambda`
+- `lambda_damp`: permittivity damping toward the initial model
+- `lambda_damp_sigma`: conductivity damping; `-1.0` uses `lambda_damp`
+- `callback`: optional function called at iteration 0 and after every accepted
+  step with a named tuple of the current parameters and diagnostics
+
+# Returns
+- `FWIResult`: the final accepted model and its iteration histories
 """
 function run_fwi_multisource(configs::Vector{FDTDConfig},
                               obs_datas::Vector{Matrix{Float64}},

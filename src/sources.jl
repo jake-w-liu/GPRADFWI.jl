@@ -1,4 +1,4 @@
-# sources.jl — Source waveforms for GPR simulation
+# sources.jl: Source waveforms for GPR simulation
 #
 # Time convention: e^{+iωt}
 
@@ -20,7 +20,9 @@ end
     create_source(config::FDTDConfig)
 
 Pre-compute the source time series for all time steps.
-Returns a vector of length config.nt.
+The Ricker wavelet is sampled at `(n - 0.5) * config.dt`, matching the
+electric-field half-step convention. Returns a `Vector{Float64}` of length
+`config.nt`.
 """
 function create_source(config::FDTDConfig)
     _validate_config(config)

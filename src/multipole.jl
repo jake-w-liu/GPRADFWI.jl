@@ -212,7 +212,7 @@ end
 """
     run_forward_multipole!(config, eps_inf, medium, sigma, src_waveform)
 
-Run the production 2D TM Yee-grid solver with CPML and any positive number of
+Run the 2D TM Yee-grid solver with CPML and any positive number of
 Debye relaxation poles. Soft-source injection updates both `Ez` and every
 polarization state, preserving the constitutive relation at the source cell.
 """
@@ -268,10 +268,10 @@ end
     multipole_forward_misfit_eps(params_flat, config, obs_data, src_waveform,
                                  eps_inf_bg, medium, sigma, param_mask)
 
-Differentiable L2 objective for `eps_inf` inversion through the complete
-multi-pole Debye plus CPML solver. The concrete signature is suitable for a
-direct `Enzyme.autodiff` call with every argument except `params_flat` marked
-constant.
+Return `0.5 * sum(abs2, synthetic - observed)` for `eps_inf` inversion through
+the complete multi-pole Debye plus CPML solver. The concrete signature is
+suitable for a direct `Enzyme.autodiff` call with every argument except
+`params_flat` marked constant.
 """
 function multipole_forward_misfit_eps(params_flat::Vector{Float64},
                                       config::FDTDConfig,

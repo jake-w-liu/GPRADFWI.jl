@@ -1,12 +1,12 @@
-# fdtd.jl — 2D TM-mode FDTD forward solver with Debye ADE and CPML
+# fdtd.jl: 2D TM-mode FDTD forward solver with Debye ADE and CPML
 #
 # Time convention: e^{+iωt}
 # Field components: Ez (z-polarized), Hx, Hy (in-plane)
 #
 # Yee grid layout (2D):
 #   Ez(i,j) lives at integer node (i, j)
-#   Hx(i,j) lives at (i, j+1/2)  — between Ez(i,j) and Ez(i,j+1)
-#   Hy(i,j) lives at (i+1/2, j)  — between Ez(i,j) and Ez(i+1,j)
+#   Hx(i,j) lives at (i, j+1/2), between Ez(i,j) and Ez(i,j+1)
+#   Hy(i,j) lives at (i+1/2, j), between Ez(i,j) and Ez(i+1,j)
 #
 # Update order per time step n:
 #   1. Update Hx, Hy from Ez  (H^{n+1/2} from E^n)
@@ -236,7 +236,8 @@ end
     run_forward_snapshots(config, eps_inf, deps, tau, sigma, src_waveform, snap_steps)
 
 Run the 2D TM-mode FDTD forward simulation and capture Ez field snapshots
-at specified time steps. NOT used for AD — purely for visualization.
+at specified time steps. This function is intended for visualization and is
+not used by the AD objective.
 
 # Arguments
 - `config::FDTDConfig`: simulation configuration
@@ -320,11 +321,12 @@ end
 # ── Differentiable forward solver for AD ──────────────────────────────
 
 """
-    forward_misfit(params_flat, config, obs_data, src_waveform,
-                   eps_inf_bg, tau_map, param_mask, param_type)
+    forward_misfit(params_flat, config, obs_data, src_waveform, eps_inf_bg,
+                   deps_map, tau_map, sigma_bg, param_mask, param_type)
 
-Differentiable objective function: runs forward simulation and computes
-L2 misfit against observed data. Designed for Enzyme.jl reverse-mode AD.
+Run the forward simulation and return
+`0.5 * sum(abs2, synthetic - observed)`. The concrete signature is designed
+for Enzyme.jl reverse-mode AD.
 
 `params_flat` is the vector of parameters being optimized.
 `param_type` ∈ {:eps_inf, :sigma, :both} selects which parameters to invert.
@@ -384,7 +386,8 @@ end
 """
     compute_misfit(syn_data, obs_data)
 
-L2 norm misfit: 0.5 * ||syn - obs||²
+Return the half-squared Euclidean residual,
+`0.5 * sum(abs2, syn_data - obs_data)`.
 """
 function compute_misfit(syn_data::Matrix{Float64}, obs_data::Matrix{Float64})
     size(syn_data) == size(obs_data) ||

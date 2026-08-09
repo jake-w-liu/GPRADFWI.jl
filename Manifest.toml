@@ -2,7 +2,7 @@
 
 julia_version = "1.12.6"
 manifest_format = "2.0"
-project_hash = "9e3904aa6722b9678f6b2e24424d5f11600e1e8e"
+project_hash = "51dd06e60fa298ea7c16bd2c85eb464ced320e76"
 
 [[deps.ADTypes]]
 git-tree-sha1 = "f7304359109c768cf32dc5fa2d371565bb63b68a"
@@ -384,7 +384,7 @@ uuid = "9fa8497b-333b-5362-9e8d-4d0656e87820"
 version = "1.11.0"
 
 [[deps.GPRADFWI]]
-deps = ["DelimitedFiles", "Enzyme", "LinearAlgebra", "Optim", "Printf", "Random", "Statistics"]
+deps = ["DelimitedFiles", "Enzyme", "LinearAlgebra", "Optim", "PlotlySupply", "Printf", "Random", "Statistics"]
 path = "."
 uuid = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
 version = "0.1.0"

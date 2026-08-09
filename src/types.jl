@@ -1,4 +1,4 @@
-# types.jl — Data structures for 2D TM-mode FDTD GPR simulation
+# types.jl: Data structures for 2D TM-mode FDTD GPR simulation
 #
 # Time convention: e^{+iωt}
 # 2D TM mode: Ez (out-of-plane), Hx, Hy (in-plane)
@@ -12,6 +12,10 @@ Single-pole Debye dispersive medium parameters.
     ε(ω) = ε∞ + Δε / (1 + iωτ) + σ/(iωε₀)
 
 Note: using e^{+iωt} convention, the denominator is (1 + iωτ).
+
+Fields are `eps_inf` (high-frequency relative permittivity), `deps`
+(relaxation strength), `tau` in seconds, and `sigma` in S/m. The keyword
+constructor defaults to vacuum with zero conductivity.
 """
 struct DebyeMedium
     eps_inf::Float64   # high-frequency relative permittivity
@@ -35,6 +39,11 @@ end
     CPMLParams
 
 Convolutional PML parameters for absorbing boundaries.
+
+`npml` is the strip width in cells, `order` is the polynomial grading order,
+`kappa_max` is the maximum stretching factor, `alpha_max` is the normalized
+complex-frequency shift in S/m, and `sigma_fac` scales the reference PML
+conductivity. A zero-width CPML is represented by `npml=0`.
 """
 struct CPMLParams
     npml::Int          # number of PML cells
@@ -52,6 +61,9 @@ end
     SourceConfig
 
 GPR source configuration (Ricker wavelet point source).
+
+Fields are the center frequency `fc` in Hz, grid indices `ix` and `iy`, and
+the wavelet delay `t0` in seconds.
 """
 struct SourceConfig
     fc::Float64        # center frequency [Hz]
@@ -64,6 +76,10 @@ end
     FDTDConfig
 
 Complete configuration for 2D TM-mode FDTD simulation.
+
+The type stores grid dimensions and spacings, the time step and step count,
+CPML and source settings, and paired receiver-index vectors. Use
+`create_config` for the checked convenience constructor.
 """
 struct FDTDConfig
     # Grid
@@ -145,6 +161,10 @@ end
     FWIResult
 
 Output from full-waveform inversion.
+
+The estimated material maps correspond to the final accepted iterate.
+History vectors include iteration 0, so `n_iter` is one less than the length
+of `loss_history`.
 """
 struct FWIResult
     eps_inf_est::Matrix{Float64}
@@ -161,9 +181,15 @@ struct FWIResult
 end
 
 """
-    create_config(; nx, ny, dx, fc, npml, src_ix, src_iy, rx_iy, rx_ix_list, nt)
+    create_config(; nx, ny, dx, fc, npml=10, src_ix, src_iy, rx_iy,
+                  rx_ix_list, nt=0)
 
-Convenience constructor for FDTDConfig with automatic dt (CFL) and source delay.
+Construct an `FDTDConfig` with equal spatial spacings, a time step equal to
+0.99 times the two-dimensional vacuum CFL limit, and a source delay of
+`1.5 / fc`. When `nt=0`, the step count covers at least three vacuum-domain
+crossing times and six source periods.
+
+Returns a validated `FDTDConfig`.
 """
 function create_config(;
     nx::Int,

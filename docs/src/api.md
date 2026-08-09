@@ -1,6 +1,7 @@
 # API
 
-This page documents the exported public interface of `GPRADFWI.jl`.
+This page documents the public interface and the internal helpers that have
+attached docstrings.
 
 ## Physical Constants
 
@@ -15,6 +16,7 @@ GPRADFWI.eta0
 
 ```@docs
 DebyeMedium
+MultiPoleDebyeMedium
 CPMLParams
 SourceConfig
 FDTDConfig
@@ -33,8 +35,12 @@ create_source
 ```@docs
 run_forward!
 run_forward_snapshots
+run_forward_multipole!
+init_multipole_coeffs
 compute_misfit
 forward_misfit
+multipole_forward_misfit_eps
+discrete_debye_susceptibility
 ```
 
 ## Gradient Utilities
@@ -42,6 +48,8 @@ forward_misfit
 ```@docs
 fd_gradient
 ad_gradient
+hand_adjoint_gradient
+hand_adjoint_store_all_bytes
 ```
 
 ## Inversion Drivers
@@ -49,4 +57,12 @@ ad_gradient
 ```@docs
 run_fwi
 run_fwi_multisource
+```
+
+## Internal implementation
+
+```@autodocs
+Modules = [GPRADFWI]
+Public = false
+Order = [:type, :function]
 ```

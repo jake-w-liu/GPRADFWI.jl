@@ -2,7 +2,7 @@
 
 Automatic-differentiation-enabled full-waveform inversion (FWI) for ground-penetrating radar (GPR) in dispersive media.
 
-This package implements a 2D TM-mode finite-difference time-domain (FDTD) forward solver with single-pole Debye dispersion and convolutional perfectly matched layer (CPML) absorbing boundaries, coupled with compiler-level reverse-mode automatic differentiation via [Enzyme.jl](https://github.com/EnzymeAD/Enzyme.jl) for gradient computation. No hand-derived adjoint equations are required.
+This package implements a 2D TM-mode finite-difference time-domain (FDTD) forward solver with Debye dispersion and convolutional perfectly matched layer (CPML) absorbing boundaries, coupled with compiler-level reverse-mode automatic differentiation via [Enzyme.jl](https://github.com/EnzymeAD/Enzyme.jl) for gradient computation. The inversion path does not require a hand-derived adjoint; a matched hand reverse is included for validation.
 
 <!-- **Reference:**
 > J. W. Liu, "Automatic-differentiation-enabled full-waveform inversion for ground-penetrating radar in dispersive media," *Computers & Geosciences*, submitted, 2026. -->
@@ -10,7 +10,7 @@ This package implements a 2D TM-mode finite-difference time-domain (FDTD) forwar
 ## Features
 
 - **Forward solver**: 2D TM-mode FDTD on a Yee grid with leapfrog time-stepping
-- **Debye dispersion**: single-pole auxiliary differential equation (ADE) for frequency-dependent soil permittivity
+- **Debye dispersion**: single- and multi-pole auxiliary differential equations (ADEs) for frequency-dependent soil permittivity
 - **CPML boundaries**: complex-frequency-shifted convolutional PML with polynomial grading
 - **AD gradients**: Enzyme.jl reverse-mode differentiation through the full FDTD time-stepping loop, including Debye ADE and CPML updates
 - **FD gradients**: central finite-difference reference implementation for validation
@@ -19,17 +19,17 @@ This package implements a 2D TM-mode finite-difference time-domain (FDTD) forwar
 
 ## Requirements
 
-- Julia 1.10 or later
+- Julia 1.12
 - Enzyme.jl (installed automatically via Project.toml)
 
-Tested on Julia 1.12.5 with Enzyme 0.13.129 on macOS (Apple M3, arm64) and Linux (x86_64).
+Tested on Julia 1.12.6 with Enzyme 0.13.129 on macOS (Apple M3, arm64).
 
 ## Installation
 
 Clone the repository and activate the package environment:
 
 ```bash
-git clone https://github.com/[REPOSITORY_URL]/GPRADFWI.jl.git
+git clone https://github.com/jake-w-liu/GPRADFWI.jl.git
 cd GPRADFWI.jl
 ```
 
@@ -140,6 +140,8 @@ GPRADFWI.jl/
     debye.jl           Debye ADE coefficient computation
     cpml.jl            CPML parameter initialization and grading profiles
     fdtd.jl            2D TM-mode FDTD forward solver
+    multipole.jl       Multi-pole Debye forward solver
+    hand_adjoint.jl    Matched hand-derived reverse used for validation
     inversion.jl       AD/FD gradient computation, L-BFGS optimizer, Tikhonov regularization
   test/
     runtests.jl        Test suite entry point
@@ -167,41 +169,45 @@ GPRADFWI.jl/
 
 ## Reproducing paper results
 
-Each numerical experiment in the paper corresponds to an example script. To reproduce all results:
+The principal numerical experiments correspond to the following example scripts:
 
 ```bash
-# Forward solver validation (Section III-A): B-scan, field snapshots, material maps
+# Forward solver validation: B-scan, field snapshots, material maps
 julia --project=. examples/validate_forward.jl
 
-# AD gradient verification (Section III-B): non-dispersive + dispersive cases
+# AD gradient verification: non-dispersive + dispersive cases
 julia --project=. examples/validate_gradients.jl
 
-# Hand-adjoint baseline (Section III-C): AD vs hand-adjoint vs FD
+# Hand-reverse baseline: AD vs hand reverse vs FD
 julia --project=. examples/run_hand_adjoint_baseline.jl
 
-# Full-physics AD-vs-FD comparator (Section III-D)
+# Full-physics AD-vs-FD comparator
 julia --project=. examples/run_revision_validations.jl
 
-# Multi-source FWI (Section III-E): 200x170 domain, 5 sources, 50 iterations
+# Multi-source FWI: 200x170 domain, 5 sources, 50 iterations
 julia --project=. examples/run_fwi_large_domain.jl
 
-# Dispersive vs non-dispersive comparison (Section III-F)
+# Dispersive vs non-dispersive comparison
 julia --project=. examples/run_fwi_nondispersive.jl
+julia --project=. examples/run_fwi_nondispersive_eps_s.jl
 
-# Uncertainty stress tests (Section III-G)
+# Two-anomaly reconstruction
+julia --project=. examples/run_fwi_two_anomaly.jl
+
+# Uncertainty stress tests
 julia --project=. examples/run_fwi_uncertainty.jl
 
-# Noise robustness (Section III-H): 10 seeds x {40, 30, 20} dB
+# Noise robustness: 10 seeds x {40, 30, 20} dB
 julia --project=. examples/run_fwi_noisy_multiseed.jl
 
-# Joint permittivity-conductivity inversion (Section III-I)
+# Joint permittivity-conductivity inversion
 julia --project=. examples/run_fwi_joint.jl
 
-# Joint inversion with sigma damping (Section III-I)
+# Joint inversion with sigma damping
 julia --project=. examples/run_fwi_joint_mitigation.jl
 ```
 
-Note: the multi-source FWI (`run_fwi_large_domain.jl`) takes approximately 5.5 hours on a single CPU core. The noise robustness study runs 30 independent inversions. Enzyme's first AD compilation takes ~5 minutes; subsequent iterations are ~4--5 minutes each on the 200x170 domain.
+The full-scale examples are long-running and machine-dependent. The noise study executes 30 independent inversions; run these workloads serially on memory-constrained systems.
 
 ## Running tests
 
@@ -209,27 +215,19 @@ Note: the multi-source FWI (`run_fwi_large_domain.jl`) takes approximately 5.5 h
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
 
-The test suite verifies physical constants, source waveforms, Debye coefficients, CPML parameters, forward solver stability and reciprocity, and AD gradient correctness against finite differences.
+The test suite checks input contracts, source waveforms, Debye and CPML updates, forward stability and reciprocity, optimizer behavior, and AD gradients against finite differences and the matched hand reverse.
 
 ## Memory considerations
 
-Enzyme reverse-mode AD stores the full forward trajectory for backpropagation. Approximate peak memory usage:
-
-| Domain size  | Time steps | Peak memory |
-|-------------|-----------|-------------|
-| 60 x 50     | 300       | < 1 GB      |
-| 200 x 170   | 1028      | ~12 GB      |
-| 400 x 300   | 1714      | > 16 GB (OOM on 24 GB) |
-
-For the 200x170 FWI domain, per-source gradient accumulation keeps peak memory at the single-source level (~12 GB). The 400x300 domain is used only for forward simulation (no AD).
+The current Enzyme reverse-mode path retains the forward trajectory. Memory grows with the grid and time-step count, and process peaks depend on the Julia and Enzyme versions and the host system. The multi-source driver accumulates gradients one source at a time so that only one source trajectory is active. Run full-scale reverse passes serially and measure cumulative allocations, post-GC live heap, and process RSS separately rather than treating them as interchangeable quantities. The 400x300 example is intended for forward simulation, not reverse-mode inversion.
 
 ## Method
 
 The forward solver implements the standard Yee FDTD scheme for 2D TM-mode Maxwell's equations. Debye dispersion is incorporated via a semi-implicit auxiliary differential equation, yielding a combined E-field/polarization update that avoids separate displacement-field arrays. The CPML uses polynomial-graded conductivity and stretching profiles with recursive convolution updates.
 
-Enzyme operates at the LLVM compiler level, transforming the compiled forward solver into its reverse-mode adjoint. This differentiates through the entire time-stepping loop---including Debye ADE updates, CPML boundary updates, and source injection---without hand-derived adjoint equations. Changing the forward physics (e.g., adding multi-pole Debye or Cole-Cole dispersion) requires only modifying the forward solver; the AD gradient follows automatically.
+Enzyme operates at the LLVM compiler level, transforming the compiled forward solver into reverse operations. It differentiates the time-stepping loop, including Debye ADE updates, CPML boundary updates, and source injection, without using the matched hand reverse in the inversion path. Differentiable changes to the forward operations are reflected in the generated reverse, but each extension still requires independent gradient validation. The included multi-pole Debye solver demonstrates this path; Cole--Cole dispersion is not implemented.
 
-The L-BFGS optimizer uses a memory depth of 5, Armijo backtracking, safeguarded descent checks, and projected bounds in the multi-source driver. Returned models are the final adopted iterates represented by the last loss-history entries. Tikhonov smoothness regularization penalizes spatial gradients of the parameter field, with its gradient computed analytically as a discrete Laplacian.
+The L-BFGS optimizer uses a memory depth of 5, Armijo backtracking, safeguarded descent checks, and projected bounds in the multi-source driver. Returned models are the final adopted iterates represented by the last loss-history entries. Tikhonov smoothness regularization penalizes spatial differences of the parameter field, with its graph-Laplacian gradient computed analytically.
 
 ## License
 
