@@ -204,10 +204,13 @@ if has_multiseed_recon
             legend=snr_labels[k], linewidth=2, marker_size=3)
     end
 
-    # Legend: topright is least obstructive because noisy reconstruction differences are largest below the surface.
-    set_legend!(fig_nr; position=:topright)
+    # Keep the six-entry legend outside the data region; every inside position
+    # intersects either the true plateau or a reconstructed profile.
+    set_legend!(fig_nr; position=:outside_top)
+    relayout!(fig_nr, legend_orientation="h",
+              margin=attr(l=72, r=42, t=165, b=62))
     savefig(fig_nr, joinpath(figdir, "fig_results_noise_robustness_1d.pdf");
-            width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
+            width=IEEE_SINGLE_COL_W, height=480)
     println("  Saved fig_results_noise_robustness_1d.pdf (multi-seed means)")
 elseif isfile(recon_clean) && any_noisy
     raw_c = read_csv(recon_clean)
@@ -236,10 +239,13 @@ elseif isfile(recon_clean) && any_noisy
         end
     end
 
-    # Legend: topright is least obstructive because noisy reconstruction differences are largest below the surface.
-    set_legend!(fig_nr; position=:topright)
+    # Keep the legend outside the data region; every inside position intersects
+    # either the true plateau or a reconstructed profile.
+    set_legend!(fig_nr; position=:outside_top)
+    relayout!(fig_nr, legend_orientation="h",
+              margin=attr(l=72, r=42, t=165, b=62))
     savefig(fig_nr, joinpath(figdir, "fig_results_noise_robustness_1d.pdf");
-            width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
+            width=IEEE_SINGLE_COL_W, height=480)
     println("  Saved fig_results_noise_robustness_1d.pdf")
 else
     println("  SKIPPED (data not found)")
@@ -257,12 +263,13 @@ if has_multiseed_conv
     raw_c = read_csv(multiseed_clean)
     iter_c = Float64.(raw_c[:, 1])
     loss_c = Float64.(raw_c[:, 2])
+    loss_c[1] > 0 || error("clean initial objective must be positive")
+    loss_c ./= loss_c[1]
 
     fig_nc = plot_scatter(iter_c, loss_c;
-        xlabel="Iteration", ylabel="Regularized Objective",
+        xlabel="Iteration", ylabel=raw"Normalized objective $\mathcal{J}/\mathcal{J}_0$",
         mode="lines", color="#555555", dash="solid",
-        legend="Clean", linewidth=1,
-        yscale="log")
+        legend="Clean", linewidth=1)
 
     raw_stats = read_csv(multiseed_conv_stats)
     snr_col = Int.(raw_stats[:, 1])
@@ -271,15 +278,18 @@ if has_multiseed_conv
     for (k, snr) in enumerate(snr_levels)
         idx = findall(==(snr), snr_col)
         if !isempty(idx)
-            plot_scatter!(fig_nc, iter_col[idx], mean_col[idx];
+            normalized_mean = mean_col[idx]
+            normalized_mean[1] > 0 || error("SNR $snr initial mean objective must be positive")
+            normalized_mean = normalized_mean ./ normalized_mean[1]
+            plot_scatter!(fig_nc, iter_col[idx], normalized_mean;
                 color=snr_colors[k], dash=snr_dashes[k], mode="lines+markers",
                 legend=snr_labels[k], linewidth=2, marker_size=3)
         end
     end
 
-    _log_ticks!(fig_nc; y=true)
-    # Legend: topright is least obstructive because the log-scale curves occupy the lower-left trend region.
-    set_legend!(fig_nc; position=:topright)
+    # Legend: the middle-right band remains clear between the converged clean
+    # curve and the noisy curves.
+    set_legend!(fig_nc; position=:right)
     savefig(fig_nc, joinpath(figdir, "fig_results_noise_robustness_convergence.pdf");
             width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
     println("  Saved fig_results_noise_robustness_convergence.pdf (multi-seed means)")
@@ -287,12 +297,13 @@ elseif isfile(conv_clean) && any_noisy_conv
     raw_c = read_csv(conv_clean)
     iter_c = Float64.(raw_c[:, 1])
     loss_c = Float64.(raw_c[:, 2])
+    loss_c[1] > 0 || error("clean initial objective must be positive")
+    loss_c ./= loss_c[1]
 
     fig_nc = plot_scatter(iter_c, loss_c;
-        xlabel="Iteration", ylabel="Regularized Objective",
+        xlabel="Iteration", ylabel=raw"Normalized objective $\mathcal{J}/\mathcal{J}_0$",
         mode="lines", color="#555555", dash="solid",
-        legend="Clean", linewidth=1,
-        yscale="log")
+        legend="Clean", linewidth=1)
 
     for (k, snr) in enumerate(snr_levels)
         fpath = joinpath(datadir, "fwi_noisy_snr$(snr)db_convergence.csv")
@@ -300,15 +311,17 @@ elseif isfile(conv_clean) && any_noisy_conv
             local raw_n = read_csv(fpath)
             local iter_n = Float64.(raw_n[:, 1])
             local loss_n = Float64.(raw_n[:, 2])
+            loss_n[1] > 0 || error("SNR $snr initial objective must be positive")
+            loss_n ./= loss_n[1]
             plot_scatter!(fig_nc, iter_n, loss_n;
                 color=snr_colors[k], dash=snr_dashes[k], mode="lines+markers",
                 legend=snr_labels[k], linewidth=2, marker_size=3)
         end
     end
 
-    _log_ticks!(fig_nc; y=true)
-    # Legend: topright is least obstructive because the log-scale curves occupy the lower-left trend region.
-    set_legend!(fig_nc; position=:topright)
+    # Legend: the middle-right band remains clear between the converged clean
+    # curve and the noisy curves.
+    set_legend!(fig_nc; position=:right)
     savefig(fig_nc, joinpath(figdir, "fig_results_noise_robustness_convergence.pdf");
             width=IEEE_SINGLE_COL_W, height=IEEE_SINGLE_COL_H)
     println("  Saved fig_results_noise_robustness_convergence.pdf")
