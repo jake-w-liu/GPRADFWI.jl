@@ -1,9 +1,14 @@
 # run_fwi_uncertainty.jl
 # Reduced-domain uncertainty stress tests for revision item C2.
 
-using Pkg
-Pkg.activate(joinpath(@__DIR__, ".."))
-Pkg.instantiate()
+if abspath(PROGRAM_FILE) == @__FILE__
+    using Pkg
+    Pkg.activate(joinpath(@__DIR__, ".."))
+    Pkg.instantiate()
+end
+
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("uncertainty evidence requires Julia 1.12; found Julia $(VERSION)")
 
 using DelimitedFiles
 using Printf
@@ -13,7 +18,8 @@ using GPRADFWI
 
 include(joinpath(@__DIR__, "revision_reduced_common.jl"))
 
-const DATADIR = joinpath(@__DIR__, "..", "..", "paper", "data")
+const DATADIR = get(
+    ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
 mkpath(DATADIR)
 
 function main()
@@ -127,4 +133,6 @@ function main()
     println("\n=== Uncertainty stress tests complete ===")
 end
 
-main()
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
+end
