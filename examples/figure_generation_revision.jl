@@ -49,6 +49,53 @@ function read_csv(filepath)
     return raw
 end
 
+function integer_cell(value)
+    parsed = tryparse(Int, string(value))
+    parsed === nothing && error("non-integer cell in multi-seed noise data")
+    return parsed
+end
+
+function validate_multiseed_noise_inputs(summary_path::String,
+                                         convergence_path::String,
+                                         reconstruction_paths::Vector{String},
+                                         required_snrs::Vector{Int};
+                                         expected_seeds::Int=10)
+    inputs = [summary_path, convergence_path, reconstruction_paths...]
+    present = isfile.(inputs)
+    any(present) || return false
+    all(present) || error("incomplete multi-seed noise figure inputs")
+
+    summary = read_csv(summary_path)
+    summary_rows = Dict{Int,Int}()
+    for row in axes(summary, 1)
+        key = string(summary[row, 1])
+        key == "clean_reference" && continue
+        snr = integer_cell(key)
+        haskey(summary_rows, snr) && error("duplicate SNR $snr in multi-seed noise summary")
+        summary_rows[snr] = integer_cell(summary[row, 2])
+    end
+    Set(keys(summary_rows)) == Set(required_snrs) ||
+        error("multi-seed noise summary does not contain exactly SNR levels $(required_snrs)")
+    all(summary_rows[snr] == expected_seeds for snr in required_snrs) ||
+        error("multi-seed noise summary is not complete for $expected_seeds seeds per SNR")
+
+    convergence = read_csv(convergence_path)
+    size(convergence, 2) == 4 || error("invalid multi-seed convergence schema")
+    convergence_snrs = integer_cell.(convergence[:, 1])
+    convergence_iterations = integer_cell.(convergence[:, 2])
+    for snr in required_snrs
+        rows = findall(==(snr), convergence_snrs)
+        convergence_iterations[rows] == collect(0:50) ||
+            error("multi-seed convergence is incomplete for SNR $snr dB")
+    end
+
+    for (snr, path) in zip(required_snrs, reconstruction_paths)
+        size(read_csv(path)) == (41, 6) ||
+            error("invalid multi-seed reconstruction shape for SNR $snr dB")
+    end
+    return true
+end
+
 function read_2d_csv(filepath)
     raw = readdlm(filepath, ','; comments=true, comment_char='#')
     if raw[1, 1] isa AbstractString
@@ -172,10 +219,15 @@ snr_dashes = [DASHES[2], DASHES[3], DASHES[4]]
 recon_clean = joinpath(datadir, "fwi_large_reconstruction_1d.csv")
 any_noisy = any(isfile(joinpath(datadir, "fwi_noisy_snr$(s)db_reconstruction_1d.csv")) for s in snr_levels)
 multiseed_recon_files = [joinpath(datadir, "fwi_noisy_multiseed_reconstruction_stats_snr$(s)db.csv") for s in snr_levels]
-has_multiseed_recon = all(isfile(f) for f in multiseed_recon_files)
 multiseed_clean = joinpath(datadir, "fwi_noisy_multiseed_clean_convergence.csv")
+multiseed_summary = joinpath(datadir, "fwi_noisy_multiseed_summary.csv")
+multiseed_conv_stats = joinpath(datadir, "fwi_noisy_multiseed_convergence_stats.csv")
+has_multiseed_noise = validate_multiseed_noise_inputs(
+    multiseed_summary, multiseed_conv_stats, multiseed_recon_files, snr_levels)
+has_multiseed_noise && !isfile(multiseed_clean) &&
+    error("multi-seed clean convergence input is missing")
 
-if has_multiseed_recon
+if has_multiseed_noise
     # New multi-seed statistics (mean profile per SNR)
     raw_ref = read_csv(multiseed_recon_files[1])
     depth = Float64.(raw_ref[:, 1])
@@ -256,8 +308,7 @@ println("Generating fig_results_noise_robustness_convergence.pdf ...")
 
 conv_clean = joinpath(datadir, "fwi_large_convergence.csv")
 any_noisy_conv = any(isfile(joinpath(datadir, "fwi_noisy_snr$(s)db_convergence.csv")) for s in snr_levels)
-multiseed_conv_stats = joinpath(datadir, "fwi_noisy_multiseed_convergence_stats.csv")
-has_multiseed_conv = isfile(multiseed_conv_stats) && isfile(multiseed_clean)
+has_multiseed_conv = has_multiseed_noise
 
 if has_multiseed_conv
     raw_c = read_csv(multiseed_clean)
