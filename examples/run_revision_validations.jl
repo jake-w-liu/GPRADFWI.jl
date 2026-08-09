@@ -3,6 +3,9 @@
 #   R2: FD step-size sweep for dispersive gradient verification
 #   R3: Full-physics (Debye+CPML) AD-vs-FD comparator under matched budget
 
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("revision validation requires Julia 1.12; found Julia $(VERSION)")
+
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))
 Pkg.instantiate()
@@ -17,7 +20,7 @@ using Statistics
 
 include(joinpath(@__DIR__, "revision_reduced_common.jl"))
 
-const DATADIR = joinpath(@__DIR__, "..", "..", "paper", "data")
+const DATADIR = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
 mkpath(DATADIR)
 
 function build_gradient_validation_case()
@@ -310,11 +313,17 @@ function run_full_physics_comparator()
     println("  Saved: $summary")
 end
 
-function main()
+function main(args::Vector{String}=ARGS)
+    mode = isempty(args) ? "all" : only(args)
+    mode in ("all", "stepsweep", "comparator") ||
+        error("expected one mode: all, stepsweep, or comparator; found $(repr(mode))")
+
     Random.seed!(20260312)
-    run_gradient_stepsweep()
-    run_full_physics_comparator()
+    mode in ("all", "stepsweep") && run_gradient_stepsweep()
+    mode in ("all", "comparator") && run_full_physics_comparator()
     println("\n=== Revision validation artifacts complete ===")
 end
 
-main()
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
+end
