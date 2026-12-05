@@ -199,6 +199,15 @@ end
     @test coeffs.ca[1, 1] ≈ 1.0
     @test coeffs.cb[1, 1] ≈ dt / (GPRADFWI.eps0 * 6.0)
 
+    slow = GPRADFWI.init_debye_coeffs(eps_inf,deps,fill(1e5,1,1),sigma,dt,1,1)
+    # Evaluate the implicit constitutive coefficient before rounding to Float64.
+    expected = setprecision(128) do
+        d, t, e = BigFloat(dt), BigFloat(1e5), BigFloat(eps0)
+        r = d / (t+d/2)
+        Float64(r / (4e + 2e*r))
+    end
+    @test slow.cp[1] ≈ expected rtol=3eps(Float64)
+
     @test_throws DomainError GPRADFWI.init_debye_coeffs(
         eps_inf, deps, fill(-1e-9, 1, 1), sigma, dt, 1, 1)
     @test_throws DomainError GPRADFWI.init_debye_coeffs(

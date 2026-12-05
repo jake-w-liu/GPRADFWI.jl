@@ -85,9 +85,9 @@ function init_debye_coeffs(eps_inf::Matrix{Float64}, deps::Matrix{Float64},
 
         if ta > 0.0 && de != 0.0
             # Debye dispersive cell
-            denom_p = 2.0 * ta + dt
-            c1[i, j] = (2.0 * ta - dt) / denom_p
-            c2[i, j] = 2.0 * eps0 * de * dt / denom_p
+            half_denom = ta + dt / 2
+            c1[i, j] = (ta - dt/2) / half_denom
+            c2[i, j] = eps0 * de * dt / half_denom
 
             # Combined E-field update:
             # From Maxwell: ε₀ε∞ * (E^{n+1} - E^n) + (P^{n+1} - P^n) + σ dt E^{n+1/2} = dt * curl H
@@ -100,7 +100,10 @@ function init_debye_coeffs(eps_inf::Matrix{Float64}, deps::Matrix{Float64},
             denom = eps0 * ei + c2[i, j] + sg * dt / 2.0
             ca[i, j] = (eps0 * ei - sg * dt / 2.0) / denom
             cb[i, j] = dt / denom
-            cp[i, j] = (1.0 - c1[i, j]) / denom
+            # A very slow pole can round c1 to 1. Retain its polarization
+            # feedback by evaluating the small difference directly.
+            relaxation = 1.0 - c1[i, j]
+            cp[i, j] = (relaxation < sqrt(eps(Float64)) ? dt/half_denom : relaxation) / denom
         elseif ta == 0.0 && de != 0.0
             # Instantaneous-relaxation limit: P = eps0*deps*E, so the static
             # increment contributes directly to the nondispersive permittivity.
