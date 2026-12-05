@@ -2,8 +2,8 @@
 #
 # Generates:
 #   1. B-scan (receiver gather) for a layered soil model
-#   2. Wavefield snapshot showing propagation
-#   3. CSV data files for all outputs
+#   2. Sampled source waveform and vertical material profile
+#   3. Summary of the run and its receiver data
 
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))
@@ -28,8 +28,8 @@ const nx = round(Int, domain_x / grid_dx)   # 400
 const ny = round(Int, domain_y / grid_dx)    # 300
 const npml = 15
 
-# Receiver line at surface (y ≈ 5cm below top)
-const rx_y = npml + 10  # just below air-surface interface
+# Receiver line in air, 5 cm above the soil surface
+const rx_y = npml + 10
 const rx_x_list = collect((npml+5):4:(nx-npml-5))  # every 2cm across
 
 # Source at center of receiver line
@@ -58,8 +58,8 @@ deps_map    = zeros(nx, ny)
 tau_map     = zeros(nx, ny)
 sigma_map   = zeros(nx, ny)
 
-# Surface at y-index corresponding to ~0.1m from top
-surface_j = npml + 20  # ~ 0.1m from domain top
+# Surface 20 cells below the top absorbing layer
+surface_j = npml + 20
 
 # Layer 1: sandy soil (Debye: ε∞=4.0, Δε=4.0, τ=0.3ns, σ=0.005 S/m)
 layer1_top = surface_j
@@ -113,9 +113,9 @@ t_elapsed = time() - t_start
 
 # ── Sanity checks ─────────────────────────────────────────────────────
 println("\n=== Sanity Checks ===")
-max_ez = maximum(abs.(rec_data))
-any_nan = any(isnan.(rec_data))
-any_inf = any(isinf.(rec_data))
+max_ez = maximum(abs, rec_data)
+any_nan = any(isnan, rec_data)
+any_inf = any(isinf, rec_data)
 println("  Max |Ez| at receivers: $(@sprintf("%.6e", max_ez))")
 println("  Any NaN: $any_nan")
 println("  Any Inf: $any_inf")
@@ -135,7 +135,7 @@ open(bscan_file, "w") do io
     write(io, "# Forward simulation B-scan: $(length(rx_x_list)) receivers, $(config.nt) time steps, seed=42\n")
     write(io, "time_ns")
     for r in 1:length(rx_x_list)
-        write(io, ",rx$(r)_ez_vm")
+        write(io, ",rx$(r)_ez_au")
     end
     write(io, "\n")
     # Data
@@ -156,7 +156,7 @@ open(src_file, "w") do io
     write(io, "# Ricker wavelet, fc=$(fc_gpr/1e6) MHz, t0=$(config.source.t0*1e9) ns\n")
     write(io, "time_ns,amplitude\n")
     for n in 1:config.nt
-        t_ns = n * config.dt * 1e9
+        t_ns = (n - 0.5) * config.dt * 1e9
         @printf(io, "%.6e,%.6e\n", t_ns, src_waveform[n])
     end
 end
@@ -180,7 +180,7 @@ println("Material profile saved to: $mat_file")
 summary_file = joinpath(datadir, "validation_data.csv")
 open(summary_file, "w") do io
     write(io, "# Validation summary: forward solver, seed=42\n")
-    write(io, "metric_name,value_si,unit\n")
+    write(io, "metric_name,value,unit\n")
     @printf(io, "domain_x_m,%.4f,m\n", domain_x)
     @printf(io, "domain_y_m,%.4f,m\n", domain_y)
     @printf(io, "grid_dx_mm,%.2f,mm\n", grid_dx * 1e3)
@@ -190,9 +190,9 @@ open(summary_file, "w") do io
     @printf(io, "dt_ps,%.4f,ps\n", config.dt * 1e12)
     @printf(io, "fc_mhz,%.1f,MHz\n", fc_gpr / 1e6)
     @printf(io, "n_receivers,%d,count\n", length(rx_x_list))
-    @printf(io, "max_ez_vm,%.6e,V/m\n", max_ez)
+    @printf(io, "max_ez_au,%.6e,a.u.\n", max_ez)
     @printf(io, "runtime_s,%.2f,s\n", t_elapsed)
-    @printf(io, "has_missing_flag,%s,bool\n", any_nan)
+    @printf(io, "has_nan_flag,%s,bool\n", any_nan)
     @printf(io, "has_inf_flag,%s,bool\n", any_inf)
 end
 println("Summary saved to: $summary_file")

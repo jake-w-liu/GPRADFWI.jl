@@ -117,7 +117,7 @@ ds = 4  # downsample factor
 
 i_range = i_start:ds:i_end
 j_range = j_start:ds:j_end
-x_phys = [(i - 1) * grid_dx for i in i_range]  # physical x [m]
+x_phys = [i * grid_dx for i in i_range]  # physical x [m]
 y_phys = [(j - surface_j) * grid_dx for j in j_range]  # depth from surface [m]
 
 println("Cropped interior: i=$(i_start):$(i_end), j=$(j_start):$(j_end)")
@@ -131,7 +131,7 @@ for (k, snap_step) in enumerate(snap_steps)
     open(fpath, "w") do io
         @printf(io, "# Ez field snapshot at t=%.2f ns (step %d), domain %dx%d, dx=%.0fmm, downsampled %dx, seed=42\n",
                 t_ns, snap_step, nx, ny, grid_dx*1e3, ds)
-        write(io, "x_m,depth_m,ez_vm\n")
+        write(io, "x_m,depth_m,ez_au\n")
         Ez_snap = snapshots[k]
         for (jj, j) in enumerate(j_range)
             for (ii, i) in enumerate(i_range)
@@ -167,7 +167,7 @@ open(bscan_axes_file, "w") do io
     write(io, "# B-scan receiver x-positions for heatmap plotting\n")
     write(io, "receiver_index,x_position_m\n")
     for (r, ix) in enumerate(rx_x_list)
-        x_pos = (ix - 1) * grid_dx
+        x_pos = ix * grid_dx
         @printf(io, "%d,%.6e\n", r, x_pos)
     end
 end
@@ -264,7 +264,7 @@ open(grad_file, "w") do io
     idx = 1
     for j in 1:ny_small, i in 1:nx_small
         if param_mask[i, j]
-            x_cm = (i - 1) * dx_small * 100.0
+            x_cm = i * dx_small * 100.0
             depth_cm = (j - rx_y_small) * dx_small * 100.0
             @printf(io, "%.4f,%.4f,%.6e\n", x_cm, depth_cm, abs(grad_ad[idx]))
             idx += 1
