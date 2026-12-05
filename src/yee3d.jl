@@ -161,7 +161,15 @@ end
 
 # Exact integral against a linearly interpolated electric field. Computing
 # the small difference 1-(1-exp(-r))/r by series retains slow relaxation.
+@inline _yee3_stiff(dt,tau) = tau <= dt/750
+
 @inline function _yee3_relaxation(dt,tau)
+    # exp(-750) rounds to zero in Float64. Form tau/dt directly in this
+    # limit so both the weight and its derivative survive arbitrarily stiff poles.
+    if _yee3_stiff(dt,tau)
+        wo = tau/dt
+        return zero(wo),one(wo),wo,one(wo)-wo
+    end
     r = dt/tau
     a = exp(-r)
     delta = -expm1(-r)

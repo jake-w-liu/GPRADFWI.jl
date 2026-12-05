@@ -181,12 +181,17 @@ function _r3_pole_sens(grid,model,cells,backend,T,requested)
     for p in 1:np, (k,I) in pairs(cells)
         de,tau=_r3_active_pole(model,p,I)
         a,_,o,w=_yee3_relaxation(grid.dt,tau)
-        r=grid.dt/tau
-        ra=isfinite(r) ? r*a : 0.0
         old[k,p],new[k,p]=o,w
-        a_t[k,p]=ra/tau
-        old_t[k,p]=de*((o-ra)/tau)
-        new_t[k,p]=-de*(o/tau)
+        if _yee3_stiff(grid.dt,tau)
+            a_t[k,p]=0.0
+            old_t[k,p]=de/grid.dt
+            new_t[k,p]=-old_t[k,p]
+        else
+            ra=(grid.dt/tau)*a
+            a_t[k,p]=ra/tau
+            old_t[k,p]=de*((o-ra)/tau)
+            new_t[k,p]=-de*(o/tau)
+        end
     end
     return map(x->_upload(backend,T,x),(;a_t,old,new,old_t,new_t))
 end

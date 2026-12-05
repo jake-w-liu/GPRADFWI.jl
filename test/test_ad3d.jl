@@ -83,4 +83,20 @@ using Test, LinearAlgebra, GPRADFWI
         @test only(r1.gradient.sigma) ≈ -(e1-.1)*e1*grid.dt/(2a) rtol=2e-13
         @test isempty(r1.gradient.relaxation_times)
     end
+    # As tau approaches zero from above, the new-field weight is
+    # strength*(1-tau/dt). Its right derivative is finite at any positive tau.
+    for tau in (1e-230,nextfloat(0.0))
+        m = DebyeModel3D(3.7,.004;strengths=.7,relaxation_times=tau)
+        local_mask = falses(dims)
+        local_mask[3,4,5] = true
+        w = [1e-6]
+        data = fill(.1,1,1)
+        denominator = 3.7 + .7 + .004*grid.dt/(2eps0)
+        e1 = -(grid.dt/eps0)*w[1]/(denominator*prod(grid.spacing))
+        analytic = (e1-.1)*e1*.7/(grid.dt*denominator)
+        for f in (gradient3d,ad_gradient3d)
+            result = f(grid,m,source,[source],w,data;mask=local_mask,pole_gradients=true)
+            @test only(only(result.gradient.relaxation_times)) ≈ analytic rtol=2e-13
+        end
+    end
 end
