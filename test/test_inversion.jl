@@ -122,6 +122,7 @@
         narrow(v) = ((only(v)-1) / eps())^2
         @test fd_gradient(narrow,[1.]; lower=[prevfloat(1.)],upper=[nextfloat(1.)]) == [0.]
         @test fd_gradient(only,[0.]; h=1e308) == [1.]
+        @test fd_gradient(v -> only(v)-1, [1.]; h=eps(), scales=[big"1.4"]) == [1.]
     end
 
     # ── Category F: AD vs FD cross-validation ─────────────────────────────

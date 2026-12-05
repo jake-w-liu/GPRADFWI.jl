@@ -1,6 +1,7 @@
 # Return centered points, or near and far points on one side of x. A
 # repeated point denotes the only representable neighbor inside the bounds.
 function _fd_points(x::Float64, step, lower, upper)
+    step = Float64(step)  # Every probe is stored in the Float64 model.
     lo = max(-floatmax(Float64), Float64(lower))
     hi = min(floatmax(Float64), Float64(upper))
     lo < lower && (lo = nextfloat(lo))
