@@ -9,7 +9,7 @@ finite differences also check derivatives with respect to permittivity,
 strength, relaxation time and conductivity. The deterministic single-shot
 AD/FD directional error on Julia 1.12.7 was `7.664154e-11`.
 
-The Julia 1.12.7 package suite passed 988 checks in a fresh Windows checkout.
+The Julia 1.12.7 package suite passed 1,049 checks in a fresh Windows checkout.
 The separate device suite passed 253 checks on the NVIDIA RTX PRO 4000
 Blackwell (Float32 and Float64) and 141 on the Apple GPU (Float32).
 The device suites exercise propagation, discrete adjoints, batched inversion
