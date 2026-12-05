@@ -225,6 +225,7 @@ function _load_device_shots!(buf, configs, waveforms, ids, ::Type{T}) where T
         end
         offset += length(shot.rx_ix)
     end
+    all(isfinite,density) || throw(ArgumentError("source current density exceeds the field precision"))
     # Packed shot and channel dimensions are trailing, including a short last batch.
     for (dest, src) in ((buf.first_rx,first_rx), (buf.next_rx,next_rx),
                         (buf.nodes,nodes), (buf.density,density))
@@ -234,6 +235,12 @@ function _load_device_shots!(buf, configs, waveforms, ids, ::Type{T}) where T
 end
 
 _zero_device_fields!(fields) = foreach(a -> fill!(a, zero(eltype(a))), fields)
+
+function _device_result(loss,gradient,bytes)
+    isfinite(loss) || throw(DomainError(loss,"2D waveform loss exceeds Float64 range"))
+    isnothing(gradient) || all(isfinite,gradient) || throw(DomainError(loss,"nonfinite 2D material gradient"))
+    return (;misfit=loss,gradient,trajectory_bytes=bytes)
+end
 
 function _device_group(backend, configs, observations, waveforms, ids, dc_host, mask,
                        kind, batch_size, ::Type{T}, gathers=nothing) where T
@@ -271,6 +278,7 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
         host_records = Array(@view buf.rec[:,1:channels])
         records = T === Float64 ? host_records : Float64.(host_records)
         if isnothing(observations)
+            all(isfinite,records) || throw(DomainError(extrema(records),"nonfinite 2D receiver fields"))
             isnothing(gathers) && return records # single-shot entry point
             offset = 0
             for s in batch
@@ -294,6 +302,7 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
         end
         nc == 0 && continue
         payload = T === Float64 ? records : T.(records)
+        all(isfinite,payload) || throw(DomainError(extrema(records),"receiver residual exceeds the adjoint precision"))
         copyto!(buf.rec, 1, payload, 1, length(payload))
         _zero_device_fields!(state)
         adj = buf.reverse
@@ -323,7 +332,7 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
             end
         end
     end
-    return (; misfit=loss, gradient, trajectory_bytes=sizeof(T)*length(buf.tape))
+    return _device_result(loss,gradient,sizeof(T)*length(buf.tape))
 end
 
 function _device_trace(backend, config, dc_host, src, mask, obs, kind, ::Type{T}) where T
@@ -509,5 +518,5 @@ function _device_survey(backend, x, configs, observations, waveforms, eps_bg, ph
         gradient && (total .+= result.gradient)
         peak_bytes = max(peak_bytes, result.trajectory_bytes)
     end
-    return (; misfit=loss, gradient=total, trajectory_bytes=peak_bytes)
+    return _device_result(loss,total,peak_bytes)
 end

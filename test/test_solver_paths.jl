@@ -40,4 +40,23 @@
     pg = GPRADFWI._projected_gradient_norm
     @test pg([0.,0.,0.],[3e200,4e200,1e300],[-1.,-1.,0.],[1.,1.,1.]) ≈ 5e200
     @test pg([0.],[1e-200],[-1.],[1.]) == 1e-200
+
+    # A convex quadratic restricted to the active upper bound x1=0 is
+    # exactly 1.5*x2^2. Its large normal derivative cannot affect that fit.
+    for coupling in (1e3,1e15), lo in (-2.,0.)
+        loss(z) = .5*(coupling*z[1]+z[2])^2 + z[2]^2 - 100coupling*z[1]
+        bounded(z) = (total=loss(z),data=loss(z),reg_eps=0.,reg_sigma=0.)
+        raw(z) = [coupling*(coupling*z[1]+z[2])-100coupling,coupling*z[1]+3z[2]]
+        fit = GPRADFWI._projected_lbfgs(bounded,raw,[0.,1.],[lo,-2.],[0.,2.];max_iter=5,verbose=false)
+        @test fit.x ≈ zeros(2) atol=1e-13
+        @test length(fit.loss_history)-1 <= 3
+        @test last(fit.grad_norm_history) ≈ 100coupling
+    end
+    # Initially blocked, the first coordinate becomes free after x2 moves.
+    release(z) = .5*(z[1]-2)^2 + .5*(z[2]-z[1])^2
+    relaxed(z) = (total=release(z),data=release(z),reg_eps=0.,reg_sigma=0.)
+    free_gradient(z) = [2z[1]-z[2]-2,z[2]-z[1]]
+    freed = GPRADFWI._projected_lbfgs(relaxed,free_gradient,[0.,-3.],[0.,-4.],[3.,4.];
+                                      max_iter=15,verbose=false)
+    @test freed.x ≈ [2.,2.] atol=1e-8
 end

@@ -100,14 +100,15 @@ function ad_gradient(f::Function, x::Vector{Float64})
 end
 
 function _projected_gradient_norm(x::Vector{Float64}, grad::Vector{Float64},
-                                  lower::Vector{Float64}, upper::Vector{Float64})
+                                  lower::Vector{Float64}, upper::Vector{Float64}, active=nothing)
     length(x) == length(grad) == length(lower) == length(upper) ||
         throw(DimensionMismatch("projected-gradient vectors must have equal lengths"))
     projected_norm = 0.0
     for k in eachindex(x, grad, lower, upper)
         gk = grad[k]
-        blocked = (x[k] <= lower[k] && gk > 0.0) ||
+        blocked = (lower[k] == upper[k]) || (x[k] <= lower[k] && gk > 0.0) ||
                   (x[k] >= upper[k] && gk < 0.0)
+        isnothing(active) || (active[k] = blocked)
         blocked || (projected_norm = hypot(projected_norm, gk))
     end
     return projected_norm
@@ -245,7 +246,8 @@ the data misfit.
 - `param_mask`: BitMatrix of cells to invert
 - `max_iter`: maximum L-BFGS iterations (default 30)
 - `param_type`: :eps_inf, :sigma, or :both
-- `use_ad`: true for Enzyme AD, false for finite differences
+- `use_ad`: defaults to true for the CPU Enzyme or device adjoint gradient.
+  Set it to false for finite differences or select `gradient_backend` explicitly.
 - `verbose`: print progress
 - `callback`: optional function called at iteration 0 and after every accepted
   step with a named tuple of the current parameters and diagnostics
@@ -298,7 +300,8 @@ peak memory at single-source level.
 - `param_mask`: BitMatrix of cells to invert
 - `max_iter`: maximum L-BFGS iterations (default 50)
 - `param_type`: :eps_inf, :sigma, or :both
-- `use_ad`: true for Enzyme AD, false for finite differences
+- `use_ad`: selects finite differences when false and the backend's default
+  reverse derivative when true. An explicit `gradient_backend` takes precedence.
 - `gradient_backend`: `:checkpointed` (default CPU AD), `:enzyme` (monolithic AD),
   `:adjoint`, or `:finite_difference`. The optional `block_size` selects time steps
   per replayed Enzyme block. Float32 finite differences multiply `cbrt(eps(Float32))`
@@ -349,8 +352,8 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                               backend = nothing,
                               batch_size::Int = 1,
                               precision::Type = _field_precision(backend),
-                              gradient_backend::Symbol = backend !== nothing ? :adjoint :
-                                  (use_ad ? :checkpointed : :finite_difference),
+                              gradient_backend::Symbol = use_ad ?
+                                  (isnothing(backend) ? :checkpointed : :adjoint) : :finite_difference,
                               block_size::Union{Nothing,Int} = nothing,
                               eps_scale::Float64 = 1.0,
                               sigma_scale::Float64 = 1.0,

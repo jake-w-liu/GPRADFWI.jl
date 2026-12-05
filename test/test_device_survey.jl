@@ -130,6 +130,36 @@ function test_device_survey(backend; precisions=(Float64, Float32))
         end
     end
     test_float32_survey_fd(backend)
+    test_2d_device_range(backend)
+end
+
+function test_2d_device_range(backend)
+    @testset "2D device gradient selection and dynamic range" begin
+        c = create_config(nx=9,ny=8,dx=.012,fc=700e6,npml=1,nt=9,
+                          src_ix=4,src_iy=4,rx_iy=4,rx_ix_list=[4,5])
+        e,d,t,s = (fill(v,9,8) for v in (4.,1.2,.4e-9,.004))
+        mask = falses(9,8)
+        mask[4,4] = true
+        w = zeros(c.nt)
+        w[1] = 1e-5
+        y = zeros(c.nt,2)
+        args = (c,y,w,e,d,t,s,mask)
+        fixed = (;backend,precision=Float32,lower_bound=4.,upper_bound=4.,max_iter=0,verbose=false)
+        # A bounded finite difference has zero displacement for this fixed
+        # coordinate. An adjoint can also report its nonzero normal derivative.
+        @test only(run_fwi(args...;fixed...,use_ad=false).grad_norm_history) == 0
+        @test only(run_fwi(args...;fixed...,use_ad=false,gradient_backend=:adjoint).grad_norm_history) > 0
+        @test_throws ArgumentError run_forward!(backend,c,e,d,t,s,1e45w;precision=Float32)
+        large = fill(1e45,size(y))
+        @test_throws DomainError device_gradient(backend,[4.],c,large,w,e,d,t,s,mask,:eps_inf;precision=Float32)
+        loss = device_survey(backend,[4.],[c],[large],[w],e,d,t,s,mask,:eps_inf;precision=Float32,gradient=false)
+        @test loss.misfit ≈ .5sum(abs2,large) rtol=1e-14
+        # Both the residual and source fit in Float32, but their adjoint
+        # product exceeds Float32. The Float64 objective remains representable.
+        strong = 1e22w
+        @test all(isfinite,run_forward!(backend,c,e,d,t,s,strong;precision=Float32))
+        @test_throws DomainError device_gradient(backend,[4.],c,y,strong,e,d,t,s,mask,:eps_inf;precision=Float32)
+    end
 end
 
 function test_float32_survey_fd(backend)

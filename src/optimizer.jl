@@ -36,14 +36,20 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
         end
     end
     record(0, NaN, 0)
+    # Build curvature only on the currently free coordinates. Gradients in
+    # the diagnostics retain every physical component, including active bounds.
+    active = falses(length(x))
+    next_active = similar(active)
     scaled_g = g .* scale
-    initial_norm = _projected_gradient_norm(x, scaled_g, lower, upper)
+    initial_norm = _projected_gradient_norm(x, scaled_g, lower, upper, active)
+    projected_norm = initial_norm
+    scaled_g[active] .= 0.0
     s_hist = Vector{Vector{Float64}}()
     y_hist = Vector{Vector{Float64}}()
     rho = Float64[]
     trial = similar(x)
     for iter in 1:max_iter
-        _projected_gradient_norm(x, scaled_g, lower, upper) <= 1e-10 * initial_norm && break
+        projected_norm <= 1e-10 * initial_norm && break
         q = copy(scaled_g)
         a = zeros(length(rho))
         for j in reverse(eachindex(rho))
@@ -94,22 +100,32 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
         accepted || break
         new_g = gradient(trial)
         all(isfinite, new_g) || throw(DomainError(new_g, "gradient must remain finite"))
-        s = (trial .- x) ./ scale
-        y = (new_g .- g) .* scale
-        sy = dot(s,y)
-        if sy > eps(Float64) * norm(s) * norm(y) && isfinite(inv(sy))
-            if length(rho) == 5
-                popfirst!(s_hist)
-                popfirst!(y_hist)
-                popfirst!(rho)
+        scaled_g .= new_g .* scale
+        projected_norm = _projected_gradient_norm(trial, scaled_g, lower, upper, next_active)
+        scaled_g[next_active] .= 0.0
+        if active != next_active
+            empty!(s_hist)
+            empty!(y_hist)
+            empty!(rho)
+        else
+            s = (trial .- x) ./ scale
+            y = (new_g .- g) .* scale
+            y[next_active] .= 0.0
+            sy = dot(s,y)
+            if sy > eps(Float64) * norm(s) * norm(y) && isfinite(inv(sy))
+                if length(rho) == 5
+                    popfirst!(s_hist)
+                    popfirst!(y_hist)
+                    popfirst!(rho)
+                end
+                push!(s_hist, s)
+                push!(y_hist, y)
+                push!(rho, inv(sy))
             end
-            push!(s_hist, s)
-            push!(y_hist, y)
-            push!(rho, inv(sy))
         end
+        active, next_active = next_active, active
         x, trial = trial, x
         g, f = new_g, new_terms
-        scaled_g .= g .* scale
         record(iter, alpha, backtracks)
     end
     return (; x, history...)
