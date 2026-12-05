@@ -9,9 +9,11 @@ finite differences also check derivatives with respect to permittivity,
 strength, relaxation time and conductivity. The deterministic single-shot
 AD/FD directional error on Julia 1.12.7 was `7.664154e-11`.
 
-The optional CUDA and Metal tests use the same mathematical checks as the
-portable CPU kernels. Detailed error, memory and timing tables are available
-for the full-size synthetic survey. [Benchmarks and reproduction commands](benchmarks/README.md)
+The Julia 1.12.7 package suite passed 988 checks in a fresh Windows checkout.
+The separate device suite passed 253 checks on the NVIDIA RTX PRO 4000
+Blackwell (Float32 and Float64) and 141 on the Apple GPU (Float32).
+The device suites exercise propagation, discrete adjoints, batched inversion
+and finite-difference gradients. [Benchmarks and reproduction commands](benchmarks/README.md)
 
 The survey tests independently sum receiver residuals from individual shots
 at each supported field precision. The batch objective must reproduce that
@@ -21,7 +23,10 @@ the native Float64 solver measures propagation accuracy.
 The mixed-frequency Float32 finite-difference test includes a zero-conductivity
 cell, compares each parameter block with the Float64 hand adjoint, checks
 every derivative sign, and checks a mixed direction against an independent
-Float64 forward solve. Float64 coordinate probes retain their original step.
+Float64 forward solve. Each parameter block must agree to a relative error
+below 0.002. The mixed direction allows 0.01 because it sums signed
+permittivity and conductivity contributions from Float32 coordinate probes.
+Float64 coordinate probes retain their original step.
 
 ## July 2026 baseline
 

@@ -153,3 +153,9 @@ Five transmitter positions at 100, 500 and 900 MHz supplied the primary training
 | Off-center asymmetric inclusion, four materials, 30 dB | 357 | +0.007 | +0.006997 | 0.000217 |
 
 The original window is centered on the target. The larger search region spans the transmitter aperture and all dispersive host depths outside the CPML. It uses only acquisition and background information. The inferred support in that test had intersection-over-union 0.9905 with the true support. On the original clean fit, fixing conductivity to the host value and refitting the three other material properties increased the weighted training loss by a factor of 17.05. The profile holds the inferred support fixed. These experiments assume a single compact inclusion with uniform interior properties. [All fits and controls](results/dispersive_joint_results.csv) · [Conductivity profiles](results/dispersive_joint_profiles.csv) · [Aperture localization](results/primary_aperture_four_material_geometry.csv)
+
+To replay the fits on a CPU, extract the saved receiver layouts, material maps, support masks and conductivity profiles into an empty directory. The verifier regenerates the synthetic training and held-out data and recomputes the band errors and conditional conductivity losses from those maps. [Saved models and profiles](results/dispersive_joint_models.zip)
+
+```sh
+julia +1.12 --project=. examples/verify_dispersive_joint.jl path/to/extracted/models
+```

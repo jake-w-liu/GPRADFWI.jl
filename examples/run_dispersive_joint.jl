@@ -173,9 +173,19 @@ function experiment(out;name="primary",selection="all",backend=nothing,batch_siz
                                              estimate=result.geometry[i]) for i in eachindex(labels)])
             end
             csv(prefix*"_jacobian.csv",[(;index=i,singular_value=s) for (i,s) in pairs(result.singular_values)])
-            csv(prefix*"_profile.csv",[(;fixed_sigma_Spm=p.sigma,eps=p.material[1],
-                   deps=p.material[2],tau_s=p.material[3],profile_loss=p.loss,
-                   free_loss=last(result.history).loss) for p in result.profile])
+            bands = train.bands[fitted_bands]
+            native_loss(gathers) = 0.5 * length(bands) * relative_scatter(gathers,obs,train_host,bands)^2
+            free_loss_native = native_loss(pred)
+            profiles = map(result.profile) do p
+                conditional = map(copy,m)
+                for k in (case == "common_support_fixed_poles" ? (1,4) : (1,2,3,4))
+                    conditional[k][result.support] .= p.material[k]
+                end
+                (;fixed_sigma_Spm=p.sigma,eps=p.material[1],deps=p.material[2],tau_s=p.material[3],
+                  profile_loss=p.loss,free_loss=last(result.history).loss,free_loss_native,
+                  profile_loss_native=native_loss(forward(train,conditional)))
+            end
+            csv(prefix*"_profile.csv",profiles)
         end
         println(row)
         flush(stdout)

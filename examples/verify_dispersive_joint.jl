@@ -33,6 +33,50 @@ function band_errors(model,data,background,bands)
     end
 end
 
+function check_profiles(path, row, maps, support, train, observed, host, fitted, errors)
+    isfile(path) || return
+    any(support) || error("conductivity profile has no saved inclusion support")
+    bands = train.bands[fitted]
+    free_norm = norm(errors[fitted])
+    # The propagated complete field can be much larger than the scattered
+    # signal used for normalization. Allow one Float64 roundoff per time step
+    # on that field, capped by the waveform replay tolerance used below.
+    rounded = map(bands) do ids
+        total = sum(i -> sum(abs2,observed[i]),ids)
+        scattered = sum(i -> sum(abs2,observed[i] - host[i]),ids)
+        maximum(train.configs[i].nt for i in ids) * eps(Float64) * sqrt(total/scattered)
+    end
+    absolute_error = min(1e-8, norm(rounded))
+    for profile in tablerows(path)
+        conditional = map(copy, maps)
+        props = (profile.eps, profile.deps, profile.tau_s, profile.fixed_sigma_Spm)
+        # The fixed-pole control retains the spatial background pole maps.
+        active = row.case == "common_support_fixed_poles" ? (1,4) : (1,2,3,4)
+        for k in active
+            conditional[k][support] .= parse(Float64,props[k])
+        end
+        pred = run_forward_survey(train.configs,train.waves,conditional...)
+        conditional_norm = norm(band_errors(pred,observed,host,bands))
+        for (label, key, native_norm) in (("free", :free_loss, free_norm),
+                                          ("profile", :profile_loss, conditional_norm))
+            reported = parse(Float64,getproperty(profile,key))
+            isfinite(reported) && reported >= 0 || error("invalid $label loss in $path")
+            # Historical fits used Float64. Float32 generation writes the
+            # independently scored native losses alongside its optimizer losses.
+            native_key = Symbol(key, "_native")
+            reference = if hasproperty(profile,native_key)
+                parse(Float64,getproperty(profile,native_key))
+            elseif get(row,:fitting_precision,"Float64") == "Float64"
+                reported
+            else
+                error("missing Float64 $label score for the Float32 fit in $path")
+            end
+            isapprox(sqrt(2reference),native_norm;rtol=2e-8,atol=absolute_error) ||
+                error("$label residual norm in $path: recorded $(sqrt(2reference)), replayed $native_norm")
+        end
+    end
+end
+
 function verify(dir,name)
     ctx,bg,truth=Survey.scene(name)
     r=first(ctx.configs)
@@ -92,6 +136,8 @@ function verify(dir,name)
         for (key,v) in zip((:heldout_low_relative,:heldout_nominal_relative,:heldout_high_relative),held)
             check(key,v;atol=1e-8)
         end
+        check_profiles(joinpath(dir,replace(file,"_metrics.csv"=>"_profile.csv")),row,m,support,
+                       train,observed,tb,fitted,err)
         push!(output,(;scene=name,case,eligible_cells=count(mask),training_position_count=length(xs),
                       heldout_position_count=length(test_x),
                       fitted_frequencies_hz=join(round.(Int,frequencies[fitted]),'+'),
@@ -134,10 +180,13 @@ function aggregate(dir)
     sort!(profiles;by=r->(r.scene,r.case,parse(Float64,r.fixed_sigma_Spm)))
     # Releases produced before/after additional source metadata can have
     # differently ordered CSV columns. Align by name before writing every row.
-    fields=Tuple(union([collect(keys(r)) for r in metrics]...))
-    aligned=[NamedTuple{fields}(Tuple(get(r,k,missing) for k in fields)) for r in metrics]
-    Survey.csv(joinpath(dir,"dispersive_joint_results.csv"),aligned)
-    Survey.csv(joinpath(dir,"dispersive_joint_profiles.csv"),profiles)
+    for (filename, rows) in (("dispersive_joint_results.csv",metrics),
+                             ("dispersive_joint_profiles.csv",profiles))
+        isempty(rows) && continue
+        fields=Tuple(union([collect(keys(r)) for r in rows]...))
+        aligned=[NamedTuple{fields}(Tuple(get(r,k,missing) for k in fields)) for r in rows]
+        Survey.csv(joinpath(dir,filename),aligned)
+    end
     geometries=NamedTuple[]
     for f in sort(readdir(dir))
         endswith(f,"_acquisition.csv") || continue
