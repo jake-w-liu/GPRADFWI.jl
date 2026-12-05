@@ -253,7 +253,7 @@ function run_full_physics_comparator()
     run_fwi_multisource(
         ctx.configs, ctx.obs_datas_clean, ctx.src_waveforms,
         eps_init, deps_init, tau_init, sigma_init, mask;
-        max_iter=1, param_type=:eps_inf, use_ad=true, verbose=false,
+        max_iter=1, param_type=:eps_inf, gradient_backend=:enzyme, verbose=false,
         lower_bound=1.0, upper_bound=25.0, lambda=1.0,
     )
     run_fwi_multisource(
@@ -266,7 +266,7 @@ function run_full_physics_comparator()
     t_ad = @elapsed result_ad = run_fwi_multisource(
         ctx.configs, ctx.obs_datas_clean, ctx.src_waveforms,
         eps_init, deps_init, tau_init, sigma_init, mask;
-        max_iter=max_iter, param_type=:eps_inf, use_ad=true, verbose=true,
+        max_iter=max_iter, param_type=:eps_inf, gradient_backend=:enzyme, verbose=true,
         lower_bound=1.0, upper_bound=25.0, lambda=1.0,
     )
 
@@ -286,13 +286,14 @@ function run_full_physics_comparator()
     conv_ad = joinpath(DATADIR, "full_physics_comparator_ad_convergence.csv")
     conv_fd = joinpath(DATADIR, "full_physics_comparator_fd_convergence.csv")
     save_convergence_csv(conv_ad, result_ad;
-        header="Full-physics comparator AD run, n_params=$n_params, max_iter=$max_iter")
+        header="Full-physics comparator monolithic Enzyme run, n_params=$n_params, max_iter=$max_iter")
     save_convergence_csv(conv_fd, result_fd;
         header="Full-physics comparator FD run, n_params=$n_params, max_iter=$max_iter")
 
     summary = joinpath(DATADIR, "full_physics_comparator_summary.csv")
     open(summary, "w") do io
         write(io, "# Full-physics Debye+CPML comparator with matched iteration budget\n")
+        write(io, "# AD uses the monolithic Enzyme reverse for the gradient test and the inversion\n")
         write(io, "# Gradient timings are steady-state (after warm-up)\n")
         write(io, "method,n_params,max_iter,gradient_time_s,initial_grad_max_rel_error,initial_grad_mean_rel_error,initial_grad_l2_rel_error,total_runtime_s,loss_initial,loss_final,loss_reduction_pct,rmse,peak_true,peak_est,peak_recovery_pct\n")
         @printf(io, "AD,%d,%d,%.6f,%.12e,%.12e,%.12e,%.6f,%.12e,%.12e,%.6f,%.6f,%.6f,%.6f,%.6f\n",

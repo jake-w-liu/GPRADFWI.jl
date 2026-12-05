@@ -4,8 +4,9 @@
     # Speed of light: exact by definition (SI 2019)
     @test c0 == 299792458.0  # exact integer value [m/s]
 
-    # Vacuum permittivity: ε₀ = 1/(μ₀c₀²)
-    # CODATA 2018: 8.8541878128e-12 F/m (exact under SI 2019)
+    # Vacuum permittivity is experimentally determined in the post-2019 SI.
+    # Compare the stored conventional approximation with the CODATA 2018 value.
+    # NIST, CODATA 2018, Table 31: https://physics.nist.gov/cuu/pdf/JPCRD2018CODATA.pdf
     @test isapprox(eps0, 8.8541878128e-12; rtol=1e-8)  # rtol=1e-8: code uses 8.854187817e-12 (10 sig figs)
 
     # Vacuum permeability: μ₀ = 4π×10⁻⁷ H/m (exact by definition pre-2019)

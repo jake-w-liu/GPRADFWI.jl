@@ -17,7 +17,9 @@ This site documents the reusable package API and example entry points. Manuscrip
 - `src/cpml.jl`: CPML setup
 - `src/fdtd.jl`: forward simulation and differentiable misfit
 - `src/multipole.jl`: multi-pole Debye forward simulation
-- `src/hand_adjoint.jl`: matched hand-derived reverse used for validation
+- `src/checkpoint.jl` implements replay of complete Yee, CPML and polarization states.
+- `src/hand_adjoint.jl` implements the matched discrete adjoint.
+- `src/device.jl` propagates batches of shots and their adjoints on a kernel backend.
 - `src/inversion.jl`: finite-difference gradients, AD gradients, and FWI drivers
 
 ## Installation
@@ -68,7 +70,13 @@ The executable version of this example, including field snapshots, is in
 - `run_forward_multipole!`: run the multi-pole Debye forward solver
 - `fd_gradient`: finite-difference reference gradient
 - `ad_gradient`: Enzyme-based reverse-mode gradient for a scalar objective
-- `hand_adjoint_gradient`: matched hand-derived gradient for validation
+- `checkpointed_gradient` evaluates the discrete gradient by block replay.
+- `debye_gradient` differentiates permittivity, pole strength, relaxation time and conductivity.
+- `hand_adjoint_gradient` evaluates the explicit discrete adjoint for fixed poles.
+- `run_forward_survey` records one receiver gather per shot on a CPU or GPU.
+- `device_survey` accumulates a survey objective and gradient with a configurable shot batch.
+- `run_fwi_multipole` estimates permittivity with a multi-pole material.
+- `fit_dispersive_inclusion` estimates the geometry and four material properties of a single compact inclusion in a known host.
 - `run_fwi`: minimal single-source inversion helper
 - `run_fwi_multisource`: bounded and regularized multi-source inversion driver used by the paper scripts
 

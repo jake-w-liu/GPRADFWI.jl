@@ -1,0 +1,6 @@
+# 200x170, nt=1028, 5 shots, 44 channels per shot, 2091 active cells
+# backend=CUDABackend, batch_size=5, precision=Float64, Julia=1.12.7, iteration_budget=50, lambda_eps=1, lambda_sigma=10000
+case,sigma_scale,iterations,wall_seconds,loss_initial,loss_final,loss_reduction_pct,eps_peak_true,eps_peak_est,eps_peak_recovery_pct,eps_rmse,sigma_rmse,sigma_true_contrast_Spm,sigma_est_contrast_Spm
+single,1,50,22.1955316,37539.7264241,802.822069901,97.8614067,15,15.5093289,103.395526,2.59621,0.0015574446,-0.004,-4.33680869e-18
+joint_unscaled,1,50,4.81756,37539.7264241,4481.02619142,88.0632423,15,4.24262214,28.2841476,4.23872356,0.0412343748,-0.004,0.0368897466
+joint_scaled,0.00125,50,4.7976901,37539.7264241,735.812941689,98.0399086,15,15.1172566,100.781711,2.3948401,0.0029783689,-0.004,0.000912327749

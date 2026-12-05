@@ -7,10 +7,10 @@
 | Physical constants | 4 | 4 | 4 |
 | Public types | 6 | 6 | 6 |
 | Configuration and source setup | 2 | 2 | 2 |
-| Forward modeling | 8 | 8 | 8 |
-| Gradient utilities | 4 | 4 | 4 |
-| Inversion drivers | 2 | 2 | 2 |
-| **Total** | **26** | **26** | **26** |
+| Forward modeling | 9 | 9 | 9 |
+| Gradient utilities | 9 | 9 | 9 |
+| Inversion drivers | 4 | 4 | 4 |
+| **Total** | **34** | **34** | **34** |
 
 The coverage check filters the package module binding from
 `names(GPRADFWI; all=false, imported=false)`, then uses `Base.Docs.hasdoc`
@@ -38,17 +38,13 @@ Two independent signature spot checks were repeated after the edits:
 
 ## Build
 
-Command:
-
 ```bash
-julia --startup-file=no --project=docs docs/make.jl
+julia +1.12 --startup-file=no --project=docs docs/make.jl
 ```
 
-Result: exit status 0 with no Documenter warning or error lines. The build
-runs doctests, enforces `checkdocs = :exports`, treats warnings as errors, and
-executes the tutorial examples.
-
-The package test suite passes on Julia 1.12.6 with Enzyme 0.13.129.
+Documenter built the manual on Julia 1.12.7 with doctests, tutorial execution
+and `checkdocs = :exports`. All 34 exported bindings have docstrings. The
+documentation environment resolves the package relative to its own directory.
 
 ## Pages
 
@@ -61,7 +57,7 @@ The package test suite passes on Julia 1.12.6 with Enzyme 0.13.129.
 - `examples.md`: experiment entry points and reproducibility settings
 - `api.md`: complete public API plus internal docstring reference
 
-## Reverified issues
+## July 2026 documentation history
 
 1. The baseline documentation build omitted 26 docstrings; the interrupted
    edits reduced the count to 19. All omitted bindings are now rendered.
@@ -80,5 +76,3 @@ The package test suite passes on Julia 1.12.6 with Enzyme 0.13.129.
    pages. The new pages build and their examples run.
 8. Documenter output appeared as an untracked directory. `docs/build/` is now
    ignored as generated output.
-
-Docs complete: 8 issues detected -> 8 confirmed -> 8 fixed, 0 require user action.

@@ -1,6 +1,29 @@
 # GPRADFWI.jl Test Report
 
-## Result
+## Current numerical checks
+
+The suite checks CPML field and memory updates, passive short-pole relaxation,
+continuum phase and attenuation under refinement, checkpoint replay, and the
+returned models and gradients from heterogeneous shot batches. Componentwise
+finite differences also check derivatives with respect to permittivity,
+strength, relaxation time and conductivity. The deterministic single-shot
+AD/FD directional error on Julia 1.12.7 was `7.664154e-11`.
+
+The optional CUDA and Metal tests use the same mathematical checks as the
+portable CPU kernels. Detailed error, memory and timing tables are available
+for the full-size synthetic survey. [Benchmarks and reproduction commands](benchmarks/README.md)
+
+The survey tests independently sum receiver residuals from individual shots
+at each supported field precision. The batch objective must reproduce that
+Float64 sum to a relative tolerance of `2e-13`. A separate comparison with
+the native Float64 solver measures propagation accuracy.
+
+The mixed-frequency Float32 finite-difference test includes a zero-conductivity
+cell, compares each parameter block with the Float64 hand adjoint, checks
+every derivative sign, and checks a mixed direction against an independent
+Float64 forward solve. Float64 coordinate probes retain their original step.
+
+## July 2026 baseline
 
 - Tests passed: **258**.
 - Tests failed: **0**.
@@ -9,16 +32,17 @@
 
 ## Tolerance Justification
 
+- The dispersive-versus-nondispersive trace check requires a difference exceeding 1%. Its tolerance sets the minimum detectable physical change. The CPML and source-update coefficient checks use zero absolute tolerance.
 - The smoke experiment accepts an AD/FD directional relative error no larger than `1e-3`. The observed `7.664328e-11` is well inside that bound and resolves the same scalar directional derivative through reverse AD and central finite differences.
 - The returned-model consistency regression recomputes the objective from the returned material model and compares it with the last stored loss using `rtol=1e-12` and `atol=1e-12`. This tolerance permits only Float64 evaluation-order noise, not selection of a different optimizer iterate.
-- CPML compact-index expectations use exact integer equality because the required map is discrete: the first active right/top H half-cell is index 1 and the complete strip is `1:npml`.
+- The right and top CPML checks compare each updated magnetic field and memory cell with the discrete curl and the boundary coefficients at its known half-cell position.
 - Source-coupling expectations use directly constructed coefficients and independently evaluate `old_P + c2*delta_E`; the chosen values are exactly representable in the regression case.
 - Finite-difference and hand-adjoint comparisons use independently computed derivatives. Their numerical tolerances account for finite-difference truncation and floating-point accumulation; they do not permit sign, scale, indexing, or omitted-state-update errors.
 - Multipole reduction compares the one-pole multipole and single-pole execution paths under the test's numerical tolerance. The expected equivalence follows from the discrete model reduction, not from copying one output into the other expectation.
 
 ## Anti-False-Test Checks
 
-- The CPML regression compares the implementation with the independently known one-based compact sequence. Removing the corrected `+1` changes the sequence to start at zero and fails the test.
+- The CPML regression exercises the field update on both boundaries. Shifting the coefficient index in either strip changes the computed memory and magnetic field and fails its comparison.
 - The source regression computes the polarization expectation separately from the source helper. Omitting `c2*delta_E` changes the expected source-cell state and fails the test.
 - The instantaneous Debye regression exercises `tau=0` directly, so replacing the explicit limit with a divide-by-zero path or a small positive proxy changes the result.
 - Invalid parameter symbols and both short and long packed vectors are rejected. A check that merely prevents out-of-bounds access cannot satisfy all three expectations.

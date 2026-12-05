@@ -73,6 +73,8 @@ end
 if abspath(PROGRAM_FILE) == @__FILE__
     # Preserve the physical duration of the 1028-step square-grid 2D survey
     # with an isotropic cubic grid and the same fraction of the vacuum CFL.
+    # Project 17 lines of 44 receivers and two unknowns per cell on a
+    # 51 × 41 × 41 inversion region, distributed over a 2 × 2 × 2 partition.
     nt = ceil(Int, 1028 * sqrt(3/2))
     println("nx,ny,nz,nt,poles,active_shots,shots,receivers,parameters,npml,block_size,px,py,pz,word_bytes,metric,estimate")
     for npoles in (1, 2), active in (1, 5)

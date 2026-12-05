@@ -6,7 +6,7 @@ The package ships with manuscript-oriented example scripts under `GPRADFWI.jl/ex
 
 - `validate_forward.jl`: forward-model checks, B-scan generation, and field snapshots
 - `validate_gradients.jl`: AD-versus-finite-difference gradient verification
-- `run_hand_adjoint_baseline.jl`: reduced benchmark against the matched hand reverse
+- `run_hand_adjoint_baseline.jl` compares AD, a hand reverse, and finite differences on a small nondispersive fixed-edge model.
 - `run_revision_validations.jl`: reduced full-physics AD-versus-FD comparator
 
 ## Inversion scripts
@@ -20,6 +20,17 @@ The package ships with manuscript-oriented example scripts under `GPRADFWI.jl/ex
 - `run_fwi_joint.jl`: joint permittivity-conductivity inversion
 - `run_fwi_joint_mitigation.jl`: conductivity damping mitigation
 
+The following examples compare material estimates and predictions against
+known synthetic controls.
+
+- `run_primary_background.jl` estimates a layered host with four transmitters and evaluates the host prediction at a fifth.
+- `run_multipole_inversion.jl` fits a double-pole survey with incorrect and estimated backgrounds.
+- `run_survey_inversions.jl` compares single-material, unscaled joint and physically scaled joint field inversions.
+- `analyze_joint_crosstalk.jl` measures the conductivity bias from omitted pole contrasts on a prescribed target support.
+- `run_dispersive_joint.jl` fits the inclusion support and material parameters and evaluates predictions at held-out transmitters.
+- `validate_plane_wave.jl` measures phase and attenuation under grid and time refinement against continuum Maxwell–Debye propagation.
+- `benchmark_gradients.jl` and `benchmark_device.jl` measure matched CPU and device survey gradients.
+
 ## Typical use
 
 1. Build an `FDTDConfig` with `create_config`.
@@ -27,7 +38,7 @@ The package ships with manuscript-oriented example scripts under `GPRADFWI.jl/ex
 3. Create material maps for `eps_inf`, `deps`, `tau`, and `sigma`.
 4. Run `run_forward!` to simulate receiver data.
 5. Define an inversion mask and choose `:eps_inf`, `:sigma`, or `:both`.
-6. Use `fd_gradient` for small validation cases or `ad_gradient` / `run_fwi_multisource` for larger inversion runs.
+6. Use `run_fwi_multisource` for the field inversion. Compare its gradient with a directional finite difference on a representative model.
 
 ## Reproducibility notes
 

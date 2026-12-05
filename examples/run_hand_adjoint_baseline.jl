@@ -1,5 +1,5 @@
 # run_hand_adjoint_baseline.jl
-# Empirical reduced-domain baseline: AD vs finite-difference vs hand-coded adjoint.
+# Nondispersive TM comparison with fixed electric boundaries.
 
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))
@@ -7,13 +7,11 @@ Pkg.instantiate()
 
 using GPRADFWI
 using Enzyme
-using DelimitedFiles
 using LinearAlgebra
 using Printf
-using Random
 using Statistics
 
-const DATADIR = joinpath(@__DIR__, "..", "..", "paper", "data")
+const DATADIR = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
 mkpath(DATADIR)
 
 struct SimpleTMConfig
@@ -30,8 +28,7 @@ struct SimpleTMConfig
     fc::Float64
 end
 
-function ricker_wavelet(nt::Int, dt::Float64, fc::Float64)
-    t0 = 1.5 / fc
+function ricker_wavelet(nt::Int, dt::Float64, fc::Float64, t0::Float64)
     w = Vector{Float64}(undef, nt)
     for n in 1:nt
         t = (n - 1) * dt
@@ -65,14 +62,9 @@ function run_forward_simple(eps_map::Matrix{Float64},
     nrx = length(cfg.rx_ix)
     rec = zeros(cfg.nt, nrx)
 
-    Ez_hist = save_states ? Vector{Matrix{Float64}}(undef, cfg.nt + 1) : Matrix{Float64}[]
-    Hx_hist = save_states ? Vector{Matrix{Float64}}(undef, cfg.nt + 1) : Matrix{Float64}[]
-    Hy_hist = save_states ? Vector{Matrix{Float64}}(undef, cfg.nt + 1) : Matrix{Float64}[]
-    if save_states
-        Ez_hist[1] = copy(Ez)
-        Hx_hist[1] = copy(Hx)
-        Hy_hist[1] = copy(Hy)
-    end
+    history_size = save_states ? (nx, ny, cfg.nt) : (0, 0, 0)
+    Hx_hist = Array{Float64}(undef, history_size)
+    Hy_hist = Array{Float64}(undef, history_size)
 
     for n in 1:cfg.nt
         # H update from Ez^n
@@ -98,14 +90,13 @@ function run_forward_simple(eps_map::Matrix{Float64},
         end
 
         if save_states
-            Ez_hist[n+1] = copy(Ez)
-            Hx_hist[n+1] = copy(Hx)
-            Hy_hist[n+1] = copy(Hy)
+            Hx_hist[:, :, n] .= Hx
+            Hy_hist[:, :, n] .= Hy
         end
     end
 
     if save_states
-        return rec, Ez_hist, Hx_hist, Hy_hist, cb
+        return rec, Hx_hist, Hy_hist, cb
     end
     return rec
 end
@@ -116,16 +107,12 @@ function build_reduced_problem()
     dy = dx
     cfl = 0.95 / sqrt(2)
     dt = cfl * dx / c0
-    nt = 180
     fc = 250e6
 
     src_ix = nx ÷ 2
     src_iy = 6
     rx_ix = collect(6:3:(nx-5))
     rx_iy = 6
-
-    cfg = SimpleTMConfig(nx, ny, dx, dy, dt, nt, src_ix, src_iy, rx_ix, rx_iy, fc)
-    src_waveform = ricker_wavelet(nt, dt, fc)
 
     eps_true = 4.0 .* ones(nx, ny)
     eps_bg = copy(eps_true)
@@ -152,12 +139,24 @@ function build_reduced_problem()
     end
     param_cells = [CartesianIndex(i, j) for j in 1:ny for i in 1:nx if mask[i, j]]
 
+    # Allow the Ricker peak to scatter from the parameter region and reach
+    # every receiver, with one complete trailing pulse half-window.
+    t0 = 1.5 / fc
+    max_path = maximum(hypot((cell[1] - src_ix)*dx, (cell[2] - src_iy)*dy) +
+                       hypot((rx - cell[1])*dx, (rx_iy - cell[2])*dy)
+                       for cell in param_cells for rx in rx_ix)
+    travel_time = max_path * sqrt(maximum(eps_true)) / c0
+    nt = 1 + ceil(Int, (t0 + travel_time + t0) / dt)
+    cfg = SimpleTMConfig(nx, ny, dx, dy, dt, nt, src_ix, src_iy, rx_ix, rx_iy, fc)
+    src_waveform = ricker_wavelet(nt, dt, fc, t0)
     obs_data = run_forward_simple(eps_true, cfg, src_waveform)
 
     x0 = [eps_bg[idx] for idx in param_cells]
 
     return (
         cfg=cfg,
+        pulse_peak_s=t0,
+        scatter_travel_s=travel_time,
         src_waveform=src_waveform,
         obs_data=obs_data,
         eps_bg=eps_bg,
@@ -190,7 +189,7 @@ end
 # AD_WRAPPER_END
 
 # HAND_ADJOINT_BEGIN
-function hand_adjoint_gradient(x::Vector{Float64}, ctx)
+function simple_hand_gradient(x::Vector{Float64}, ctx)
     cfg = ctx.cfg
     nx, ny = cfg.nx, cfg.ny
 
@@ -199,14 +198,14 @@ function hand_adjoint_gradient(x::Vector{Float64}, ctx)
         eps[idx] = x[k]
     end
 
-    syn, Ez_hist, Hx_hist, Hy_hist, cb = run_forward_simple(eps, cfg, ctx.src_waveform; save_states=true)
+    syn, Hx_hist, Hy_hist, cb = run_forward_simple(eps, cfg, ctx.src_waveform; save_states=true)
     residual = syn .- ctx.obs_data
 
     grad_cb = zeros(nx, ny)
 
-    lambda_E_new = zeros(nx, ny)
-    lambda_Hx_new = zeros(nx, ny)
-    lambda_Hy_new = zeros(nx, ny)
+    lambda_E = zeros(nx, ny)
+    lambda_Hx = zeros(nx, ny)
+    lambda_Hy = zeros(nx, ny)
 
     chx = cfg.dt / (mu0 * cfg.dx)
     chy = cfg.dt / (mu0 * cfg.dy)
@@ -214,23 +213,19 @@ function hand_adjoint_gradient(x::Vector{Float64}, ctx)
     for n in cfg.nt:-1:1
         # Receiver contribution from J_n = 0.5 ||d_syn(n,:) - d_obs(n,:)||^2
         for (r, ix) in enumerate(cfg.rx_ix)
-            lambda_E_new[ix, cfg.rx_iy] += residual[n, r]
+            lambda_E[ix, cfg.rx_iy] += residual[n, r]
         end
 
         # Reverse source injection: Ez_after = Ez_before + cb * src / (dx*dy)
         grad_cb[cfg.src_ix, cfg.src_iy] +=
-            lambda_E_new[cfg.src_ix, cfg.src_iy] * ctx.src_waveform[n] / (cfg.dx * cfg.dy)
+            lambda_E[cfg.src_ix, cfg.src_iy] * ctx.src_waveform[n] / (cfg.dx * cfg.dy)
 
         # Reverse Ez update: Ez_before = Ez_old + cb .* curl(H_new)
-        lambda_E_old = zeros(nx, ny)
-        lambda_Hx_old = zeros(nx, ny)
-        lambda_Hy_old = zeros(nx, ny)
-
-        Hx_new = Hx_hist[n+1]
-        Hy_new = Hy_hist[n+1]
+        Hx_new = @view Hx_hist[:, :, n]
+        Hy_new = @view Hy_hist[:, :, n]
 
         for j in 2:ny-1, i in 2:nx-1
-            lam = lambda_E_new[i, j]
+            lam = lambda_E[i, j]
             if lam == 0.0
                 continue
             end
@@ -238,46 +233,37 @@ function hand_adjoint_gradient(x::Vector{Float64}, ctx)
             curl_h = (Hy_new[i, j] - Hy_new[i-1, j]) / cfg.dx -
                      (Hx_new[i, j] - Hx_new[i, j-1]) / cfg.dy
 
-            lambda_E_old[i, j] += lam
             grad_cb[i, j] += lam * curl_h
 
             scale_x = lam * cb[i, j] / cfg.dx
-            lambda_Hy_old[i, j] += scale_x
-            lambda_Hy_old[i-1, j] -= scale_x
+            lambda_Hy[i, j] += scale_x
+            lambda_Hy[i-1, j] -= scale_x
 
             scale_y = lam * cb[i, j] / cfg.dy
-            lambda_Hx_old[i, j] -= scale_y
-            lambda_Hx_old[i, j-1] += scale_y
+            lambda_Hx[i, j] -= scale_y
+            lambda_Hx[i, j-1] += scale_y
         end
-
-        # Add carry-over adjoint contributions from future to H_new
-        lambda_Hx_old .+= lambda_Hx_new
-        lambda_Hy_old .+= lambda_Hy_new
 
         # Reverse H update:
         # Hx_new = Hx_old - chy*(Ez_old[i,j+1] - Ez_old[i,j])
         for j in 1:ny-1, i in 1:nx
-            lam = lambda_Hx_old[i, j]
+            lam = lambda_Hx[i, j]
             if lam == 0.0
                 continue
             end
-            lambda_E_old[i, j+1] -= chy * lam
-            lambda_E_old[i, j] += chy * lam
+            lambda_E[i, j+1] -= chy * lam
+            lambda_E[i, j] += chy * lam
         end
 
         # Hy_new = Hy_old + chx*(Ez_old[i+1,j] - Ez_old[i,j])
         for j in 1:ny, i in 1:nx-1
-            lam = lambda_Hy_old[i, j]
+            lam = lambda_Hy[i, j]
             if lam == 0.0
                 continue
             end
-            lambda_E_old[i+1, j] += chx * lam
-            lambda_E_old[i, j] -= chx * lam
+            lambda_E[i+1, j] += chx * lam
+            lambda_E[i, j] -= chx * lam
         end
-
-        lambda_E_new .= lambda_E_old
-        lambda_Hx_new .= lambda_Hx_old
-        lambda_Hy_new .= lambda_Hy_old
     end
 
     grad_eps_map = -grad_cb .* (cfg.dt ./ (eps0 .* (eps .^ 2)))
@@ -311,9 +297,7 @@ function count_tagged_loc(path::String, tag_begin::String, tag_end::String)
 end
 
 function main()
-    Random.seed!(123)
-
-    println("Building reduced hand-adjoint benchmark problem...")
+    println("Building the nondispersive fixed-boundary TM benchmark...")
     ctx = build_reduced_problem()
     n_params = length(ctx.x0)
     @printf("  Domain: %d x %d, nt=%d\n", ctx.cfg.nx, ctx.cfg.ny, ctx.cfg.nt)
@@ -324,23 +308,30 @@ function main()
     println("Warmup runs...")
     objective_from_params(ctx.x0, ctx)
     ad_gradient_baseline(ctx.x0, ctx)
-    hand_adjoint_gradient(ctx.x0, ctx)
+    simple_hand_gradient(ctx.x0, ctx)
     flush(stdout)
 
     println("Computing gradients...")
     g_ad = ad_gradient_baseline(ctx.x0, ctx)
     g_fd = fd_gradient(x -> objective_from_params(x, ctx), ctx.x0; h=1e-5)
-    g_hand, syn = hand_adjoint_gradient(ctx.x0, ctx)
+    g_hand, syn = simple_hand_gradient(ctx.x0, ctx)
     flush(stdout)
 
     m_ad_hand = rel_metrics(g_ad, g_hand)
     m_fd_hand = rel_metrics(g_fd, g_hand)
     m_ad_fd = rel_metrics(g_ad, g_fd)
+    gradient_norm = norm(g_hand)
+    relative_data_residual = norm(syn - ctx.obs_data) / norm(ctx.obs_data)
+    isfinite(gradient_norm) && gradient_norm > 0 || error("invalid initial gradient")
+    isfinite(relative_data_residual) && relative_data_residual > sqrt(eps(Float64)) ||
+        error("initial data residual is below numerical resolution")
+    m_ad_hand.l2_rel < 1e-10 && m_fd_hand.l2_rel < 1e-5 ||
+        error("fixed-boundary adjoint disagrees with independent gradients")
 
     # Timing (steady-state, already warmed up)
     t_forward = mean([@elapsed run_forward_simple(ctx.eps_bg, ctx.cfg, ctx.src_waveform) for _ in 1:6])
     t_ad = mean([@elapsed ad_gradient_baseline(ctx.x0, ctx) for _ in 1:4])
-    t_hand = mean([@elapsed hand_adjoint_gradient(ctx.x0, ctx) for _ in 1:4])
+    t_hand = mean([@elapsed simple_hand_gradient(ctx.x0, ctx) for _ in 1:4])
     t_fd = @elapsed fd_gradient(x -> objective_from_params(x, ctx), ctx.x0; h=1e-5)
 
     # Implementation footprint (local to this benchmark script)
@@ -351,7 +342,7 @@ function main()
     # Save per-parameter gradient comparison
     grad_file = joinpath(DATADIR, "hand_adjoint_gradient_comparison.csv")
     open(grad_file, "w") do io
-        write(io, "# Reduced-domain baseline: AD vs FD vs hand adjoint gradient\n")
+        write(io, "# Nondispersive fixed-boundary TM gradients\n")
         write(io, "param_idx,gradient_ad,gradient_fd,gradient_hand_adj,rel_err_ad_vs_hand,rel_err_fd_vs_hand\n")
         for k in eachindex(g_hand)
             rel_ad = abs(g_ad[k] - g_hand[k]) / max(abs(g_hand[k]), 1e-12)
@@ -363,7 +354,7 @@ function main()
 
     timing_file = joinpath(DATADIR, "hand_adjoint_timing.csv")
     open(timing_file, "w") do io
-        write(io, "# Reduced-domain timing: gradient methods\n")
+        write(io, "# Nondispersive fixed-boundary TM gradient timings\n")
         write(io, "operation,wallclock_s,relative_to_forward\n")
         @printf(io, "forward,%.6f,1.0\n", t_forward)
         @printf(io, "ad_gradient,%.6f,%.6f\n", t_ad, t_ad / t_forward)
@@ -373,9 +364,15 @@ function main()
 
     summary_file = joinpath(DATADIR, "hand_adjoint_summary.csv")
     open(summary_file, "w") do io
-        write(io, "# Reduced-domain hand-adjoint baseline summary\n")
-        write(io, "metric_name,value_si\n")
+        write(io, "# Nondispersive fixed-boundary TM adjoint comparison\n")
+        write(io, "metric_name,value\n")
         @printf(io, "n_params,%d\n", n_params)
+        @printf(io, "nt,%d\n", ctx.cfg.nt)
+        @printf(io, "pulse_peak_s,%.12e\n", ctx.pulse_peak_s)
+        @printf(io, "max_scatter_travel_s,%.12e\n", ctx.scatter_travel_s)
+        @printf(io, "last_sample_s,%.12e\n", (ctx.cfg.nt - 1)*ctx.cfg.dt)
+        @printf(io, "initial_relative_data_residual,%.12e\n", relative_data_residual)
+        @printf(io, "initial_gradient_norm,%.12e\n", gradient_norm)
         @printf(io, "misfit_initial,%.12e\n", 0.5 * sum((syn .- ctx.obs_data) .^ 2))
         @printf(io, "max_relerr_ad_vs_hand,%.12e\n", m_ad_hand.max_rel)
         @printf(io, "mean_relerr_ad_vs_hand,%.12e\n", m_ad_hand.mean_rel)
@@ -396,7 +393,8 @@ function main()
 
     footprint_file = joinpath(DATADIR, "hand_adjoint_footprint.csv")
     open(footprint_file, "w") do io
-        write(io, "# Implementation footprint in reduced-domain baseline script\n")
+        write(io, "# Counts all lines within each gradient function, including comments and blank lines\n")
+        write(io, "# Shared forward and history-recording code is outside these counts\n")
         write(io, "method,loc_in_experiment,new_functions,new_modules,notes\n")
         @printf(io, "ad_gradient,%d,%d,%d,%s\n",
                 loc_ad, 1, 0,
@@ -427,4 +425,6 @@ function main()
     println("\n=== Hand-adjoint baseline complete ===")
 end
 
-main()
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
+end

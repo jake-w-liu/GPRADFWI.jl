@@ -2,7 +2,7 @@
 
 Automatic-differentiation-enabled full-waveform inversion (FWI) for ground-penetrating radar (GPR) in dispersive media.
 
-This package implements a 2D TM-mode finite-difference time-domain (FDTD) forward solver with Debye dispersion and convolutional perfectly matched layer (CPML) absorbing boundaries, coupled with compiler-level reverse-mode automatic differentiation via [Enzyme.jl](https://github.com/EnzymeAD/Enzyme.jl) for gradient computation. The inversion path does not require a hand-derived adjoint; a matched hand reverse is included for validation.
+This Julia package models 2D TM ground-penetrating radar with a dispersive Yee FDTD solver and CPML boundaries. Inversion can use checkpointed compiler AD, a matched CPU adjoint, or shot-parallel GPU propagation and adjoints. The examples cover synthetic surveys with uncertain backgrounds and joint material estimation. [Numerical benchmarks](benchmarks/README.md)
 
 <!-- **Reference:**
 > J. W. Liu, "Automatic-differentiation-enabled full-waveform inversion for ground-penetrating radar in dispersive media," *Computers & Geosciences*, submitted, 2026. -->
@@ -13,16 +13,16 @@ This package implements a 2D TM-mode finite-difference time-domain (FDTD) forwar
 - **Debye dispersion**: single- and multi-pole auxiliary differential equations (ADEs) for frequency-dependent soil permittivity
 - **CPML boundaries**: complex-frequency-shifted convolutional PML with polynomial grading
 - **AD gradients**: Enzyme.jl reverse-mode differentiation through the full FDTD time-stepping loop, including Debye ADE and CPML updates
-- **FD gradients**: central finite-difference reference implementation for validation
+- **FD gradients** use central differences in the interior, one-sided differences at bounds, and physical perturbation scales for Float32 fields.
 - **L-BFGS inversion**: bounded multi-source FWI with Tikhonov smoothness regularization, Armijo backtracking line search, and per-parameter bounds projection
-- **Joint inversion**: simultaneous recovery of permittivity and conductivity with independent regularization weights and bounds
+- **Joint inversion** supports independent per-cell permittivity and conductivity, or a single compact inclusion with shared support and four material properties. The inclusion fit reports material sensitivities and can profile conductivity with the other properties refitted.
 
 ## Requirements
 
 - Julia 1.12
 - Enzyme.jl (installed automatically via Project.toml)
 
-Tested on Julia 1.12.6 with Enzyme 0.13.129 on macOS (Apple M3, arm64).
+The CPU benchmarks used Julia 1.12.7 and Enzyme 0.13.129. GPU backends use KernelAbstractions with CUDA.jl or Metal.jl. [Device setup and precision](docs/src/advanced.md)
 
 ## Installation
 
@@ -141,8 +141,11 @@ GPRADFWI.jl/
     cpml.jl            CPML parameter initialization and grading profiles
     fdtd.jl            2D TM-mode FDTD forward solver
     multipole.jl       Multi-pole Debye forward solver
-    hand_adjoint.jl    Matched hand-derived reverse used for validation
-    inversion.jl       AD/FD gradient computation, L-BFGS optimizer, Tikhonov regularization
+    checkpoint.jl      Enzyme reverse with block replay
+    hand_adjoint.jl    Matched discrete adjoint for fixed poles
+    device.jl          Batched survey propagation and adjoints
+    inversion.jl       Bounded inversion and Tikhonov regularization
+    inclusion.jl       Shared-support material and geometry inversion
   test/
     runtests.jl        Test suite entry point
     test_constants.jl  Physical constant verification
@@ -160,9 +163,12 @@ GPRADFWI.jl/
     run_fwi_joint.jl                 Joint permittivity-conductivity inversion
     run_fwi_joint_mitigation.jl      Joint inversion with conductivity norm damping
     run_fwi_uncertainty.jl           Debye mismatch and boundary-shift stress tests
-    run_hand_adjoint_baseline.jl     Hand-coded adjoint baseline comparison
+    run_hand_adjoint_baseline.jl     Nondispersive fixed-edge adjoint check
     run_revision_validations.jl      Full-physics AD-vs-FD comparator
-    benchmark_timing.jl              Gradient computation timing benchmarks
+    benchmark_timing.jl              Nondispersive gradient timing
+    benchmark_gradients.jl           Matched Debye–CPML CPU comparison
+    benchmark_device.jl              Device survey timing and memory
+    run_dispersive_joint.jl          Three-band material and support inversion
     figure_generation.jl             Generate all paper figures
     figure_generation_joint.jl       Generate joint inversion figures
 ```
@@ -178,7 +184,7 @@ julia --project=. examples/validate_forward.jl
 # AD gradient verification: non-dispersive + dispersive cases
 julia --project=. examples/validate_gradients.jl
 
-# Hand-reverse baseline: AD vs hand reverse vs FD
+# Nondispersive fixed-edge check of AD, hand reverse and finite differences
 julia --project=. examples/run_hand_adjoint_baseline.jl
 
 # Full-physics AD-vs-FD comparator
@@ -219,13 +225,13 @@ The test suite checks input contracts, source waveforms, Debye and CPML updates,
 
 ## Memory considerations
 
-The current Enzyme reverse-mode path retains the forward trajectory. Memory grows with the grid and time-step count, and process peaks depend on the Julia and Enzyme versions and the host system. The multi-source driver accumulates gradients one source at a time so that only one source trajectory is active. Run full-scale reverse passes serially and measure cumulative allocations, post-GC live heap, and process RSS separately rather than treating them as interchangeable quantities. The 400x300 example is intended for forward simulation, not reverse-mode inversion.
+The default CPU inversion uses block-checkpointed Enzyme AD. `block_size` controls the number of time steps between complete restart states. For fixed poles the CPU and device adjoints need only the electric field history at selected cells. `batch_size` controls simultaneous device shots and defaults to one. NVIDIA users can supply `backend=CUDA.CUDABackend()`. Apple GPU users can supply `backend=Metal.MetalBackend(), precision=Float32`. [Backend setup and memory accounting](docs/src/advanced.md)
 
 ## Method
 
 The forward solver implements the standard Yee FDTD scheme for 2D TM-mode Maxwell's equations. Debye dispersion is incorporated via a semi-implicit auxiliary differential equation, yielding a combined E-field/polarization update that avoids separate displacement-field arrays. The CPML uses polynomial-graded conductivity and stretching profiles with recursive convolution updates.
 
-Enzyme operates at the LLVM compiler level, transforming the compiled forward solver into reverse operations. It differentiates the time-stepping loop, including Debye ADE updates, CPML boundary updates, and source injection, without using the matched hand reverse in the inversion path. Differentiable changes to the forward operations are reflected in the generated reverse, but each extension still requires independent gradient validation. The included multi-pole Debye solver demonstrates this path; Cole--Cole dispersion is not implemented.
+Enzyme differentiates the time-stepping loop, including the Debye ADE, CPML and source injection. The multi-pole inversion uses the same block-replay algorithm with a separate polarization state per pole. The explicit CPU and device adjoints provide independent gradient comparisons. Central differences of the scalar receiver misfit check all four single-pole material derivatives.
 
 The L-BFGS optimizer uses a memory depth of 5, Armijo backtracking, safeguarded descent checks, and projected bounds in the multi-source driver. Returned models are the final adopted iterates represented by the last loss-history entries. Tikhonov smoothness regularization penalizes spatial differences of the parameter field, with its graph-Laplacian gradient computed analytically.
 

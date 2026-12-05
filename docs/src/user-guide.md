@@ -10,7 +10,9 @@
 | `debye.jl` | Single-pole Debye coefficients |
 | `fdtd.jl` | Single-pole forward model and differentiable objective |
 | `multipole.jl` | Multi-pole forward model and objective |
-| `hand_adjoint.jl` | Matched hand-derived reverse used for comparison |
+| `checkpoint.jl` | Block replay and Enzyme reverse pass |
+| `hand_adjoint.jl` | Discrete adjoint with storage at selected electric nodes |
+| `device.jl` | Portable grid and shot-parallel forward and adjoint kernels |
 | `inversion.jl` | Finite differences, Enzyme gradients, and inversion drivers |
 
 ## Time stepping and source convention
@@ -21,14 +23,23 @@ polarization from the new magnetic fields, adds the soft source to both
 electric field and polarization, and records receiver samples.
 
 `create_source` evaluates the Ricker wavelet at
-`(n - 0.5) * config.dt`. This matches the electric-field half step used by the
-leapfrog update. The single-pole constitutive update is
+`(n - 0.5) * config.dt`. This is the current sample midway between the two
+integer-time electric fields in Ampère's update. The single-pole
+constitutive update is
 
 ```math
 P^{n+1}=c_1P^n+c_2E^{n+1},
 ```
 
 with the electric field and polarization solved as one coupled recurrence.
+For a finite pole and a time increment `h ≤ τ`, the polarization retention
+factor is `(2τ-h)/(2τ+h)`. For a field step longer than `τ`, the solver
+holds the end-of-step electric field fixed and multiplies the retention
+factors for increments of length `τ` and a final fractional increment.
+Their product gives `c₁`, with `c₂ = ε₀ Δε (1-c₁)`. This keeps the pole
+passive at coarse time steps. Phase and attenuation at frequencies of
+interest still depend on temporal and spatial resolution. A zero-time
+single pole adds its strength directly to the static permittivity.
 
 ## Parameter packing
 
@@ -61,8 +72,8 @@ Common errors have direct remedies:
 - `DimensionMismatch` for observations: use `(nt, number_of_receivers)`.
 - `DomainError` for an initial model: place every selected value inside the
   requested bounds.
-- `ArgumentError` for an active Debye pole: use nonnegative strength and a
-  strictly positive relaxation time.
+- An active pole in `MultiPoleDebyeMedium` requires a strictly positive relaxation
+  time. The single-pole solver also supports the instantaneous limit `tau=0`.
 - A line-search stop without an exception: inspect the final accepted iterate
   and gradient history; the driver does not commit a non-decreasing step.
 

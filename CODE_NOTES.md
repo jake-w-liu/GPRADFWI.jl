@@ -30,6 +30,9 @@
 
 ## Current Design Contracts
 
+- The default CPU inverse replays complete electric, magnetic, polarization and CPML restart states and differentiates one block at a time. Explicit CPU and device adjoints use only selected electric-field histories for permittivity and conductivity. Propagation and gradient comparisons use the same samples, receivers, and parameter packing.
+- The finite Debye response uses a passive substep product for relaxation times shorter than the field time step. Homogeneous plane-wave phase and attenuation are checked against the continuum Maxwell–Debye wavenumber under joint space/time refinement. [Convergence measurements](benchmarks/results/plane_wave_dispersion.csv)
+- Material coordinate scaling preserves physical bounds and regularization. The shared-support inversion also estimates pole strength and time, and reports conductivity sensitivity conditional on the inferred geometry. [Inversion experiments](benchmarks/README.md)
 - Forward and snapshot solvers share the same Debye-consistent source operation.
 - Single-pole and multipole paths agree in the one-pole limit.
 - `ad_gradient` is the Enzyme path; finite differences remain an explicit independent comparator rather than a hidden fallback.

@@ -14,8 +14,8 @@ using Random
 using LinearAlgebra
 using Statistics
 
-# Direct Enzyme.autodiff on forward_misfit (not closures — Enzyme
-# requires named functions for mutability analysis).
+# Differentiate the same named objective and parameter packing used by the
+# finite-difference timing below.
 function enzyme_gradient(x0, config, obs_data, src_wf, eps_inf_bg,
                           deps_true, tau_true, sigma_bg, param_mask)
     dx = zeros(length(x0))
@@ -193,9 +193,6 @@ function main()
     @printf("  FD gradient / forward:      %.0f× (%d evals)\n", t_fd / t_fwd, 2*n_params)
     @printf("  AD speedup vs FD:           %.0f×\n", t_fd / t_ad)
     println()
-    @printf("  Hand-adjoint estimate:      ≈ 2× forward = %.4f s\n", 2*t_fwd)
-    @printf("  AD overhead vs hand-adjoint: %.1f×\n", t_ad / (2*t_fwd))
-    println()
     println("Note: AD first-call includes Enzyme compilation (one-time cost).")
     @printf("  AD first call: %.2f s\n", t_ad_first)
     flush(stdout)
@@ -255,8 +252,6 @@ function main()
                 t_ad_first, t_ad_first, t_ad_first, t_ad_first / mean(t_fwd_samples))
         @printf(io, "fd_gradient,%.12e,0.0,%.12e,%.12e,%.12e\n",
                 t_fd, t_fd, t_fd, t_fd / mean(t_fwd_samples))
-        @printf(io, "hand_adjoint_theory_2x_forward,%.12e,0.0,%.12e,%.12e,2.0\n",
-                2 * mean(t_fwd_samples), 2 * mean(t_fwd_samples), 2 * mean(t_fwd_samples))
     end
 
     println()

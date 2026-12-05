@@ -59,6 +59,10 @@ configurations. Its main controls are:
 | `lower_bound_sigma`, `upper_bound_sigma` | Bounds for conductivity in S/m |
 | `lambda`, `lambda_sigma` | First-order spatial-difference penalties |
 | `lambda_damp`, `lambda_damp_sigma` | Quadratic damping toward the initial model |
+| `eps_scale`, `sigma_scale` | Characteristic changes in relative permittivity and S/m for the L-BFGS coordinates. Bounds and penalties stay in physical units. |
+| `gradient_backend` | CPU `:checkpointed`, `:enzyme`, `:adjoint` or `:finite_difference`. The default for a supplied device backend is `:adjoint`. |
+| `block_size` | Maximum time steps per Enzyme reverse block. Defaults to the ceiling of the square root of the shot length. |
+| `batch_size` | Maximum simultaneous device shots. Shots with differing time grids or CPML coefficients are grouped separately. |
 | `callback` | Receives the accepted iterate and diagnostics after each iteration |
 
 The initial model must lie inside the requested bounds. A negative sentinel of
@@ -68,6 +72,25 @@ The initial model must lie inside the requested bounds. A negative sentinel of
 For a new model, first compare `ad_gradient` with `fd_gradient` on a reduced
 mask. Full finite differences require two objective evaluations per parameter
 and are not intended for large inversion masks.
+
+### Permittivity–conductivity cross-talk
+
+With spatially fixed poles, a conductivity increment can absorb attenuation
+caused by an omitted change in pole strength or relaxation time. The examples
+compare fixed poles, variable poles, parameter scaling and different frequency
+bands on the same acquisition.
+
+[`fit_dispersive_inclusion`](@ref) fits one compact inclusion with shared
+geometry and four interior values. It takes background maps, a search mask,
+and a permittivity image obtained from the training gathers. A smooth contour
+fit seeds a binary support whose boundary cells can then change individually.
+Supply `sigma_profile` to fix conductivity at specified values and refit the
+other active material parameters on the inferred support. A small change in
+that profiled loss indicates weak conductivity resolution for that geometry.
+The returned singular values describe the scaled, training-data material
+Jacobian. Evaluate generalization with gathers excluded from both the initial
+image and the fit. The cellwise inversion remains applicable to media with
+multiple inclusions or smooth material variations.
 
 ## Plot generated data
 
@@ -88,11 +111,42 @@ absent.
 
 ## Performance guidance
 
-Reverse-mode AD retains the forward trajectory. Grid size, time-step count,
-and source count therefore affect both runtime and memory. The multi-source
-driver accumulates gradients one source at a time, which keeps only one source
-trajectory active. On memory-constrained machines, run full-scale reverse
-jobs serially.
+The default CPU inversion checkpoints complete Yee fields, polarization and CPML
+history. At each reverse block, Enzyme regenerates the local tape from its saved
+boundary. `checkpointed_gradient` reports the stored boundary bytes and the
+number of replayed steps. `gradient_backend=:enzyme` differentiates the whole
+shot directly. For permittivity or conductivity at fixed poles, the hand
+adjoint stores only the selected electric nodes through time. Four-material
+sensitivities, including relaxation time in seconds, are available through
+[`debye_gradient`](@ref).
+
+### Accelerated surveys
+
+Install the GPU backend in an application environment containing the package.
+From the package directory the following sets up an NVIDIA environment.
+
+```julia
+using Pkg
+Pkg.activate("gpu-env")
+Pkg.develop(path=pwd())
+Pkg.add(["CUDA", "KernelAbstractions"])
+```
+
+With that environment active, pass `backend=CUDA.CUDABackend()` after
+`using CUDA` to either inversion driver. For Apple GPUs install Metal,
+load it with `using Metal`, and pass `backend=Metal.MetalBackend()`.
+Field precision defaults to Float64 on double-capable backends and Float32
+on Metal. The `precision` keyword allows an explicit choice.
+CPU execution uses the package environment alone. A shot batch of size one
+reuses its workspace across compatible shots. Larger batches use additional
+memory to propagate several sources in each kernel launch. The trajectory
+occupies `sizeof(precision) * count(mask) * (nt + 1)` bytes per active shot
+for either material parameter or both. Device scratch arrays add to this count.
+
+For a given survey, compare `device_survey(...; gradient=false)` with its
+gradient-enabled call to time the scalar objective and its discrete adjoint.
+The device test runner accepts `cuda` or `metal`, e.g.
+`julia --project=gpu-env test/runtests_device.jl cuda`.
 
 Warm the requested gradient once before timing it. Report cumulative managed
 allocations, post-GC live heap, and process resident memory separately because
