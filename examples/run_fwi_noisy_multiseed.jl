@@ -13,7 +13,7 @@ using Random
 using Statistics
 
 const DATADIR = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
-mkpath(DATADIR)
+include("noise_cache.jl")
 
 function add_noise_to_data(clean_data::Matrix{Float64}, snr_db::Int)
     signal_power = sum(clean_data .^ 2)
@@ -25,135 +25,7 @@ function add_noise_to_data(clean_data::Matrix{Float64}, snr_db::Int)
     return noisy, actual_snr
 end
 
-function build_full_domain_context()
-    domain_x = 1.0
-    domain_y = 0.85
-    grid_dx = 0.005
-    fc_gpr = 500e6
-
-    nx = round(Int, domain_x / grid_dx)
-    ny = round(Int, domain_y / grid_dx)
-    npml = 10
-
-    rx_y = npml + 10
-    rx_x_list = collect((npml + 3):4:(nx - npml - 3))
-
-    src_x_list = [30, 65, 100, 135, 170]
-    nsrc = length(src_x_list)
-
-    configs = FDTDConfig[]
-    src_waveforms = Vector{Float64}[]
-    for sx in src_x_list
-        cfg = create_config(
-            nx=nx, ny=ny, dx=grid_dx, fc=fc_gpr, npml=npml,
-            src_ix=sx, src_iy=rx_y,
-            rx_iy=rx_y, rx_ix_list=rx_x_list,
-        )
-        push!(configs, cfg)
-        push!(src_waveforms, create_source(cfg))
-    end
-
-    eps_inf_true = ones(nx, ny)
-    deps_true = zeros(nx, ny)
-    tau_true = zeros(nx, ny)
-    sigma_true = zeros(nx, ny)
-
-    surface_j = npml + 15
-    layer1_top = surface_j
-    layer1_bot = surface_j + round(Int, 0.6 / grid_dx)
-
-    for j in layer1_top:min(layer1_bot, ny), i in 1:nx
-        eps_inf_true[i, j] = 4.0
-        deps_true[i, j] = 4.0
-        tau_true[i, j] = 0.3e-9
-        sigma_true[i, j] = 0.005
-    end
-
-    layer2_top = layer1_bot + 1
-    for j in layer2_top:ny, i in 1:nx
-        eps_inf_true[i, j] = 6.0
-        deps_true[i, j] = 12.0
-        tau_true[i, j] = 1.0e-9
-        sigma_true[i, j] = 0.02
-    end
-
-    pipe_cx = nx ÷ 2
-    pipe_cy = surface_j + round(Int, 0.4 / grid_dx)
-    pipe_r = round(Int, 0.05 / grid_dx)
-
-    for j in 1:ny, i in 1:nx
-        if (i - pipe_cx)^2 + (j - pipe_cy)^2 <= pipe_r^2
-            eps_inf_true[i, j] = 15.0
-            deps_true[i, j] = 10.0
-            tau_true[i, j] = 0.5e-9
-            sigma_true[i, j] = 0.001
-        end
-    end
-
-    inv_x_lo = pipe_cx - 25
-    inv_x_hi = pipe_cx + 25
-    inv_y_lo = pipe_cy - 20
-    inv_y_hi = pipe_cy + 20
-
-    param_mask = falses(nx, ny)
-    for j in inv_y_lo:inv_y_hi, i in inv_x_lo:inv_x_hi
-        param_mask[i, j] = true
-    end
-
-    obs_datas_clean = Matrix{Float64}[]
-    for k in 1:nsrc
-        od = run_forward!(configs[k], eps_inf_true, deps_true, tau_true, sigma_true, src_waveforms[k])
-        push!(obs_datas_clean, od)
-    end
-
-    return (
-        nx=nx,
-        ny=ny,
-        grid_dx=grid_dx,
-        configs=configs,
-        src_waveforms=src_waveforms,
-        eps_inf_true=eps_inf_true,
-        deps_true=deps_true,
-        tau_true=tau_true,
-        sigma_true=sigma_true,
-        surface_j=surface_j,
-        layer1_top=layer1_top,
-        layer1_bot=layer1_bot,
-        layer2_top=layer2_top,
-        pipe_cx=pipe_cx,
-        inv_x_lo=inv_x_lo,
-        inv_x_hi=inv_x_hi,
-        inv_y_lo=inv_y_lo,
-        inv_y_hi=inv_y_hi,
-        param_mask=param_mask,
-        n_params=count(param_mask),
-        obs_datas_clean=obs_datas_clean,
-    )
-end
-
-function build_initial_model(ctx)
-    nx, ny = ctx.nx, ctx.ny
-
-    eps_inf = ones(nx, ny)
-    deps = zeros(nx, ny)
-    tau = zeros(nx, ny)
-    sigma = zeros(nx, ny)
-
-    for j in ctx.layer1_top:min(ctx.layer1_bot, ny), i in 1:nx
-        eps_inf[i, j] = 4.0
-        deps[i, j] = 4.0
-        tau[i, j] = 0.3e-9
-        sigma[i, j] = 0.005
-    end
-    for j in ctx.layer2_top:ny, i in 1:nx
-        eps_inf[i, j] = 6.0
-        deps[i, j] = 12.0
-        tau[i, j] = 1.0e-9
-        sigma[i, j] = 0.02
-    end
-
-    return eps_inf, deps, tau, sigma
-end
+include("full_domain_problem.jl")
 
 function centerline_profile(ctx, eps_est::Matrix{Float64})
     profile = Float64[]
@@ -197,16 +69,14 @@ function save_clean_cache(path::String, rmse::Float64, peak_true::Float64,
     !isempty(profile) && all(isfinite, profile) ||
         throw(ArgumentError("clean-cache profile must be nonempty and finite"))
 
-    tmp = path * ".tmp"
-    open(tmp, "w") do io
-        write(io, "# Cached clean-reference metrics + centerline profile (resume aid)\n")
+    _atomic_write(path) do io
+        println(io, CLEAN_CACHE_HEADER)
         @printf(io, "rmse,%.12e\npeak_true,%.12e\npeak_est,%.12e\nrecovery,%.12e\nreduction,%.12e\n",
                 rmse, peak_true, peak_est, recovery, reduction)
         for (idx, value) in enumerate(profile)
             @printf(io, "profile_%d,%.12e\n", idx, value)
         end
     end
-    mv(tmp, path; force=true)
     return nothing
 end
 
@@ -217,7 +87,9 @@ function load_clean_cache(path::String, n_profile::Int)
     scalar_keys = ("rmse", "peak_true", "peak_est", "recovery", "reduction")
     scalars = Dict{String,Float64}()
     profile = fill(NaN, n_profile)
-    for line in readlines(path)
+    lines = readlines(path)
+    !isempty(lines) && first(lines) == CLEAN_CACHE_HEADER || return nothing
+    for line in lines[2:end]
         (isempty(line) || startswith(line, "#")) && continue
         parts = split(line, ','; limit=2)
         length(parts) == 2 || return nothing
@@ -239,6 +111,8 @@ function load_clean_cache(path::String, n_profile::Int)
     end
     all(key -> haskey(scalars, key), scalar_keys) || return nothing
     all(isfinite, profile) || return nothing
+    _valid_recovery(scalars["rmse"],scalars["peak_true"],scalars["peak_est"],
+                    scalars["recovery"],scalars["reduction"],profile) || return nothing
     return (rmse=scalars["rmse"], peak_true=scalars["peak_true"],
             peak_est=scalars["peak_est"], recovery=scalars["recovery"],
             reduction=scalars["reduction"], profile=profile)
@@ -268,8 +142,7 @@ function save_seed_cache(path::String, snr_db::Int, seed_id::Int, snr_actual::Fl
     !isempty(profile) && all(isfinite, profile) ||
         throw(ArgumentError("seed-cache profile must be nonempty and finite"))
 
-    tmp = path * ".tmp"
-    open(tmp, "w") do io
+    _atomic_write(path) do io
         write(io, "# Per-seed cache (resume aid), SNR=$(snr_db)dB, seed=$(seed_id)\n")
         write(io, "key,index,value\n")
         @printf(io, "snr_actual,0,%.17g\n", snr_actual)
@@ -286,7 +159,6 @@ function save_seed_cache(path::String, snr_db::Int, seed_id::Int, snr_actual::Fl
             @printf(io, "profile,%d,%.17g\n", k, v)
         end
     end
-    mv(tmp, path; force=true)  # atomic swap: a killed writer never leaves a half file
     return nothing
 end
 
@@ -306,15 +178,10 @@ function load_seed_cache(path::String, n_loss::Int, n_profile::Int,
     n_loss_seen = 0
     n_profile_seen = 0
     expected_header = "# Per-seed cache (resume aid), SNR=$(expected_snr_db)dB, seed=$(expected_seed_id)"
-    identity_seen = false
-    # readlines, not a do-block: `return nothing` inside a do-block would exit the
-    # closure and let a malformed file fall through as if it had parsed.
-    for line in readlines(path)
-        if startswith(line, "#")
-            identity_seen |= line == expected_header
-            continue
-        end
-        (isempty(line) || startswith(line, "key,")) && continue
+    lines = readlines(path)
+    length(lines) >= 2 && lines[1] == expected_header && lines[2] == "key,index,value" ||
+        return nothing
+    for line in lines[3:end]
         parts = split(line, ',')
         length(parts) == 3 || return nothing
         key = String(parts[1])
@@ -332,17 +199,21 @@ function load_seed_cache(path::String, n_loss::Int, n_profile::Int,
             n_profile_seen += 1
             profile[idx] = val
         else
-            haskey(scalars, key) && return nothing
+            idx == 0 && key in SEED_SCALARS && !haskey(scalars,key) || return nothing
             scalars[key] = val
         end
     end
-    identity_seen || return nothing
     n_loss_seen == n_loss || return nothing
     n_profile_seen == n_profile || return nothing
-    for k in ("snr_actual", "runtime_s", "rmse", "peak_true", "peak_est", "recovery", "reduction")
-        haskey(scalars, k) || return nothing
-    end
-    return (scalars=scalars, loss=loss, profile=profile)
+    all(k -> haskey(scalars,k),SEED_SCALARS) || return nothing
+    n_iter = _accepted_loss_iterations(loss)
+    isnothing(n_iter) && return nothing
+    scalars["runtime_s"] >= 0 && first(loss) > 0 || return nothing
+    abs(scalars["snr_actual"] - expected_snr_db) <= 1 || return nothing
+    _valid_recovery(scalars["rmse"],scalars["peak_true"],scalars["peak_est"],
+                    scalars["recovery"],scalars["reduction"],profile) || return nothing
+    isapprox(scalars["reduction"],100*(1-last(loss)/first(loss));atol=1e-8) || return nothing
+    return (; scalars, loss, profile, n_iter)
 end
 
 """
@@ -355,19 +226,10 @@ function write_aggregate_csvs(datadir::String, records, summary_rows, convergenc
                               clean_rmse, clean_peak_est, clean_recovery,
                               clean_reduction, clean_peak_true)
     records_file = joinpath(datadir, "fwi_noisy_multiseed_records.csv")
-    open(records_file, "w") do io
-        write(io, "# Multi-seed noisy FWI records (full-domain setup)\n")
-        write(io, "snr_db,seed_id,snr_actual_db,runtime_s,loss_initial,loss_final,loss_reduction_pct,rmse,peak_true,peak_est,peak_recovery_pct\n")
-        for r in records
-            @printf(io, "%d,%d,%.6f,%.6f,%.12e,%.12e,%.6f,%.6f,%.6f,%.6f,%.6f\n",
-                    r.snr_db, r.seed_id, r.snr_actual_db, r.runtime_s,
-                    r.loss_initial, r.loss_final, r.loss_reduction_pct,
-                    r.rmse, r.peak_true, r.peak_est, r.peak_recovery_pct)
-        end
-    end
+    _write_records(records_file, records)
 
     summary_file = joinpath(datadir, "fwi_noisy_multiseed_summary.csv")
-    open(summary_file, "w") do io
+    _atomic_write(summary_file) do io
         write(io, "# Multi-seed noisy FWI summary by SNR (full-domain setup)\n")
         write(io, "snr_db,n_seeds,snr_actual_mean,snr_actual_std,runtime_mean,runtime_std,rmse_mean,rmse_std,peak_mean,peak_std,recovery_mean,recovery_std,reduction_mean,reduction_std,clean_peak_true\n")
         for r in summary_rows
@@ -386,7 +248,7 @@ function write_aggregate_csvs(datadir::String, records, summary_rows, convergenc
     end
 
     conv_stats_file = joinpath(datadir, "fwi_noisy_multiseed_convergence_stats.csv")
-    open(conv_stats_file, "w") do io
+    _atomic_write(conv_stats_file) do io
         write(io, "# Multi-seed convergence statistics (mean/std, full-domain setup)\n")
         write(io, "snr_db,iteration,loss_mean,loss_std\n")
         for r in convergence_rows
@@ -398,7 +260,7 @@ function write_aggregate_csvs(datadir::String, records, summary_rows, convergenc
 end
 
 function save_convergence_csv(path::String, result; header::String="")
-    open(path, "w") do io
+    _atomic_write(path) do io
         if !isempty(header)
             write(io, "# $header\n")
         end
@@ -424,11 +286,9 @@ function main()
     # Orchestration knobs (IO/scheduling only; do not affect the inversion math).
     # Select SNR levels for resumable sequential runs. A shared output directory
     # must have only one writer because aggregate files are rewritten in place.
-    snr_levels = [parse(Int, strip(s)) for s in split(get(ENV, "NOISE_SNR_LEVELS", "40,30,20"), ",") if !isempty(strip(s))]
-    n_seeds = parse(Int, get(ENV, "NOISE_N_SEEDS", "10"))
-    isempty(snr_levels) && throw(ArgumentError("NOISE_SNR_LEVELS must contain at least one integer"))
-    allunique(snr_levels) || throw(ArgumentError("NOISE_SNR_LEVELS must not contain duplicates"))
-    n_seeds > 0 || throw(ArgumentError("NOISE_N_SEEDS must be positive"))
+    snr_levels, n_seeds = parse_noise_schedule(get(ENV,"NOISE_SNR_LEVELS","40,30,20"),
+                                               get(ENV,"NOISE_N_SEEDS","10"))
+    replay = get(ENV,"NOISE_REQUIRE_SEED_CACHE","0") == "1"
     ndepth = ctx.inv_y_hi - ctx.inv_y_lo + 1
     clean_cache_file = joinpath(DATADIR, "fwi_noisy_multiseed_clean_cache.csv")
     clean_conv_file = joinpath(DATADIR, "fwi_noisy_multiseed_clean_convergence.csv")
@@ -437,6 +297,10 @@ function main()
     reuse_clean && clean_cached === nothing &&
         error("NOISE_REUSE_CLEAN=1, but the clean-reference cache is missing or invalid: $clean_cache_file")
 
+    if reuse_clean && isnothing(load_clean_convergence(clean_conv_file,max_iter,clean_cached.reduction))
+        error("clean-reference convergence disagrees with cached metrics: $clean_conv_file")
+    end
+    replay && validate_required_seed_caches(DATADIR,snr_levels,n_seeds,max_iter+1,ndepth)
     local clean_rmse, clean_peak_true, clean_peak_est, clean_recovery, clean_reduction, clean_profile
     if clean_cached !== nothing
         println("Reusing cached clean reference from $clean_cache_file")
@@ -478,14 +342,7 @@ function main()
                          collect(Float64, clean_profile))
     end
 
-    # Live per-seed append so a mid-run crash loses at most one seed of progress.
-    live_records_file = joinpath(DATADIR, "fwi_noisy_multiseed_records_live.csv")
-    if !isfile(live_records_file)
-        open(live_records_file, "w") do io
-            write(io, "# Live per-seed noisy FWI records (append-on-completion, full-domain setup)\n")
-            write(io, "snr_db,seed_id,snr_actual_db,runtime_s,loss_initial,loss_final,loss_reduction_pct,rmse,peak_true,peak_est,peak_recovery_pct\n")
-        end
-    end
+    rebuild_live_records!(DATADIR,snr_levels,n_seeds,max_iter+1,ndepth)
 
     records = NamedTuple[]
     summary_rows = NamedTuple[]
@@ -510,8 +367,7 @@ function main()
             seed_id = 10000 + 100 * snr_db + s
 
             cache_path = seed_cache_path(DATADIR, snr_db, seed_id)
-            cached = load_seed_cache(cache_path, max_iter + 1, ndepth,
-                                     snr_db, seed_id)
+            cached = load_seed_cache_for_run(cache_path, max_iter + 1, ndepth, snr_db, seed_id, replay)
             if cached !== nothing
                 loss_mat[s, :] .= cached.loss
                 profile_mat[s, :] .= cached.profile
@@ -522,19 +378,7 @@ function main()
                 runtime_vec[s] = cached.scalars["runtime_s"]
                 snr_actual_vec[s] = cached.scalars["snr_actual"]
 
-                push!(records, (
-                    snr_db=snr_db,
-                    seed_id=seed_id,
-                    snr_actual_db=cached.scalars["snr_actual"],
-                    runtime_s=cached.scalars["runtime_s"],
-                    loss_initial=cached.loss[1],
-                    loss_final=cached.loss[end],
-                    loss_reduction_pct=cached.scalars["reduction"],
-                    rmse=cached.scalars["rmse"],
-                    peak_true=cached.scalars["peak_true"],
-                    peak_est=cached.scalars["peak_est"],
-                    peak_recovery_pct=cached.scalars["recovery"],
-                ))
+                push!(records,_cached_record(cached,snr_db,seed_id))
 
                 @printf("  seed %d/%d: reused cached result (RMSE %.3f, recovery %.1f%%)\n",
                         s, n_seeds, cached.scalars["rmse"], cached.scalars["recovery"])
@@ -591,6 +435,7 @@ function main()
                 seed_id=seed_id,
                 snr_actual_db=snr_actual,
                 runtime_s=runtime_s,
+                accepted_iterations=result.n_iter,
                 loss_initial=result.loss_history[1],
                 loss_final=result.loss_history[end],
                 loss_reduction_pct=reduction,
@@ -600,17 +445,11 @@ function main()
                 peak_recovery_pct=recovery,
             ))
 
-            open(live_records_file, "a") do io
-                @printf(io, "%d,%d,%.6f,%.6f,%.12e,%.12e,%.6f,%.6f,%.6f,%.6f,%.6f\n",
-                        snr_db, seed_id, snr_actual, runtime_s,
-                        result.loss_history[1], result.loss_history[end], reduction,
-                        rmse, peak_true, peak_est, recovery)
-            end
-
             save_seed_cache(cache_path, snr_db, seed_id, snr_actual, runtime_s,
                             rmse, peak_true, peak_est, recovery, reduction,
                             complete_loss,
                             collect(Float64, profile_mat[s, :]))
+            rebuild_live_records!(DATADIR,snr_levels,n_seeds,max_iter+1,ndepth)
 
             @printf("  seed %d/%d: actual SNR %.2f dB, RMSE %.3f, recovery %.1f%%\n",
                     s, n_seeds, snr_actual, rmse, recovery)
@@ -645,7 +484,7 @@ function main()
         end
 
         recon_stat_file = joinpath(DATADIR, "fwi_noisy_multiseed_reconstruction_stats_snr$(snr_db)db.csv")
-        open(recon_stat_file, "w") do io
+        _atomic_write(recon_stat_file) do io
             write(io, "# Multi-seed reconstruction stats, full-domain setup, SNR=$(snr_db)dB, n_seeds=$(n_seeds)\n")
             write(io, "depth_cm,eps_true,eps_initial,eps_clean,eps_mean,eps_std\n")
             for (idx, j) in enumerate(ctx.inv_y_lo:ctx.inv_y_hi)
@@ -684,5 +523,5 @@ end
 # Run only when executed as a script, so the cache helpers can be included and
 # exercised on their own without launching a multi-day sweep.
 if abspath(PROGRAM_FILE) == @__FILE__
-    main()
+    with_noise_lock(main,DATADIR)
 end
