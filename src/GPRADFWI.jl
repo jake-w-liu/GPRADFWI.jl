@@ -57,7 +57,8 @@ export FWIResult
 export create_config, create_source
 export run_forward!, run_forward_snapshots, compute_misfit, forward_misfit
 export fd_gradient, ad_gradient
-export checkpointed_gradient, checkpoint_schedule, device_gradient
+export checkpointed_gradient, checkpoint_schedule, device_gradient, device_survey
+export run_forward_survey
 export run_fwi, run_fwi_multisource
 export MultiPoleDebyeMedium, init_multipole_coeffs
 export discrete_debye_susceptibility, run_forward_multipole!

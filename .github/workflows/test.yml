@@ -18,3 +18,18 @@ jobs:
       - uses: julia-actions/cache@v2
       - run: julia --startup-file=no --project=. -e "using Pkg; Pkg.instantiate(); Pkg.test()"
       - run: julia --startup-file=no --project=. examples/experiments.jl
+      - name: Test Float32 kernels when the macOS runner exposes a Metal device
+        if: runner.os == 'macOS'
+        shell: julia --startup-file=no {0}
+        run: |
+          using Pkg
+          Pkg.activate(; temp=true)
+          Pkg.develop(path=pwd())
+          Pkg.add(["Metal", "KernelAbstractions"])
+          using Metal
+          if Metal.functional()
+              push!(ARGS, "metal")
+              include(joinpath(pwd(), "test", "runtests_device.jl"))
+          else
+              @info "This runner exposes no functional Metal device"
+          end

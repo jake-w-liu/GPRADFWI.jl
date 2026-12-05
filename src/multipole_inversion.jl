@@ -51,7 +51,8 @@ end
     run_fwi_multipole(configs, observations, waveforms, eps_init, medium, sigma, mask;
                       lower_bound=1.0, upper_bound=25.0, lambda=0.0,
                       max_iter=30, verbose=true, callback=nothing,
-                      backend=nothing, precision=Float64, gradient_backend, block_size=nothing)
+                      backend=nothing, precision=Float64, gradient_backend,
+                      block_size=nothing, batch_size=1)
 
 Estimate one high-frequency relative permittivity per selected cell from all
 shots in a multi-pole Debye survey. Each shot can use its own source, receivers,
@@ -67,8 +68,8 @@ its explicit adjoint at the requested precision.
 The named tuple contains `eps_inf_est`, the fixed `medium` and `sigma`, the
 accepted physical parameter vector `x`, `n_iter`, and the same iteration
 histories as `run_fwi_multisource`. Neither the initial map nor the acquisition
-is modified. Shots run sequentially and their reverse tapes have disjoint
-lifetimes.
+is modified. CPU AD processes one shot at a time. On a device, `batch_size`
+limits the number of simultaneous shot trajectories.
 """
 function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
                            observations::AbstractVector{Matrix{Float64}},
@@ -78,7 +79,7 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
                            lower_bound::Float64=1.0, upper_bound::Float64=25.0,
                            lambda::Float64=0.0, max_iter::Int=30,
                            verbose::Bool=true, callback=nothing,
-                           backend=nothing, precision::Type=Float64,
+                           backend=nothing, precision::Type=Float64, batch_size::Int=1,
                            gradient_backend::Symbol=isnothing(backend) ? :checkpointed : :adjoint,
                            block_size::Union{Nothing,Int}=nothing)
     isempty(configs) && throw(ArgumentError("at least one source is required"))
@@ -88,6 +89,8 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
     isfinite(lower_bound) && isfinite(upper_bound) && 0 < lower_bound <= upper_bound ||
         throw(ArgumentError("permittivity bounds must be finite, positive and ordered"))
     max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
+    batch_size > 0 && (backend !== nothing || batch_size == 1) ||
+        throw(ArgumentError("a batch size greater than one requires a kernel backend"))
     if backend === nothing && precision !== Float64
         throw(ArgumentError("the compiler AD path requires Float64"))
     end
@@ -117,6 +120,11 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
     all(v -> lower_bound <= v <= upper_bound, x0) ||
         throw(DomainError(x0, "initial parameters must lie within the requested bounds"))
     idx_map = _build_idx_map(mask)
+    function survey(x, with_gradient)
+        return device_survey(backend, x, configs, observations, waveforms, eps_init,
+                             medium, sigma, mask, :eps_inf; precision, batch_size,
+                             gradient=with_gradient)
+    end
     function terms(x)
         data = 0.0
         if backend === nothing
@@ -125,18 +133,13 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
                                                      waveforms[k], eps_init, medium, sigma, mask)
             end
         else
-            model = copy(eps_init)
-            model[mask] = x
-            for k in eachindex(configs)
-                predicted = run_forward_multipole!(backend, configs[k], model, medium, sigma,
-                                                   waveforms[k]; precision)
-                data += compute_misfit(predicted, observations[k])
-            end
+            data = survey(x, false).misfit
         end
         reg = iszero(lambda) ? 0.0 : lambda * tikhonov_penalty(x, idx_map, mask)
         return (total=data + reg, data=data, reg_eps=reg, reg_sigma=0.0)
     end
-    function gradient(x)
+    function data_gradient(x)
+        backend === nothing || return survey(x, true).gradient
         g = zeros(length(x))
         for k in eachindex(configs)
             if gradient_backend === :checkpointed
@@ -144,23 +147,25 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
                 steps = isnothing(block_size) ? ceil(Int, sqrt(config.nt)) : block_size
                 g .+= checkpointed_gradient(x, config, observations[k], waveforms[k],
                                             eps_init, medium, sigma, mask; block_size=steps).gradient
-            elseif gradient_backend === :enzyme
+            else
                 Enzyme.autodiff(Enzyme.Reverse, multipole_forward_misfit_eps, Enzyme.Active,
                                 Enzyme.Duplicated(x, g), Enzyme.Const(configs[k]),
                                 Enzyme.Const(observations[k]), Enzyme.Const(waveforms[k]),
                                 Enzyme.Const(eps_init), Enzyme.Const(medium),
                                 Enzyme.Const(sigma), Enzyme.Const(mask))
-            else
-                g .+= device_gradient(backend, x, configs[k], observations[k], waveforms[k],
-                                      eps_init, medium, sigma, mask, :eps_inf; precision).gradient
             end
         end
+        return g
+    end
+    function gradient(x)
+        g = data_gradient(x)
         if !iszero(lambda)
             g .+= lambda .* tikhonov_gradient(x, idx_map, mask)
         end
         return g
     end
-    result = _projected_lbfgs(terms, gradient, x0, fill(lower_bound, length(x0)),
+    cfl_bound = maximum(c -> (c.dt / _vacuum_cfl(c.dx, c.dy))^2, configs)
+    result = _projected_lbfgs(terms, gradient, x0, fill(max(lower_bound, cfl_bound), length(x0)),
                               fill(upper_bound, length(x0)); max_iter, verbose, callback)
     estimate = copy(eps_init)
     estimate[mask] = result.x

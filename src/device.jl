@@ -20,57 +20,57 @@ end
 end
 
 @kernel function _device_h!(E, Hx, Hy, psi_x, psi_y, hx, hy, grid)
-    i,j = @index(Global, NTuple)
+    i,j,shot = @index(Global, NTuple)
     @inbounds begin
         if i < grid.nx
-            d = E[i+1,j] - E[i,j]
+            d = E[i+1,j,shot] - E[i,j,shot]
             v = d * hx.ik[i]
             k = _hstrip(i,grid.nx,grid.p)
             if k != 0
-                v += _stretch!(psi_x,(k,j),hx,i,d)
+                v += _stretch!(psi_x,(k,j,shot),hx,i,d)
             end
-            Hy[i,j] += grid.hdx * v
+            Hy[i,j,shot] += grid.hdx * v
         end
         if j < grid.ny
-            d = E[i,j+1] - E[i,j]
+            d = E[i,j+1,shot] - E[i,j,shot]
             v = d * hy.ik[j]
             k = _hstrip(j,grid.ny,grid.p)
             if k != 0
-                v += _stretch!(psi_y,(i,k),hy,j,d)
+                v += _stretch!(psi_y,(i,k,shot),hy,j,d)
             end
-            Hx[i,j] -= grid.hdy * v
+            Hx[i,j,shot] -= grid.hdy * v
         end
     end
 end
 
 @kernel function _device_e!(E, Hx, Hy, P, psi_x, psi_y, ex, ey, dc, grid,
-                            source_density, first_rx, next_rx, rec, slots, tape, n)
-    ii,jj = @index(Global, NTuple)
+                            source_nodes, source_density, first_rx, next_rx, rec, slots, tape, n)
+    ii,jj,shot = @index(Global, NTuple)
     i, j = ii+1, jj+1
     @inbounds begin
-        dhy = Hy[i,j] - Hy[i-1,j]
-        dhx = Hx[i,j] - Hx[i,j-1]
+        dhy = Hy[i,j,shot] - Hy[i-1,j,shot]
+        dhx = Hx[i,j,shot] - Hx[i,j-1,shot]
         vx, vy = dhy*ex.ik[i], dhx*ey.ik[j]
         ix, iy = _estrip(i,grid.nx,grid.p), _estrip(j,grid.ny,grid.p)
         if ix != 0
-            vx += _stretch!(psi_x,(ix,j),ex,i,dhy)
+            vx += _stretch!(psi_x,(ix,j,shot),ex,i,dhy)
         end
         if iy != 0
-            vy += _stretch!(psi_y,(i,iy),ey,j,dhx)
+            vy += _stretch!(psi_y,(i,iy,shot),ey,j,dhx)
         end
         forcing = vx*grid.idx - vy*grid.idy
-        if i == grid.si && j == grid.sj
-            forcing += source_density
+        if i + (j-1)*grid.nx == source_nodes[shot]
+            forcing += source_density[n,shot]
         end
-        e = dc.ca[i,j]*E[i,j] + dc.cb[i,j]*forcing
+        e = dc.ca[i,j]*E[i,j,shot] + dc.cb[i,j]*forcing
         for pole in axes(P,3)
-            e += dc.cp[i,j,pole]*P[i,j,pole]
+            e += dc.cp[i,j,pole]*P[i,j,pole,shot]
         end
-        E[i,j] = e
+        E[i,j,shot] = e
         for pole in axes(P,3)
-            P[i,j,pole] = dc.c1[i,j,pole]*P[i,j,pole] + dc.c2[i,j,pole]*e
+            P[i,j,pole,shot] = dc.c1[i,j,pole]*P[i,j,pole,shot] + dc.c2[i,j,pole]*e
         end
-        r = first_rx[i,j]
+        r = first_rx[i,j,shot]
         while r != 0
             rec[n,r] = e
             r = next_rx[r]
@@ -78,7 +78,7 @@ end
         if size(tape,1) > 0
             k = slots[i,j]
             if k != 0
-                tape[k,n+1] = e
+                tape[k,n+1,shot] = e
             end
         end
     end
@@ -87,150 +87,246 @@ end
 @kernel function _device_e_bar!(Ebar, Pbar, exbar, eybar, qx, qy, wx, wy,
                                 ex, ey, dc, grid, first_rx, next_rx, residual,
                                 slots, tape, ge, gs, n)
-    ii,jj = @index(Global, NTuple)
+    ii,jj,shot = @index(Global, NTuple)
     i, j = ii+1, jj+1
     @inbounds begin
-        eb = Ebar[i,j] + (wx[i-1,j]-wx[i,j]) + (wy[i,j-1]-wy[i,j])
-        r = first_rx[i,j]
+        eb = Ebar[i,j,shot] + (wx[i-1,j,shot]-wx[i,j,shot]) + (wy[i,j-1,shot]-wy[i,j,shot])
+        r = first_rx[i,j,shot]
         while r != 0
             eb += residual[n,r]
             r = next_rx[r]
         end
         for pole in axes(Pbar,3)
-            eb += dc.c2[i,j,pole]*Pbar[i,j,pole]
+            eb += dc.c2[i,j,pole]*Pbar[i,j,pole,shot]
         end
         for pole in axes(Pbar,3)
-            Pbar[i,j,pole] = dc.c1[i,j,pole]*Pbar[i,j,pole] + dc.cp[i,j,pole]*eb
+            Pbar[i,j,pole,shot] = dc.c1[i,j,pole]*Pbar[i,j,pole,shot] + dc.cp[i,j,pole]*eb
         end
-        Ebar[i,j] = dc.ca[i,j]*eb
+        Ebar[i,j,shot] = dc.ca[i,j]*eb
         curlbar = dc.cb[i,j]*eb
         k = slots[i,j]
         if k != 0
             # Differentiate the implicit local Ampere balance, including the
             # source in Enew. Fixed poles need no primal polarization history.
-            old, new = tape[k,n], tape[k,n+1]
-            ge[k] += grid.eps_over_dt*curlbar*(old-new)
-            gs[k] -= (curlbar*(old+new))/2
+            old, new = tape[k,n,shot], tape[k,n+1,shot]
+            ge[k,shot] += grid.eps_over_dt*curlbar*(old-new)
+            gs[k,shot] -= (curlbar*(old+new))/2
         end
         bx, by = curlbar*grid.idx, -curlbar*grid.idy
         dxbar, dybar = ex.ik[i]*bx, ey.ik[j]*by
         ix, iy = _estrip(i,grid.nx,grid.p), _estrip(j,grid.ny,grid.p)
         if ix != 0
-            dxbar += _stretch_bar!(exbar,(ix,j),ex,i,bx)
+            dxbar += _stretch_bar!(exbar,(ix,j,shot),ex,i,bx)
         end
         if iy != 0
-            dybar += _stretch_bar!(eybar,(i,iy),ey,j,by)
+            dybar += _stretch_bar!(eybar,(i,iy,shot),ey,j,by)
         end
-        qx[i,j], qy[i,j] = dxbar, dybar
+        qx[i,j,shot], qy[i,j,shot] = dxbar, dybar
     end
 end
 
 @kernel function _device_h_bar!(Hxbar, Hybar, hxbar, hybar, wx, wy, qx, qy, hx, hy, grid)
-    i,j = @index(Global, NTuple)
+    i,j,shot = @index(Global, NTuple)
     @inbounds begin
         if i < grid.nx
-            h = Hybar[i,j] + (qx[i,j]-qx[i+1,j])
-            Hybar[i,j] = h
+            h = Hybar[i,j,shot] + (qx[i,j,shot]-qx[i+1,j,shot])
+            Hybar[i,j,shot] = h
             b = h*grid.hdx
             v = b*hx.ik[i]
             ix = _hstrip(i,grid.nx,grid.p)
             if ix != 0
-                v += _stretch_bar!(hxbar,(ix,j),hx,i,b)
+                v += _stretch_bar!(hxbar,(ix,j,shot),hx,i,b)
             end
-            wx[i,j] = v
+            wx[i,j,shot] = v
         end
         if j < grid.ny
-            h = Hxbar[i,j] + (qy[i,j]-qy[i,j+1])
-            Hxbar[i,j] = h
+            h = Hxbar[i,j,shot] + (qy[i,j,shot]-qy[i,j+1,shot])
+            Hxbar[i,j,shot] = h
             b = -h*grid.hdy
             v = b*hy.ik[j]
             iy = _hstrip(j,grid.ny,grid.p)
             if iy != 0
-                v += _stretch_bar!(hybar,(i,iy),hy,j,b)
+                v += _stretch_bar!(hybar,(i,iy,shot),hy,j,b)
             end
-            wy[i,j] = v
+            wy[i,j,shot] = v
         end
     end
 end
 
 function _upload(backend, T, x)
     a = KA.allocate(backend, T, size(x))
-    copyto!(a, Array{T}(x))
+    copyto!(a, x isa Array{T} ? x : Array{T}(x))
     return a
 end
 
-function _device_trace(backend, config, dc_host, src, mask, obs, kind, ::Type{T}) where T
-    T in (Float64,Float32) || throw(ArgumentError("choose Float64 or Float32 for device fields"))
-    nx, ny, nt = config.nx, config.ny, config.nt
-    np = size(dc_host.cp,3)
-    nrx = length(config.rx_ix)
-    differentiate = obs !== nothing
-    nc = differentiate ? count(mask) : 0
+
+function _device_model(backend, config, dc_host, mask, ::Type{T}) where T
+    nx, ny, np = config.nx, config.ny, size(dc_host.cp, 3)
     cpml = init_cpml(config)
-    upload(a) = _upload(backend,T,a)
-    axis_coeffs(b,c,k) = (b=upload(b), c=upload(c), ik=upload(inv.(k)))
+    upload(a) = _upload(backend, T, a)
+    axis_coeffs(b, c, k) = (b=upload(b), c=upload(c), ik=upload(inv.(k)))
     hx = axis_coeffs(cpml.bh_x, cpml.ch_x, cpml.kappa_hx)
     hy = axis_coeffs(cpml.bh_y, cpml.ch_y, cpml.kappa_hy)
     ex = axis_coeffs(cpml.be_x, cpml.ce_x, cpml.kappa_ex)
     ey = axis_coeffs(cpml.be_y, cpml.ce_y, cpml.kappa_ey)
-    # Store polarization in units of eps0 so the material coupling is well scaled in Float32.
-    as_poles(a) = reshape(a,nx,ny,np)
+    # Polarizations are scaled by eps0 so Float32 couplings remain well scaled.
+    poles(a) = reshape(a, nx, ny, np)
     dc = (ca=upload(dc_host.ca), cb=upload(dc_host.cb),
-          c1=upload(as_poles(dc_host.c1)), c2=upload(as_poles(dc_host.c2) ./ eps0),
-          cp=upload(as_poles(dc_host.cp) .* eps0))
-    grid = (nx=nx, ny=ny, p=config.cpml.npml, si=config.source.ix, sj=config.source.iy,
-            idx=T(inv(config.dx)), idy=T(inv(config.dy)), eps_over_dt=T(eps0/config.dt),
+          c1=upload(poles(dc_host.c1)), c2=upload(poles(dc_host.c2) ./ eps0),
+          cp=upload(poles(dc_host.cp) .* eps0))
+    grid = (nx=nx, ny=ny, p=config.cpml.npml, idx=T(inv(config.dx)),
+            idy=T(inv(config.dy)), eps_over_dt=T(eps0/config.dt),
             hdx=T(config.dt/(mu0*config.dx)), hdy=T(config.dt/(mu0*config.dy)))
-    first_host, next_host = zeros(Int32,nx,ny), zeros(Int32,nrx)
-    for r in nrx:-1:1
-        i,j = config.rx_ix[r],config.rx_iy[r]
-        next_host[r] = first_host[i,j]
-        first_host[i,j] = r
-    end
-    first_rx = _upload(backend,Int32,first_host)
-    next_rx = _upload(backend,Int32,next_host)
-    slots = differentiate ? _upload(backend,Int32,_build_idx_map(mask)) :
-                            KA.zeros(backend,Int32,0,0)
-    z(dims...) = KA.zeros(backend,T,dims...)
-    E, Hx, Hy, P = z(nx,ny), z(nx,ny), z(nx,ny), z(nx,ny,np)
-    xpsi() = z(2grid.p,ny)
-    ypsi() = z(nx,2grid.p)
-    psiex, psiey, psihx, psihy = xpsi(), ypsi(), xpsi(), ypsi()
-    rec = z(nt,nrx)
-    tape = z(nc, differentiate ? nt+1 : 0)
-    hk! = _device_h!(backend,(32,4))
-    ek! = _device_e!(backend,(32,4))
-    for n in eachindex(src)
-        hk!(E,Hx,Hy,psihx,psihy,hx,hy,grid; ndrange=(nx,ny))
-        ek!(E,Hx,Hy,P,psiex,psiey,ex,ey,dc,grid,T(src[n]/(config.dx*config.dy)),
-            first_rx,next_rx,rec,slots,tape,n; ndrange=(nx-2,ny-2))
-    end
-    KA.synchronize(backend)
-    traces = Float64.(Array(rec))
-    differentiate || return traces
-    residual = traces .- obs
-    r_device = upload(residual)
-    ge, gs = z(nc), z(nc)
-    # The reverse state starts at zero. Reuse the fields and strip buffers.
-    for field in (E,Hx,Hy,P,psiex,psiey,psihx,psihy)
-        fill!(field,zero(T))
-    end
-    wx, wy, qx, qy = z(nx,ny), z(nx,ny), z(nx,ny), z(nx,ny)
-    ebar! = _device_e_bar!(backend,(32,4))
-    hbar! = _device_h_bar!(backend,(32,4))
-    for n in nt:-1:1
-        ebar!(E,P,psiex,psiey,qx,qy,wx,wy,ex,ey,dc,grid,first_rx,next_rx,
-              r_device,slots,tape,ge,gs,n; ndrange=(nx-2,ny-2))
-        hbar!(Hx,Hy,psihx,psihy,wx,wy,qx,qy,hx,hy,grid; ndrange=(nx,ny))
-    end
-    KA.synchronize(backend)
-    gradient = if kind === :both
-        vec(permutedims(hcat(Float64.(Array(ge)), Float64.(Array(gs)))))
-    else
-        Float64.(Array(kind === :eps_inf ? ge : gs))
-    end
-    return (misfit=sum(abs2,residual)/2, gradient=gradient, trajectory_bytes=sizeof(T)*length(tape))
+    slots = isnothing(mask) ? KA.zeros(backend, Int32, 0, 0) :
+                             _upload(backend, Int32, _build_idx_map(mask))
+    return (; grid, dc, slots, hx, hy, ex, ey)
 end
+
+function _device_workspace(backend, config, np, nc, width, channels, ::Type{T}) where T
+    nx, ny, nt, p = config.nx, config.ny, config.nt, config.cpml.npml
+    alloc(dims...) = KA.allocate(backend, T, dims)
+    xy() = alloc(nx, ny, width)
+    xstrip() = alloc(2p, ny, width)
+    ystrip() = alloc(nx, 2p, width)
+    state = (; E=xy(), Hx=xy(), Hy=xy(), P=alloc(nx,ny,np,width),
+              ex=xstrip(), ey=ystrip(), hx=xstrip(), hy=ystrip())
+    reverse = nc == 0 ? nothing :
+              (; wx=xy(), wy=xy(), qx=xy(), qy=xy(), ge=alloc(nc,width), gs=alloc(nc,width))
+    # The time-zero slice is never overwritten. Every used recording channel
+    # and density sample is written before its first read in each batch.
+    tape = KA.zeros(backend, T, nc, nc == 0 ? 0 : nt+1, width)
+    return (; state, reverse, tape, rec=alloc(nt,channels), density=alloc(nt,width),
+              nodes=KA.allocate(backend, Int, (width,)),
+              first_rx=KA.allocate(backend, Int32, (nx,ny,width)),
+              next_rx=KA.allocate(backend, Int32, (channels,)))
+end
+
+function _load_device_shots!(buf, configs, waveforms, ids, ::Type{T}) where T
+    c = configs[first(ids)]
+    channels = sum(s -> length(configs[s].rx_ix), ids)
+    first_rx = zeros(Int32, c.nx, c.ny, length(ids))
+    next_rx = Vector{Int32}(undef, channels)
+    nodes = Vector{Int}(undef, length(ids))
+    density = Matrix{T}(undef, c.nt, length(ids))
+    offset = 0
+    for (lane, s) in enumerate(ids)
+        shot = configs[s]
+        nodes[lane] = shot.source.ix + (shot.source.iy-1) * c.nx
+        for n in 1:c.nt
+            density[n,lane] = T(waveforms[s][n] / (c.dx*c.dy))
+        end
+        for r in reverse(eachindex(shot.rx_ix))
+            i, j = shot.rx_ix[r], shot.rx_iy[r]
+            next_rx[offset+r] = first_rx[i,j,lane]
+            first_rx[i,j,lane] = offset+r
+        end
+        offset += length(shot.rx_ix)
+    end
+    # Packed shot and channel dimensions are trailing, including a short last batch.
+    for (dest, src) in ((buf.first_rx,first_rx), (buf.next_rx,next_rx),
+                        (buf.nodes,nodes), (buf.density,density))
+        copyto!(dest, 1, src, 1, length(src))
+    end
+    return channels
+end
+
+_zero_device_fields!(fields) = foreach(a -> fill!(a, zero(eltype(a))), fields)
+
+function _device_group(backend, configs, observations, waveforms, ids, dc_host, mask,
+                       kind, batch_size, ::Type{T}, gathers=nothing) where T
+    T in (Float64,Float32) || throw(ArgumentError("choose Float64 or Float32 for device fields"))
+    c = configs[first(ids)]
+    nx, ny, nt = c.nx, c.ny, c.nt
+    nc = isnothing(mask) ? 0 : count(mask)
+    np = size(dc_host.cp, 3)
+    width = min(batch_size, length(ids))
+    batches = Iterators.partition(ids, width)
+    max_channels = maximum(batch -> sum(s -> length(configs[s].rx_ix), batch), batches)
+    max_channels <= typemax(Int32) || throw(OverflowError("too many receiver channels in a shot batch"))
+    nc <= typemax(Int32) || throw(OverflowError("too many masked parameter cells"))
+    model = _device_model(backend, c, dc_host, mask, T)
+    buf = _device_workspace(backend, c, np, nc, width, max_channels, T)
+    state = buf.state
+    hk!, ek! = _device_h!(backend,(32,4,1)), _device_e!(backend,(32,4,1))
+    ebar!, hbar! = _device_e_bar!(backend,(32,4,1)), _device_h_bar!(backend,(32,4,1))
+    gradient = nc == 0 ? nothing : zeros(_parameter_stride(kind) * nc)
+    loss = 0.0
+    for batch in batches
+        channels = _load_device_shots!(buf, configs, waveforms, batch, T)
+        full = (nx,ny,length(batch))
+        interior = (nx-2,ny-2,length(batch))
+        _zero_device_fields!(state)
+        for n in 1:nt
+            hk!(state.E,state.Hx,state.Hy,state.hx,state.hy,model.hx,model.hy,model.grid; ndrange=full)
+            ek!(state.E,state.Hx,state.Hy,state.P,state.ex,state.ey,model.ex,model.ey,
+                model.dc,model.grid,buf.nodes,buf.density,buf.first_rx,buf.next_rx,
+                buf.rec,model.slots,buf.tape,n; ndrange=interior)
+        end
+        KA.synchronize(backend)
+        host_records = Array(@view buf.rec[:,1:channels])
+        records = T === Float64 ? host_records : Float64.(host_records)
+        if isnothing(observations)
+            isnothing(gathers) && return records # single-shot entry point
+            offset = 0
+            for s in batch
+                nr = length(configs[s].rx_ix)
+                gathers[s] = length(batch) == 1 ? records : records[:,offset+1:offset+nr]
+                offset += nr
+            end
+            continue
+        end
+        offset = 0
+        for s in batch
+            obs = observations[s]
+            shot_loss = 0.0
+            @inbounds for r in axes(obs, 2), n in axes(obs, 1)
+                v = records[n,offset+r] - obs[n,r]
+                records[n,offset+r] = v
+                shot_loss += v*v
+            end
+            loss += 0.5 * shot_loss
+            offset += size(obs, 2)
+        end
+        nc == 0 && continue
+        payload = T === Float64 ? records : T.(records)
+        copyto!(buf.rec, 1, payload, 1, length(payload))
+        _zero_device_fields!(state)
+        adj = buf.reverse
+        _zero_device_fields!(adj)
+        for n in nt:-1:1
+            ebar!(state.E,state.P,state.ex,state.ey,adj.qx,adj.qy,adj.wx,adj.wy,
+                  model.ex,model.ey,model.dc,model.grid,buf.first_rx,buf.next_rx,
+                  buf.rec,model.slots,buf.tape,adj.ge,adj.gs,n; ndrange=interior)
+            hbar!(state.Hx,state.Hy,state.hx,state.hy,adj.wx,adj.wy,adj.qx,adj.qy,
+                  model.hx,model.hy,model.grid; ndrange=full)
+        end
+        KA.synchronize(backend)
+        # Sum shot gradients in Float64. Independent lanes never atomically
+        # accumulate into shared parameter cells.
+        if kind !== :sigma
+            ge = Array(@view adj.ge[:,1:length(batch)])
+            stride = kind === :both ? 2 : 1
+            for lane in axes(ge,2), k in 1:nc
+                gradient[(k-1)*stride+1] += ge[k,lane]
+            end
+        end
+        if kind !== :eps_inf
+            gs = Array(@view adj.gs[:,1:length(batch)])
+            stride = kind === :both ? 2 : 1
+            for lane in axes(gs,2), k in 1:nc
+                gradient[k*stride] += gs[k,lane]
+            end
+        end
+    end
+    return (; misfit=loss, gradient, trajectory_bytes=sizeof(T)*length(buf.tape))
+end
+
+function _device_trace(backend, config, dc_host, src, mask, obs, kind, ::Type{T}) where T
+    observations = isnothing(obs) ? nothing : (obs,)
+    return _device_group(backend, (config,), observations, (src,), 1:1, dc_host,
+                         mask, kind, 1, T)
+end
+
 
 function _device_coefficients(config, eps_inf, deps, tau, sigma, src)
     _validate_forward_inputs(config,eps_inf,deps,tau,sigma,src)
@@ -288,4 +384,124 @@ function device_gradient(backend::KA.Backend, x, config, obs, src, eps_bg,
     ei, sg = _unpack_material_maps(x,eps_bg,sigma_bg,mask,kind)
     dc = _device_coefficients(config,ei,medium,sg,src)
     return _device_trace(backend,config,dc,src,mask,obs,kind,precision)
+end
+
+"""
+    device_survey(backend, x, configs, observations, waveforms, eps_bg, deps, tau,
+                  sigma_bg, mask, kind; batch_size=1, precision=Float64, gradient=true)
+    device_survey(backend, x, configs, observations, waveforms, eps_bg, medium,
+                  sigma_bg, mask, kind; batch_size=1, precision=Float64, gradient=true)
+
+Sum the full-waveform misfit over sources and, by default, its discrete adjoint.
+At most `batch_size` shots with identical mesh, time sampling and CPML share a
+kernel launch. Each has independent wavefields, polarization and CPML memory.
+Source clocks and receiver locations or channel counts may differ across shots.
+The compact electric trajectory and scratch arrays are reused between batches.
+
+Return `(; misfit, gradient, trajectory_bytes)`; the byte count is the largest
+simultaneous trajectory payload across groups. With `gradient=false`, the
+result has `gradient=nothing` and `trajectory_bytes=0`.
+"""
+function device_survey(backend::KA.Backend, x, configs, observations, waveforms, eps_bg,
+                       deps, tau, sigma_bg, mask, kind::Symbol; batch_size::Int=1,
+                       precision::Type=Float64, gradient::Bool=true)
+    return _device_survey(backend, x, configs, observations, waveforms, eps_bg,
+                          (deps,tau), deps, tau, sigma_bg, mask, kind, batch_size, precision, gradient)
+end
+
+function device_survey(backend::KA.Backend, x, configs, observations, waveforms, eps_bg,
+                       medium::MultiPoleDebyeMedium, sigma_bg, mask, kind::Symbol;
+                       batch_size::Int=1, precision::Type=Float64, gradient::Bool=true)
+    return _device_survey(backend, x, configs, observations, waveforms, eps_bg,
+                          (medium,), view(medium.deps,:,:,1), view(medium.tau,:,:,1),
+                          sigma_bg, mask, kind, batch_size, precision, gradient)
+end
+
+_device_grid_key(c) = (c.nx,c.ny,c.dx,c.dy,c.dt,c.nt,c.cpml)
+
+function _device_shot_groups(configs)
+    groups = Vector{Vector{Int}}()
+    group_index = Dict{typeof(_device_grid_key(first(configs))),Int}()
+    for s in eachindex(configs)
+        slot = get!(group_index, _device_grid_key(configs[s])) do
+            push!(groups, Int[])
+            length(groups)
+        end
+        push!(groups[slot], s)
+    end
+    return groups
+end
+
+"""
+    run_forward_survey(configs, waveforms, eps_inf, deps, tau, sigma;
+                       backend=nothing, precision=Float64, batch_size=1)
+    run_forward_survey(configs, waveforms, eps_inf, medium::MultiPoleDebyeMedium, sigma; ...)
+
+Predict a vector of receiver gathers in input shot order. Each gather has
+one row per time step and one column per receiver, including repeated channels.
+With a kernel backend, compatible shots share uploaded coefficients and
+workspaces and at most `batch_size` fields are live together. The native
+CPU method propagates shots sequentially in Float64. Device fields may be
+Float32 or Float64. Returned host gathers use Float64 for either precision.
+"""
+function run_forward_survey(configs, waveforms, eps_inf, deps, tau, sigma;
+                            backend=nothing, precision::Type=Float64, batch_size::Int=1)
+    return _forward_survey(configs, waveforms, eps_inf, (deps,tau), sigma, run_forward!,
+                           deps, tau, backend, precision, batch_size)
+end
+
+function run_forward_survey(configs, waveforms, eps_inf, medium::MultiPoleDebyeMedium, sigma;
+                            backend=nothing, precision::Type=Float64, batch_size::Int=1)
+    return _forward_survey(configs, waveforms, eps_inf, (medium,), sigma, run_forward_multipole!,
+                           view(medium.deps,:,:,1), view(medium.tau,:,:,1), backend, precision, batch_size)
+end
+
+function _forward_survey(configs, waves, eps_inf, physics, sigma, forward, deps, tau,
+                         backend, precision, batch_size)
+    Base.require_one_based_indexing(configs, waves)
+    isempty(configs) && throw(ArgumentError("at least one shot is required"))
+    length(configs) == length(waves) || throw(DimensionMismatch("each shot needs one waveform"))
+    batch_size > 0 || throw(ArgumentError("batch_size must be positive"))
+    if isnothing(backend)
+        batch_size == 1 && precision === Float64 ||
+            throw(ArgumentError("batched or Float32 propagation requires a kernel backend"))
+        return [forward(configs[k],eps_inf,physics...,sigma,waves[k]) for k in eachindex(configs)]
+    end
+    for k in eachindex(configs)
+        _validate_forward_inputs(configs[k],eps_inf,deps,tau,sigma,waves[k])
+    end
+    gathers = Vector{Matrix{Float64}}(undef,length(configs))
+    for ids in _device_shot_groups(configs)
+        k = first(ids)
+        dc = _device_coefficients(configs[k], eps_inf, physics..., sigma, waves[k])
+        _device_group(backend,configs,nothing,waves,ids,dc,nothing,:eps_inf,
+                      batch_size,precision,gathers)
+    end
+    return gathers
+end
+
+function _device_survey(backend, x, configs, observations, waveforms, eps_bg, physics,
+                        deps, tau, sigma_bg, mask, kind, batch_size, precision, gradient)
+    batch_size > 0 || throw(ArgumentError("batch_size must be positive"))
+    length(configs) == length(observations) == length(waveforms) ||
+        throw(DimensionMismatch("configs, observations and waveforms must have equal lengths"))
+    isempty(configs) && throw(ArgumentError("at least one shot is required"))
+    Base.require_one_based_indexing(configs, observations, waveforms)
+    for s in eachindex(configs)
+        c = configs[s]
+        _validate_objective_inputs(x,c,observations[s],waveforms[s],eps_bg,deps,tau,sigma_bg,mask,kind)
+    end
+    ei, sg = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind)
+    loss, peak_bytes = 0.0, 0
+    total = gradient ? zeros(length(x)) : nothing
+    for ids in _device_shot_groups(configs)
+        s = first(ids)
+        dc = _device_coefficients(configs[s], ei, physics..., sg, waveforms[s])
+        result = _device_group(backend, configs, observations, waveforms, ids, dc,
+                               gradient ? mask : nothing, kind, batch_size, precision)
+        loss += result.misfit
+        gradient && (total .+= result.gradient)
+        peak_bytes = max(peak_bytes, result.trajectory_bytes)
+    end
+    return (; misfit=loss, gradient=total, trajectory_bytes=peak_bytes)
 end

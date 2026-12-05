@@ -204,14 +204,12 @@ end
 """
     run_fwi(config, obs_data, src_waveform, eps_inf_init, deps_map, tau_map,
             sigma_init, param_mask; max_iter=30, param_type=:eps_inf,
-            use_ad=false, verbose=true, callback=nothing)
+            use_ad=true, verbose=true, callback=nothing, kwargs...)
 
-Run a minimal single-source full-waveform inversion using L-BFGS.
-
-This helper optimizes only the data misfit returned by `forward_misfit`.
-The default search enforces physical feasibility with zero regularization.
-Use `run_fwi_multisource` when the inversion needs multiple sources,
-regularization, or parameter bounds.
+Run a bounded single-source inversion with checkpointed AD on the CPU by
+default. Additional keywords, including regularization, scale and backend
+options, are forwarded to `run_fwi_multisource`. The default objective is
+the data misfit.
 
 # Arguments
 - `config`: FDTD configuration
@@ -240,7 +238,7 @@ function run_fwi(config::FDTDConfig,
                  param_mask::BitMatrix;
                  max_iter::Int = 30,
                  param_type::Symbol = :eps_inf,
-                 use_ad::Bool = false,
+                 use_ad::Bool = true,
                  verbose::Bool = true,
                  callback::Union{Nothing,Function} = nothing,
                  kwargs...)
@@ -281,6 +279,8 @@ peak memory at single-source level.
   optional `block_size` selects time steps per replayed Enzyme block.
 - `backend`: KernelAbstractions backend for device propagation and the discrete adjoint.
   `precision=Float32` supports devices without Float64. Objectives and parameters use Float64.
+- `batch_size`: maximum concurrently propagated shots on the device. One reuses
+  the workspace across compatible shots with the smallest trajectory footprint.
 - `eps_scale, sigma_scale`: positive physical increments per unit optimizer coordinate.
 - `verbose`: print progress
 - `lower_bound, upper_bound`: permittivity bounds
@@ -316,6 +316,7 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                               lambda_damp::Float64 = 0.0,
                               lambda_damp_sigma::Float64 = -1.0,
                               backend = nothing,
+                              batch_size::Int = 1,
                               precision::Type = Float64,
                               gradient_backend::Symbol = backend !== nothing ? :adjoint :
                                   (use_ad ? :checkpointed : :finite_difference),
@@ -327,6 +328,8 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
         throw(ArgumentError("unknown gradient backend: $gradient_backend"))
     isnothing(backend) || gradient_backend in (:adjoint, :finite_difference) ||
         throw(ArgumentError("device inversion supports :adjoint or :finite_difference gradients"))
+    batch_size > 0 && (backend !== nothing || batch_size == 1) ||
+        throw(ArgumentError("a batch size greater than one requires a kernel backend"))
     block_size === nothing || (block_size > 0 && gradient_backend === :checkpointed) ||
         throw(ArgumentError("block_size is a positive step count for :checkpointed gradients"))
     precision in (Float32,Float64) || throw(ArgumentError("precision must be Float32 or Float64"))
@@ -413,23 +416,22 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
             lb_vec[idx] = max(lb_vec[idx], min_eps - instantaneous)
         end
     end
-    function shot_loss(x, k)
-        if backend === nothing
-            return forward_misfit(x, configs[k], obs_datas[k], src_waveforms[k],
-                                  eps_inf_init, deps_map, tau_map, sigma_init, param_mask, param_type)
-        end
-        ei, sg = _unpack_material_maps(x, eps_inf_init, sigma_init, param_mask, param_type)
-        rec = run_forward!(backend, configs[k], ei, deps_map, tau_map, sg, src_waveforms[k]; precision)
-        return compute_misfit(rec, obs_datas[k])
+    function survey(x, with_gradient)
+        return device_survey(backend, x, configs, obs_datas, src_waveforms, eps_inf_init,
+                             deps_map, tau_map, sigma_init, param_mask, param_type;
+                             precision, batch_size, gradient=with_gradient)
+    end
+    function data_loss(x)
+        backend === nothing || return survey(x, false).misfit
+        return sum(forward_misfit(x, configs[k], obs_datas[k], src_waveforms[k],
+                                  eps_inf_init, deps_map, tau_map, sigma_init, param_mask,
+                                  param_type) for k in eachindex(configs))
     end
 
     # Multi-source objective diagnostics:
     #   total = data misfit + regularization (including optional norm damping)
     function objective_terms(x)
-        loss_data = 0.0
-        for k in 1:nsrc
-            loss_data += shot_loss(x,k)
-        end
+        loss_data = data_loss(x)
 
         loss_reg_eps = 0.0
         loss_reg_sigma = 0.0
@@ -472,7 +474,12 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                 reg_sigma=loss_reg_sigma)
     end
 
-    function multi_gradient(x)
+    function data_gradient(x)
+        if gradient_backend === :finite_difference
+            return fd_gradient(data_loss, x; lower=lb_vec, upper=ub_vec)
+        elseif backend !== nothing
+            return survey(x, true).gradient
+        end
         g = zeros(length(x))
         for k in eachindex(configs)
             config, obs, src = configs[k], obs_datas[k], src_waveforms[k]
@@ -484,16 +491,14 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
             elseif gradient_backend === :checkpointed
                 steps = isnothing(block_size) ? ceil(Int, sqrt(config.nt)) : block_size
                 g .+= checkpointed_gradient(args...; block_size=steps).gradient
-            elseif gradient_backend === :adjoint
-                if backend === nothing
-                    g .+= hand_adjoint_gradient(args...)
-                else
-                    g .+= device_gradient(backend, args...; precision).gradient
-                end
             else
-                g .+= fd_gradient(z -> shot_loss(z,k), x; lower=lb_vec, upper=ub_vec)
+                g .+= hand_adjoint_gradient(args...)
             end
         end
+        return g
+    end
+    function multi_gradient(x)
+        g = data_gradient(x)
         # Add Tikhonov regularization gradient (per-parameter for joint inversion)
         if param_type == :sigma
             if lam_sig > 0
