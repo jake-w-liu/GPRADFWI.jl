@@ -104,6 +104,18 @@ function test_inverse3d_backend(backend;precision=GPRADFWI._field_precision(back
         @test fwi.sigma_est[.!mask]==model.sigma[.!mask]
         @test fwi.model.strengths==model.strengths
         @test length(fwi.x)==2count(mask)
+        # The longer active shot has fewer receivers. The larger, zero-weight
+        # gather is excluded from both the objective and the shared workspace.
+        mixed_sources=[source,s2,source]
+        mixed_rx=[rx[1:2],rx,rx]
+        mixed_w=[w[1:13],w[1:7],w]
+        mixed_data=forward3d_survey(grid,truth,mixed_sources,mixed_rx,mixed_w;backend,precision)
+        baseline=forward3d_survey(grid,model,mixed_sources,mixed_rx,mixed_w;backend,precision)
+        weights3=[.7,1.2,0.]
+        expected=sum(weights3[k]*sum(abs2,Float64.(baseline[k])-mixed_data[k])/2 for k in 1:2)
+        fit3=run_fwi3d(grid,model,mixed_sources,mixed_rx,mixed_w,mixed_data,mask;
+                       backend,precision,shot_weights=weights3,max_iter=0,verbose=false)
+        @test expected>0 && isapprox(only(fit3.loss_data_history),expected;rtol=2e-13)
         # A face-normal source at index 1 is an updated edge. Tangential
         # receivers on that face are prescribed zero, even with a nonzero residual.
         face=YeePoint3D(1,3,3,:Ex)

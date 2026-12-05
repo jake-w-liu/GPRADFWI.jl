@@ -164,7 +164,7 @@ function _r3_plan(grid,source,rx,waveform,observed,backend,T)
     push!(starts,length(rx)+1)
     upload(x)=_upload(backend,Int,x)
     density=_yee3_density(waveform,prod(grid.spacing),T)
-    return (;src,density,receivers=collect(rx),observed=Array{Float64}(observed),nodes=upload(nodes),
+    return (;src,density,points=specs,observed=Array{Float64}(observed),nodes=upload(nodes),
              components=upload(components),order=upload(indices),group_start=upload(starts))
 end
 
@@ -212,20 +212,25 @@ function _r3_pole_sens(grid,model,cells,backend,T,requested)
     return map(x->_upload(backend,T,x),(;a_t,old,new,old_t,new_t))
 end
 
-function _r3_workspace(grid,backend,np,T,nc,np_grad,nt)
+function _r3_workspace(grid,backend,np,T,nc,np_grad,nt,trace_length)
     dims = size(grid)
     state = _yee3_state(backend,(n=dims,p=grid.npml),np,T)
     # All shots start at rest. History column one therefore stays zero
     # across shots. Every subsequent column used by a shot is overwritten.
     tape = KA.zeros(backend,T,nc,3,nt+1)
     qtape = KA.zeros(backend,T,nc,3,np_grad,nt+1)
+    # Ragged shots use the leading nt*nr entries. One buffer holds the gather
+    # during propagation and then the receiver cotangent during the transpose.
+    trace = KA.allocate(backend,T,(trace_length,))
+    host_trace = backend isa KA.CPU ? trace : Vector{T}(undef,trace_length)
+    residual = T===Float64 ? host_trace : Vector{Float64}(undef,trace_length)
     flux() = ntuple(_ -> KA.zeros(backend,T,dims...),6)
     transpose = if nc > 0
         grad = (e=KA.zeros(backend,T,nc),s=KA.zeros(backend,T,nc),
                 de=KA.zeros(backend,T,nc,np_grad),tau=KA.zeros(backend,T,nc,np_grad))
         (;qe=flux(),qh=flux(),grad)
     end
-    return (;state,tape,qtape,transpose)
+    return (;state,tape,qtape,transpose,trace,host_trace,residual)
 end
 
 function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspace=nothing) where T
@@ -235,11 +240,12 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
     nt,nr=size(plan.observed)
     np_grad=reverse ? size(sens.old,2) : 0
     fresh=isnothing(workspace)
-    buffers=fresh ? _r3_workspace(grid,bk,np,T,nc,np_grad,nt) : workspace
+    samples=length(plan.observed)
+    buffers=fresh ? _r3_workspace(grid,bk,np,T,nc,np_grad,nt,samples) : workspace
     (;state,tape,qtape)=buffers
     _yee3_initialize!(state,g,nothing,!fresh)
+    rec=reshape(view(buffers.trace,1:samples),nt,nr)
     if reverse
-        rec=KA.allocate(bk,T,(nt,nr))
         measure=_r3_record!(bk,128)
         for n in 1:nt
             _yee3_step!(prepared,state,plan.src,plan.density[n])
@@ -247,22 +253,26 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
         end
     else
         # A line-search trial needs only the forward receiver traces.
-        recorder=_yee3_recorder(prepared,grid,plan.receivers,nt,T)
+        recorder=prepared.native===Val(true) ? (;points=plan.points,values=rec) :
+                                              (;nodes=plan.nodes,components=plan.components,values=rec)
         for n in 1:nt
             _yee3_step!(prepared,state,plan.src,plan.density[n],recorder,n)
         end
-        rec=recorder.values
     end
     KA.synchronize(bk)
-    recorded=rec isa Matrix ? rec : Array(rec)
-    residual=Float64.(recorded) .- plan.observed
+    bk isa KA.CPU || copyto!(buffers.host_trace,1,buffers.trace,1,samples)
+    recorded=reshape(view(buffers.host_trace,1:samples),nt,nr)
+    residual=T===Float64 ? recorded : reshape(view(buffers.residual,1:samples),nt,nr)
+    residual .= Float64.(recorded) .- plan.observed
     all(isfinite,residual) || throw(DomainError(extrema(residual),"nonfinite 3D waveform residual"))
     misfit=sum(abs2,residual)/2
     isfinite(misfit) || throw(DomainError(misfit,"3D waveform loss exceeds Float64 range"))
     reverse || return (;misfit)
-    seed=T===Float64 ? residual : T.(residual)
-    all(isfinite,seed) || throw(DomainError(extrema(residual),"receiver residual exceeds the adjoint precision"))
-    residual_d=_upload(bk,T,seed)
+    if T!==Float64
+        recorded .= residual
+        all(isfinite,recorded) || throw(DomainError(extrema(residual),"receiver residual exceeds the adjoint precision"))
+    end
+    bk isa KA.CPU || copyto!(buffers.trace,1,buffers.host_trace,1,samples)
     # Reuse primal field and CPML storage for the identically zero terminal adjoint.
     _yee3_initialize!(state,g,nothing,true)
     (;qe,qh,grad)=buffers.transpose
@@ -275,7 +285,7 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
     electric=_r3_e_bar!(bk,(8,4,4))
     magnetic=_r3_h_bar!(bk,(8,4,4))
     for n in nt:-1:1
-        inject(state,plan.nodes,plan.components,plan.group_start,plan.order,residual_d,n;ndrange=length(plan.group_start)-1)
+        inject(state,plan.nodes,plan.components,plan.group_start,plan.order,rec,n;ndrange=length(plan.group_start)-1)
         electric(state,qh,qe,dc,prepared.profiles.e,g,domain.slots,tape,qtape,grad,sens,n;ndrange=g.n)
         magnetic(state,qe,qh,prepared.profiles.h,g;ndrange=g.n)
     end
@@ -452,8 +462,9 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     fit_poles = !isempty(strengths)
     adjoint_cells = gradient_backend === :adjoint ? length(cells) : 0
     active_nt = maximum(length(waveforms[k]) for k in 1:ns if shot_weights[k]>0)
+    trace_length = maximum(length(plans[k].observed) for k in 1:ns if shot_weights[k]>0)
     workspace = _r3_workspace(grid,bk,length(initial.strengths),precision,adjoint_cells,
-                              adjoint_cells>0 ? length(strengths) : 0,active_nt)
+                              adjoint_cells>0 ? length(strengths) : 0,active_nt,trace_length)
     # DebyeModel3D owns its maps. Only cells in the inversion mask change
     # between line-search trials, so the full-volume buffers can be reused.
     working = DebyeModel3D(fields[1],fields[2];strengths=fit_material ? strengths : initial.strengths,
