@@ -101,6 +101,39 @@ struct FDTDConfig
     rx_iy::Vector{Int}
 end
 
+_vacuum_cfl(dx, dy) = inv(c0 * hypot(inv(dx), inv(dy)))
+
+function _validate_material_cfl(config::FDTDConfig, eps_min::Float64)
+    if !(eps_min > 0.0 && config.dt <= sqrt(eps_min) * _vacuum_cfl(config.dx, config.dy))
+        throw(DomainError(eps_min, "time step exceeds the material CFL limit on an updated electric node"))
+    end
+    return nothing
+end
+
+function _validate_single_material_cfl(config::FDTDConfig, eps_inf, deps, tau)
+    eps_min = Inf
+    for j in 2:config.ny-1, i in 2:config.nx-1
+        # An instantaneous pole contributes to the wave-speed permittivity.
+        effective = eps_inf[i,j] + (tau[i,j] == 0.0 ? deps[i,j] : 0.0)
+        eps_min = min(eps_min, effective)
+    end
+    return _validate_material_cfl(config, eps_min)
+end
+
+function _validate_param_mask(mask::AbstractMatrix{Bool}, config::FDTDConfig)
+    Base.require_one_based_indexing(mask)
+    size(mask) == (config.nx, config.ny) ||
+        throw(DimensionMismatch("parameter mask must match the simulation grid"))
+    any(mask) || throw(ArgumentError("parameter mask must select at least one cell"))
+    for j in 1:config.ny
+        (mask[1,j] || mask[end,j]) && throw(ArgumentError("outer electric nodes are fixed"))
+    end
+    for i in 1:config.nx
+        (mask[i,1] || mask[i,end]) && throw(ArgumentError("outer electric nodes are fixed"))
+    end
+    return nothing
+end
+
 function _validate_config(config::FDTDConfig)
     nx, ny = config.nx, config.ny
     nx >= 3 || throw(ArgumentError("nx must be at least 3"))
@@ -111,10 +144,12 @@ function _validate_config(config::FDTDConfig)
         throw(ArgumentError("dy must be finite and positive"))
     isfinite(config.dt) && config.dt > 0.0 ||
         throw(ArgumentError("dt must be finite and positive"))
+    config.dt <= _vacuum_cfl(config.dx, config.dy) ||
+        throw(ArgumentError("dt exceeds the two-dimensional vacuum CFL limit"))
     config.nt > 0 || throw(ArgumentError("nt must be positive"))
 
     p = config.cpml
-    (0 <= p.npml && 2 * p.npml < min(nx, ny)) ||
+    (0 <= p.npml <= (min(nx, ny) - 1) ÷ 2) ||
         throw(ArgumentError("npml must be nonnegative and smaller than half the minimum grid dimension"))
     p.order >= 1 || throw(ArgumentError("CPML order must be positive"))
     isfinite(p.kappa_max) && p.kappa_max >= 1.0 ||
@@ -136,10 +171,8 @@ function _validate_config(config::FDTDConfig)
     length(config.rx_ix) == length(config.rx_iy) ||
         throw(DimensionMismatch("rx_ix and rx_iy must have equal length"))
     isempty(config.rx_ix) && throw(ArgumentError("at least one receiver is required"))
-    all(i -> 1 <= i <= nx, config.rx_ix) ||
-        throw(ArgumentError("receiver x index is outside 1:$nx"))
-    all(j -> 1 <= j <= ny, config.rx_iy) ||
-        throw(ArgumentError("receiver y index is outside 1:$ny"))
+    all(i -> 2 <= i < nx, config.rx_ix) && all(j -> 2 <= j < ny, config.rx_iy) ||
+        throw(ArgumentError("receivers must lie on updated interior E nodes"))
     return nothing
 end
 
@@ -208,27 +241,26 @@ function create_config(;
     isfinite(dx) && dx > 0.0 || throw(ArgumentError("dx must be finite and positive"))
     isfinite(fc) && fc > 0.0 || throw(ArgumentError("fc must be finite and positive"))
     nt >= 0 || throw(ArgumentError("nt must be nonnegative; use 0 for automatic selection"))
-    (0 <= npml && 2 * npml < min(nx, ny)) ||
+    (0 <= npml <= (min(nx, ny) - 1) ÷ 2) ||
         throw(ArgumentError("npml must be nonnegative and smaller than half the minimum grid dimension"))
     (2 <= src_ix <= nx - 1 && 2 <= src_iy <= ny - 1) ||
         throw(ArgumentError("source must lie on an updated interior E node"))
-    1 <= rx_iy <= ny || throw(ArgumentError("receiver y index is outside 1:$ny"))
+    2 <= rx_iy < ny || throw(ArgumentError("receiver y index must be interior"))
     isempty(rx_ix_list) && throw(ArgumentError("at least one receiver is required"))
-    all(i -> 1 <= i <= nx, rx_ix_list) ||
-        throw(ArgumentError("receiver x index is outside 1:$nx"))
+    all(i -> 2 <= i < nx, rx_ix_list) ||
+        throw(ArgumentError("receiver x indices must be interior"))
 
     dy = dx
     # CFL condition for 2D: dt ≤ 1/(c0 * sqrt(1/dx² + 1/dy²))
-    dt = 0.99 / (c0 * sqrt(1.0 / dx^2 + 1.0 / dy^2))
+    dt = 0.99 * _vacuum_cfl(dx, dy)
 
     # Source delay: 1.5 periods of Ricker wavelet
     t0 = 1.5 / fc
 
-    # Auto time steps if not specified: enough for wave to traverse domain twice
+    # Round up so both advertised minimum record lengths are met.
     if nt == 0
         domain_size = max(nx * dx, ny * dy)
-        nt = round(Int, 3.0 * domain_size / (c0 * dt))
-        nt = max(nt, round(Int, 6.0 / (fc * dt)))  # at least 6 periods
+        nt = ceil(Int, max(3.0 * domain_size / (c0 * dt), 6.0 / (fc * dt)))
     end
 
     source = SourceConfig(fc, src_ix, src_iy, t0)

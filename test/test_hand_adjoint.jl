@@ -112,6 +112,31 @@ end
             problem.x0[1:end-1], problem.config, problem.obs, problem.src,
             problem.eps_bg, problem.deps, problem.tau, problem.sigma, problem.mask,
         )
+
+        oversized_mask = falses(problem.config.nx + 1, problem.config.ny)
+        oversized_mask[problem.config.nx + 1, problem.config.ny ÷ 2] = true
+        # Shape validation must precede the flat overload's @inbounds unpacking.
+        @test_throws DimensionMismatch GPRADFWI.hand_adjoint_gradient(
+            [4.0], problem.config, problem.obs, problem.src, problem.eps_bg,
+            problem.deps, problem.tau, problem.sigma, oversized_mask,
+        )
+
+        boundary_mask = falses(problem.config.nx, problem.config.ny)
+        boundary_mask[1, problem.config.ny ÷ 2] = true
+        @test_throws ArgumentError GPRADFWI.hand_adjoint_gradient(
+            [4.0], problem.config, problem.obs, problem.src, problem.eps_bg,
+            problem.deps, problem.tau, problem.sigma, boundary_mask,
+        )
+
+        interior_cpml_mask = falses(problem.config.nx, problem.config.ny)
+        interior_cpml_mask[2, 2] = true
+        interior_gradient = GPRADFWI.hand_adjoint_gradient(
+            [problem.eps_bg[2, 2]], problem.config, problem.obs, problem.src,
+            problem.eps_bg, problem.deps, problem.tau, problem.sigma,
+            interior_cpml_mask,
+        )
+        @test length(interior_gradient) == 1 # exactly one selected CPML cell
+        @test isfinite(only(interior_gradient)) # reverse remains numerically valid
     end
 
     @testset "matched corrected production forward" begin

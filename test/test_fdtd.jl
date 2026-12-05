@@ -18,10 +18,45 @@
         @test_throws ArgumentError create_config(; base..., fc=Inf)
         @test_throws ArgumentError create_config(; base..., npml=9)
         @test_throws ArgumentError create_config(; base..., src_ix=1)
+        @test_throws ArgumentError create_config(; base..., rx_iy=1)
+        @test_throws ArgumentError create_config(; base..., rx_iy=base.ny)
+        @test_throws ArgumentError create_config(; base..., rx_ix_list=[1])
+        @test_throws ArgumentError create_config(; base..., rx_ix_list=[base.nx])
         @test_throws ArgumentError create_config(; base..., rx_ix_list=Int[])
         @test_throws ArgumentError create_config(; base..., nt=-1)
 
         config = create_config(; base...)
+        boundary_receiver_config = FDTDConfig(
+            config.nx, config.ny, config.dx, config.dy, config.dt, config.nt,
+            config.cpml, config.source, [1], [config.rx_iy[1]],
+        )
+        @test_throws ArgumentError create_source(boundary_receiver_config)
+        material = ones(config.nx, config.ny)
+        zero_map = zeros(config.nx, config.ny)
+        source = create_source(config)
+        @test_throws ArgumentError run_forward!(
+            boundary_receiver_config, material, zero_map, zero_map, zero_map,
+            source,
+        )
+
+        crossing_config = create_config(
+            nx=40, ny=32, dx=0.01, fc=2e9, npml=4,
+            src_ix=20, src_iy=16, rx_iy=6, rx_ix_list=[10, 20], nt=0,
+        )
+        crossing_steps = 3.0 * max(crossing_config.nx * crossing_config.dx,
+                                   crossing_config.ny * crossing_config.dy) /
+                         (c0 * crossing_config.dt)
+        @test crossing_config.nt == 172
+        @test crossing_config.nt == ceil(Int, crossing_steps)
+
+        period_config = create_config(
+            nx=20, ny=18, dx=0.01, fc=2e9, npml=3,
+            src_ix=10, src_iy=9, rx_iy=5, rx_ix_list=[8, 10], nt=0,
+        )
+        period_steps = 6.0 / (period_config.source.fc * period_config.dt)
+        @test period_config.nt == 129
+        @test period_config.nt == ceil(Int, period_steps)
+
         invalid_cpml = CPMLParams(config.cpml.npml, 0, config.cpml.kappa_max,
                                   config.cpml.alpha_max, config.cpml.sigma_fac)
         invalid_config = FDTDConfig(
@@ -38,6 +73,47 @@
             zero_sigma_cpml, config.source, config.rx_ix, config.rx_iy,
         )
         @test_throws ArgumentError create_source(invalid_config)
+
+        vacuum_cfl = 1.0 / (c0 * sqrt(1.0 / config.dx^2 + 1.0 / config.dy^2))
+        stable_config = FDTDConfig(
+            config.nx, config.ny, config.dx, config.dy, 0.99 * vacuum_cfl,
+            config.nt, config.cpml, config.source, config.rx_ix, config.rx_iy,
+        )
+        @test length(create_source(stable_config)) == config.nt
+        unstable_config = FDTDConfig(
+            config.nx, config.ny, config.dx, config.dy, 1.01 * vacuum_cfl,
+            config.nt, config.cpml, config.source, config.rx_ix, config.rx_iy,
+        )
+        @test_throws ArgumentError create_source(unstable_config)
+
+        low_eps = fill(0.25, config.nx, config.ny)
+        zero_map = zeros(config.nx, config.ny)
+        active_deps = fill(0.75, config.nx, config.ny)
+        active_tau = fill(1e-9, config.nx, config.ny)
+        impulse = zeros(config.nt)
+        impulse[2] = 1e-9
+        # For an active Debye pole, the high-frequency wave speed is
+        # c0/sqrt(eps_inf); eps_inf=0.25 halves the stable vacuum time step.
+        @test_throws DomainError run_forward!(
+            config, low_eps, active_deps, active_tau, zero_map, impulse,
+        )
+
+        # With tau=0, deps is instantaneous and the independently derived
+        # effective permittivity is 0.25+0.75=1, so the vacuum-CFL step is valid.
+        instantaneous_trace = run_forward!(
+            config, low_eps, active_deps, zero_map, zero_map, impulse,
+        )
+        @test all(isfinite, instantaneous_trace) # stable effective-eps branch
+        @test maximum(abs, instantaneous_trace) > 0.0 # impulse must propagate
+
+        boundary_low_eps = ones(config.nx, config.ny)
+        boundary_low_eps[1, :] .= 0.25
+        boundary_trace = run_forward!(
+            config, boundary_low_eps, zero_map, zero_map, zero_map, impulse,
+        )
+        # The outermost E nodes are fixed rather than time-updated, so their
+        # material values must not tighten the propagation CFL limit.
+        @test all(isfinite, boundary_trace)
     end
 
     # ── Category A: Free-space propagation amplitude ──────────────────────

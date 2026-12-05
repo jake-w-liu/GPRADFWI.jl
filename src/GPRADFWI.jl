@@ -43,6 +43,7 @@ include("sources.jl")
 include("cpml.jl")
 include("debye.jl")
 include("fdtd.jl")
+include("checkpoint.jl")
 include("multipole.jl")
 include("hand_adjoint.jl")
 include("inversion.jl")
@@ -53,6 +54,7 @@ export FWIResult
 export create_config, create_source
 export run_forward!, run_forward_snapshots, compute_misfit, forward_misfit
 export fd_gradient, ad_gradient
+export checkpointed_gradient, checkpoint_schedule
 export run_fwi, run_fwi_multisource
 export MultiPoleDebyeMedium, init_multipole_coeffs
 export discrete_debye_susceptibility, run_forward_multipole!

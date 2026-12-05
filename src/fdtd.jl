@@ -37,13 +37,15 @@ function _validate_forward_inputs(config::FDTDConfig,
     size(tau) == expected_size || throw(DimensionMismatch("tau must have size $expected_size; got $(size(tau))"))
     size(sigma) == expected_size || throw(DimensionMismatch("sigma must have size $expected_size; got $(size(sigma))"))
     length(src_waveform) == nt || throw(DimensionMismatch("source waveform must have length $nt; got $(length(src_waveform))"))
+    all(isfinite, src_waveform) || throw(ArgumentError("source waveform must have finite samples"))
     return nothing
 end
 
-@inline function _inject_source_debye!(Ez, Pz, dcoeffs, si, sj, source_value, cell_area)
+@inline function _inject_source_debye!(Ez, Pz, dcoeffs, si, sj, source_value,
+                                      cell_area, polarization=dcoeffs)
     delta_E = dcoeffs.cb[si, sj] * source_value / cell_area
     Ez[si, sj] += delta_E
-    Pz[si, sj] += dcoeffs.c2[si, sj] * delta_E
+    Pz[si, sj] += polarization.c2[si, sj] * delta_E
     return delta_E
 end
 
@@ -53,6 +55,36 @@ end
 function _validate_snapshot_steps(snap_steps::AbstractVector{<:Integer}, nt::Int)
     all(1 .<= snap_steps .<= nt) || throw(ArgumentError("snapshot steps must be in 1:$nt"))
     allunique(snap_steps) || throw(ArgumentError("snapshot steps must be unique"))
+    return nothing
+end
+
+function _forward_coefficients(config, eps_inf, deps, tau, sigma)
+    dc = init_debye_coeffs(eps_inf, deps, tau, sigma, config.dt, config.nx, config.ny)
+    _validate_single_material_cfl(config, eps_inf, deps, tau)
+    return dc
+end
+
+# Keep time-independent stretching profiles separate from restartable wavefields.
+# Copying the latter saves exactly the four bulk fields and eight CPML strips.
+function _wave_workspace(config, polarization_shape=(config.nx, config.ny))
+    cp = init_cpml(config)
+    nx, ny = config.nx, config.ny
+    state = (; Ez=zeros(nx, ny), Hx=zeros(nx, ny), Hy=zeros(nx, ny), Pz=zeros(polarization_shape),
+             cp.psi_ezx_x1, cp.psi_ezx_x2, cp.psi_hyx_x1, cp.psi_hyx_x2,
+             cp.psi_ezy_y1, cp.psi_ezy_y2, cp.psi_hxy_y1, cp.psi_hxy_y2)
+    profiles = (; cp.be_x, cp.ce_x, cp.bh_x, cp.ch_x, cp.kappa_ex, cp.kappa_hx,
+                  cp.be_y, cp.ce_y, cp.bh_y, cp.ch_y, cp.kappa_ey, cp.kappa_hy)
+    return state, profiles
+end
+
+@inline function _wave_step!(state, dc, profiles, config, source_value, polarization=dc)
+    nx, ny, dx, dy, dt = config.nx, config.ny, config.dx, config.dy, config.dt
+    _update_H!(state.Hx, state.Hy, state.Ez, dt / (mu0 * dx), dt / (mu0 * dy),
+               profiles, nx, ny, state)
+    _update_E_debye!(state.Ez, state.Hx, state.Hy, state.Pz, dc, profiles,
+                     dt, dx, dy, nx, ny, state, polarization)
+    _inject_source_debye!(state.Ez, state.Pz, dc, config.source.ix, config.source.iy,
+                          source_value, dx * dy, polarization)
     return nothing
 end
 
@@ -75,159 +107,133 @@ function run_forward!(config::FDTDConfig,
                       tau::Matrix{Float64},
                       sigma::Matrix{Float64},
                       src_waveform::Vector{Float64})
-    nx = config.nx
-    ny = config.ny
-    dt = config.dt
-    dx = config.dx
-    dy = config.dy
-    nt = config.nt
-
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
-
-    # Initialize fields
-    Ez = zeros(nx, ny)
-    Hx = zeros(nx, ny)
-    Hy = zeros(nx, ny)
-    Pz = zeros(nx, ny)  # Debye polarization
-
-    # Pre-compute Debye ADE coefficients
-    dcoeffs = init_debye_coeffs(eps_inf, deps, tau, sigma, dt, nx, ny)
-
-    # H-field update coefficient: dt/(μ₀ dx)
-    ch_dt_dx = dt / (mu0 * dx)
-    ch_dt_dy = dt / (mu0 * dy)
-
-    # Initialize CPML
-    cpml = init_cpml(config)
-
-    # Receiver data
+    dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
+    state, profiles = _wave_workspace(config)
     nrx = length(config.rx_ix)
-    rec_data = zeros(nt, nrx)
-
-    # Source indices
-    si = config.source.ix
-    sj = config.source.iy
-
-    # ── Time-stepping loop ─────────────────────────────────────────────
-    for n in 1:nt
-        # 1. Update H-fields: H^{n+1/2} from E^n
-        _update_H!(Hx, Hy, Ez, ch_dt_dx, ch_dt_dy, cpml, nx, ny)
-
-        # 2. Update E-field (Ez) with Debye ADE: E^{n+1} from H^{n+1/2}
-        _update_E_debye!(Ez, Hx, Hy, Pz, dcoeffs, cpml, dt, dx, dy, nx, ny)
-
-        # 3. Add source (soft source: additive injection into Ez)
-        _inject_source_debye!(Ez, Pz, dcoeffs, si, sj, src_waveform[n], dx * dy)
-
-        # 4. Record receivers
+    rec_data = Matrix{Float64}(undef, config.nt, nrx)
+    @inbounds for n in 1:config.nt
+        _wave_step!(state, dc, profiles, config, src_waveform[n])
         for r in 1:nrx
-            rec_data[n, r] = Ez[config.rx_ix[r], config.rx_iy[r]]
+            rec_data[n, r] = state.Ez[config.rx_ix[r], config.rx_iy[r]]
         end
     end
 
     return rec_data
 end
 
-"""
-Update H-fields with CPML.
-Hx^{n+1/2} = Hx^{n-1/2} - dt/(μ₀) * ∂Ez/∂y
-Hy^{n+1/2} = Hy^{n-1/2} + dt/(μ₀) * ∂Ez/∂x
-"""
-function _update_H!(Hx, Hy, Ez, ch_dt_dx, ch_dt_dy, cpml, nx, ny)
-    # Hx update: Hx(i,j) uses Ez(i,j) and Ez(i,j+1)
-    for j in 1:ny-1, i in 1:nx
-        dEz = Ez[i, j+1] - Ez[i, j]  # raw Yee-grid difference (normalization via ch_dt_dy)
-        Hx[i, j] -= ch_dt_dy * (dEz / cpml.kappa_hy[j])
-
-        # CPML y-boundaries
-        if j <= size(cpml.psi_hxy_y1, 2)
-            cpml.psi_hxy_y1[i, j] = cpml.bh_y[j] * cpml.psi_hxy_y1[i, j] +
-                                     cpml.ch_y[j] * dEz
-            Hx[i, j] -= ch_dt_dy * cpml.psi_hxy_y1[i, j]
-        end
-        jj = _right_pml_compact_index(j, ny, size(cpml.psi_hxy_y2, 2))
-        if jj >= 1 && jj <= size(cpml.psi_hxy_y2, 2)
-            cpml.psi_hxy_y2[i, jj] = cpml.bh_y[j] * cpml.psi_hxy_y2[i, jj] +
-                                       cpml.ch_y[j] * dEz
-            Hx[i, j] -= ch_dt_dy * cpml.psi_hxy_y2[i, jj]
+# A CPML boundary and the interior have different recurrences. Specializing
+# each rectangular loop on an array or `nothing` removes the per-cell boundary
+# branches (and the associated branch history in the compiler-generated VJP).
+@inline function _magnetic_tile!(H, Ez, memory, b, c, kappa, scale, ::Val{X},
+                                irange, jrange, offset) where X
+    @inbounds for j in jrange, i in irange
+        k = X ? i : j
+        delta = X ? Ez[i+1, j] - Ez[i, j] : Ez[i, j+1] - Ez[i, j]
+        if isnothing(memory)
+            H[i, j] += scale * delta  # kappa is unity in the interior
+        else
+            ii = X ? i - offset : i
+            jj = X ? j : j - offset
+            h = H[i, j] + scale * (delta / kappa[k])
+            value = b[k] * memory[ii, jj] + c[k] * delta
+            memory[ii, jj] = value
+            H[i, j] = h + scale * value
         end
     end
-
-    # Hy update: Hy(i,j) uses Ez(i+1,j) and Ez(i,j)
-    for j in 1:ny, i in 1:nx-1
-        dEz = Ez[i+1, j] - Ez[i, j]
-        Hy[i, j] += ch_dt_dx * (dEz / cpml.kappa_hx[i])
-
-        # CPML x-boundaries
-        if i <= size(cpml.psi_hyx_x1, 1)
-            cpml.psi_hyx_x1[i, j] = cpml.bh_x[i] * cpml.psi_hyx_x1[i, j] +
-                                      cpml.ch_x[i] * dEz
-            Hy[i, j] += ch_dt_dx * cpml.psi_hyx_x1[i, j]
-        end
-        ii = _right_pml_compact_index(i, nx, size(cpml.psi_hyx_x2, 1))
-        if ii >= 1 && ii <= size(cpml.psi_hyx_x2, 1)
-            cpml.psi_hyx_x2[ii, j] = cpml.bh_x[i] * cpml.psi_hyx_x2[ii, j] +
-                                       cpml.ch_x[i] * dEz
-            Hy[i, j] += ch_dt_dx * cpml.psi_hyx_x2[ii, j]
-        end
-    end
+    return nothing
 end
 
-"""
-Update Ez with Debye ADE and CPML.
+"""Advance the two staggered magnetic fields and their CPML memory strips."""
+function _update_H!(Hx, Hy, Ez, ax, ay, cp, nx, ny, psi=cp)
+    p = size(psi.psi_hxy_y1, 2)
+    if iszero(p)
+        _magnetic_tile!(Hx, Ez, nothing, cp.bh_y, cp.ch_y, cp.kappa_hy, -ay,
+                        Val(false), 1:nx, 1:(ny-1), 0)
+        _magnetic_tile!(Hy, Ez, nothing, cp.bh_x, cp.ch_x, cp.kappa_hx, ax,
+                        Val(true), 1:(nx-1), 1:ny, 0)
+        return nothing
+    end
+    # The last high-side H cell is n-1, hence the strip starts at n-p.
+    _magnetic_tile!(Hx, Ez, psi.psi_hxy_y1, cp.bh_y, cp.ch_y, cp.kappa_hy, -ay,
+                    Val(false), 1:nx, 1:p, 0)
+    _magnetic_tile!(Hx, Ez, nothing, cp.bh_y, cp.ch_y, cp.kappa_hy, -ay,
+                    Val(false), 1:nx, (p+1):(ny-p-1), 0)
+    _magnetic_tile!(Hx, Ez, psi.psi_hxy_y2, cp.bh_y, cp.ch_y, cp.kappa_hy, -ay,
+                    Val(false), 1:nx, (ny-p):(ny-1), ny-p-1)
+    _magnetic_tile!(Hy, Ez, psi.psi_hyx_x1, cp.bh_x, cp.ch_x, cp.kappa_hx, ax,
+                    Val(true), 1:p, 1:ny, 0)
+    _magnetic_tile!(Hy, Ez, nothing, cp.bh_x, cp.ch_x, cp.kappa_hx, ax,
+                    Val(true), (p+1):(nx-p-1), 1:ny, 0)
+    _magnetic_tile!(Hy, Ez, psi.psi_hyx_x2, cp.bh_x, cp.ch_x, cp.kappa_hx, ax,
+                    Val(true), (nx-p):(nx-1), 1:ny, nx-p-1)
+    return nothing
+end
 
-Combined update:
-  E^{n+1} = ca * E^n + cb * (∂Hy/∂x - ∂Hx/∂y) + cp * P^n
-  P^{n+1} = c1 * P^n + c2 * E^{n+1}
-"""
-function _update_E_debye!(Ez, Hx, Hy, Pz, dc::DebyeCoeffs, cpml, dt, dx, dy, nx, ny)
-    for j in 2:ny-1, i in 2:nx-1
-        # Curl H (finite differences on Yee grid)
+@inline function _debye_cell!(Ez, Pz::Matrix{Float64}, dc, polarization, i, j, curl)
+    @inbounds begin
+        pold = Pz[i, j]
+        enew = dc.ca[i, j] * Ez[i, j] + dc.cb[i, j] * curl + dc.cp[i, j] * pold
+        Ez[i, j] = enew
+        Pz[i, j] = polarization.c1[i, j] * pold + polarization.c2[i, j] * enew
+    end
+    return nothing
+end
+
+function _electric_tile!(Ez, Hx, Hy, Pz, dc, polarization, cp, xmem, ymem,
+                         irange, jrange, xoffset, yoffset, dx, dy)
+    @inbounds for j in jrange, i in irange
         dHy = Hy[i, j] - Hy[i-1, j]
         dHx = Hx[i, j] - Hx[i, j-1]
-        curl_H = dHy / (cpml.kappa_ex[i] * dx) - dHx / (cpml.kappa_ey[j] * dy)
-
-        # CPML corrections for curl_H
-        curl_H_cpml = 0.0
-
-        # x-direction CPML
-        if i <= size(cpml.psi_ezx_x1, 1)
-            cpml.psi_ezx_x1[i, j] = cpml.be_x[i] * cpml.psi_ezx_x1[i, j] +
-                                      cpml.ce_x[i] * dHy
-            curl_H_cpml += cpml.psi_ezx_x1[i, j] / dx
+        dx_eff = isnothing(xmem) ? dx : cp.kappa_ex[i] * dx
+        dy_eff = isnothing(ymem) ? dy : cp.kappa_ey[j] * dy
+        curl = dHy / dx_eff - dHx / dy_eff
+        correction = 0.0
+        if !isnothing(xmem)
+            ii = i - xoffset
+            value = cp.be_x[i] * xmem[ii, j] + cp.ce_x[i] * dHy
+            xmem[ii, j] = value
+            correction += value / dx
         end
-        ii = i - (nx - size(cpml.psi_ezx_x2, 1))
-        if ii >= 1 && ii <= size(cpml.psi_ezx_x2, 1)
-            cpml.psi_ezx_x2[ii, j] = cpml.be_x[i] * cpml.psi_ezx_x2[ii, j] +
-                                       cpml.ce_x[i] * dHy
-            curl_H_cpml += cpml.psi_ezx_x2[ii, j] / dx
+        if !isnothing(ymem)
+            jj = j - yoffset
+            value = cp.be_y[j] * ymem[i, jj] + cp.ce_y[j] * dHx
+            ymem[i, jj] = value
+            correction -= value / dy
         end
-
-        # y-direction CPML
-        if j <= size(cpml.psi_ezy_y1, 2)
-            cpml.psi_ezy_y1[i, j] = cpml.be_y[j] * cpml.psi_ezy_y1[i, j] +
-                                      cpml.ce_y[j] * dHx
-            curl_H_cpml -= cpml.psi_ezy_y1[i, j] / dy
-        end
-        jj = j - (ny - size(cpml.psi_ezy_y2, 2))
-        if jj >= 1 && jj <= size(cpml.psi_ezy_y2, 2)
-            cpml.psi_ezy_y2[i, jj] = cpml.be_y[j] * cpml.psi_ezy_y2[i, jj] +
-                                       cpml.ce_y[j] * dHx
-            curl_H_cpml -= cpml.psi_ezy_y2[i, jj] / dy
-        end
-
-        # Store old polarization and E for ADE
-        Pz_old = Pz[i, j]
-        Ez_old = Ez[i, j]
-
-        # Combined E-field update with Debye
-        Ez[i, j] = dc.ca[i, j] * Ez_old +
-                    dc.cb[i, j] * (curl_H + curl_H_cpml) +
-                    dc.cp[i, j] * Pz_old
-
-        # Update Debye polarization
-        Pz[i, j] = dc.c1[i, j] * Pz_old + dc.c2[i, j] * Ez[i, j]
+        _debye_cell!(Ez, Pz, dc, polarization, i, j, curl + correction)
     end
+    return nothing
+end
+
+@inline function _electric_band!(Ez, Hx, Hy, Pz, dc, polarization, cp, psi, ymem,
+                                 jrange, yoffset, nx, p, dx, dy)
+    _electric_tile!(Ez, Hx, Hy, Pz, dc, polarization, cp, psi.psi_ezx_x1, ymem,
+                    2:p, jrange, 0, yoffset, dx, dy)
+    _electric_tile!(Ez, Hx, Hy, Pz, dc, polarization, cp, nothing, ymem,
+                    max(2,p+1):min(nx-1,nx-p), jrange, 0, yoffset, dx, dy)
+    _electric_tile!(Ez, Hx, Hy, Pz, dc, polarization, cp, psi.psi_ezx_x2, ymem,
+                    (nx-p+1):(nx-1), jrange, nx-p, yoffset, dx, dy)
+    return nothing
+end
+
+"""Advance the electric field, Debye polarization and electric CPML memories."""
+function _update_E_debye!(Ez, Hx, Hy, Pz, dc, cp, dt, dx, dy, nx, ny, psi=cp,
+                          polarization=dc)
+    p = size(psi.psi_ezx_x1, 1)
+    # A width-one layer affects only H; its E coefficients lie on fixed nodes.
+    if p <= 1
+        _electric_tile!(Ez, Hx, Hy, Pz, dc, polarization, cp, nothing, nothing,
+                        2:(nx-1), 2:(ny-1), 0, 0, dx, dy)
+        return nothing
+    end
+    _electric_band!(Ez, Hx, Hy, Pz, dc, polarization, cp, psi, psi.psi_ezy_y1,
+                    2:p, 0, nx, p, dx, dy)
+    _electric_band!(Ez, Hx, Hy, Pz, dc, polarization, cp, psi, nothing,
+                    max(2,p+1):min(ny-1,ny-p), 0, nx, p, dx, dy)
+    _electric_band!(Ez, Hx, Hy, Pz, dc, polarization, cp, psi, psi.psi_ezy_y2,
+                    (ny-p+1):(ny-1), ny-p, nx, p, dx, dy)
+    return nothing
 end
 
 # ── Forward solver with field snapshots (visualization only) ──────────
@@ -256,62 +262,21 @@ function run_forward_snapshots(config::FDTDConfig,
                                sigma::Matrix{Float64},
                                src_waveform::Vector{Float64},
                                snap_steps::Vector{Int})
-    nx = config.nx
-    ny = config.ny
-    dt = config.dt
-    dx = config.dx
-    dy = config.dy
-    nt = config.nt
-
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
-    _validate_snapshot_steps(snap_steps, nt)
-
-    # Initialize fields
-    Ez = zeros(nx, ny)
-    Hx = zeros(nx, ny)
-    Hy = zeros(nx, ny)
-    Pz = zeros(nx, ny)
-
-    # Pre-compute Debye ADE coefficients
-    dcoeffs = init_debye_coeffs(eps_inf, deps, tau, sigma, dt, nx, ny)
-
-    # H-field update coefficient
-    ch_dt_dx = dt / (mu0 * dx)
-    ch_dt_dy = dt / (mu0 * dy)
-
-    # Initialize CPML
-    cpml = init_cpml(config)
-
-    # Receiver data
-    nrx = length(config.rx_ix)
-    rec_data = zeros(nt, nrx)
-
-    # Source indices
-    si = config.source.ix
-    sj = config.source.iy
-
-    # Snapshot storage
-    snap_set = Set(snap_steps)
-    snapshots = Vector{Matrix{Float64}}()
+    _validate_snapshot_steps(snap_steps, config.nt)
+    dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
+    state, profiles = _wave_workspace(config)
+    rec_data = Matrix{Float64}(undef, config.nt, length(config.rx_ix))
+    snapshots = Vector{Matrix{Float64}}(undef, length(snap_steps))
     snap_order = Dict(s => k for (k, s) in enumerate(snap_steps))
-
-    # Pre-allocate in order
-    for _ in 1:length(snap_steps)
-        push!(snapshots, Matrix{Float64}(undef, 0, 0))
-    end
-
-    # ── Time-stepping loop ─────────────────────────────────────────────
-    for n in 1:nt
-        _update_H!(Hx, Hy, Ez, ch_dt_dx, ch_dt_dy, cpml, nx, ny)
-        _update_E_debye!(Ez, Hx, Hy, Pz, dcoeffs, cpml, dt, dx, dy, nx, ny)
-        _inject_source_debye!(Ez, Pz, dcoeffs, si, sj, src_waveform[n], dx * dy)
-
-        for r in 1:nrx
-            rec_data[n, r] = Ez[config.rx_ix[r], config.rx_iy[r]]
+    @inbounds for n in 1:config.nt
+        _wave_step!(state, dc, profiles, config, src_waveform[n])
+        for r in eachindex(config.rx_ix)
+            rec_data[n, r] = state.Ez[config.rx_ix[r], config.rx_iy[r]]
         end
-
-        if n in snap_set
-            snapshots[snap_order[n]] = copy(Ez)
+        slot = get(snap_order, n, 0)
+        if slot != 0
+            snapshots[slot] = copy(state.Ez)
         end
     end
 
@@ -342,45 +307,47 @@ function forward_misfit(params_flat::Vector{Float64},
                         sigma_bg::Matrix{Float64},
                         param_mask::BitMatrix,
                         param_type::Symbol)
-    nx = config.nx
-    ny = config.ny
+    _validate_objective_inputs(params_flat, config, obs_data, src_waveform, eps_inf_bg,
+                               deps_map, tau_map, sigma_bg, param_mask, param_type)
+    eps_inf, sigma = _unpack_material_maps(params_flat, eps_inf_bg, sigma_bg, param_mask, param_type)
+    syn_data = run_forward!(config, eps_inf, deps_map, tau_map, sigma, src_waveform)
+    return compute_misfit(syn_data, obs_data)
+end
 
-    # Unpack parameters into material maps
+function _validate_objective_inputs(params_flat, config, obs_data, src_waveform, eps_inf_bg,
+                                    deps_map, tau_map, sigma_bg, param_mask, param_type)
     param_stride = _parameter_stride(param_type)
     _validate_forward_inputs(config, eps_inf_bg, deps_map, tau_map, sigma_bg, src_waveform)
-    size(param_mask) == (nx, ny) || throw(DimensionMismatch("param_mask must have size ($(nx), $(ny)); got $(size(param_mask))"))
+    _validate_param_mask(param_mask, config)
     expected_obs_size = (config.nt, length(config.rx_ix))
-    size(obs_data) == expected_obs_size || throw(DimensionMismatch("obs_data must have size $expected_obs_size; got $(size(obs_data))"))
+    size(obs_data) == expected_obs_size ||
+        throw(DimensionMismatch("obs_data must have size $expected_obs_size; got $(size(obs_data))"))
+    all(isfinite, obs_data) || throw(ArgumentError("observed receiver traces must have finite samples"))
     expected_params = param_stride * count(param_mask)
-    length(params_flat) == expected_params || throw(DimensionMismatch("parameter vector must have length $expected_params for $param_type; got $(length(params_flat))"))
+    length(params_flat) == expected_params ||
+        throw(DimensionMismatch("parameter vector must have length $expected_params for $param_type; got $(length(params_flat))"))
+    return nothing
+end
 
+function _unpack_material_maps(params_flat, eps_inf_bg, sigma_bg, param_mask, param_type)
+    # Both maps must have independent mutable storage under reverse AD, even
+    # when only one physical parameter is selected at runtime.
     eps_inf = copy(eps_inf_bg)
     sigma = copy(sigma_bg)
-
     idx = 1
-    for j in 1:ny, i in 1:nx
-        if param_mask[i, j]
-            if param_type == :eps_inf || param_type == :both
-                eps_inf[i, j] = params_flat[idx]
+    @inbounds for k in eachindex(param_mask)
+        if param_mask[k]
+            if param_type !== :sigma
+                eps_inf[k] = params_flat[idx]
                 idx += 1
             end
-            if param_type == :sigma || param_type == :both
-                sigma[i, j] = params_flat[idx]
+            if param_type !== :eps_inf
+                sigma[k] = params_flat[idx]
                 idx += 1
             end
         end
     end
-
-    # Run forward simulation
-    syn_data = run_forward!(config, eps_inf, deps_map, tau_map, sigma, src_waveform)
-
-    # L2 misfit: 0.5 * ||d_syn - d_obs||²
-    misfit = 0.0
-    for j in 1:size(obs_data, 2), i in 1:size(obs_data, 1)
-        r = syn_data[i, j] - obs_data[i, j]
-        misfit += r * r
-    end
-    return 0.5 * misfit
+    return eps_inf, sigma
 end
 
 """

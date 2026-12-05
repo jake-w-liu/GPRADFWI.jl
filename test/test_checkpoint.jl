@@ -1,0 +1,133 @@
+using Test, LinearAlgebra, GPRADFWI
+
+@testset "Checkpointed Debye–CPML reverse" begin
+    nx, ny, nt = 16, 13, 37
+    source_cell = CartesianIndex(8, 6)
+    cfg = create_config(nx=nx, ny=ny, dx=0.012, fc=750e6, npml=3,
+                        src_ix=8, src_iy=6, rx_ix_list=[4, 8, 8, 13], rx_iy=6, nt=nt)
+    wave = zeros(nt)
+    wave[1:3] = [1e-4, -8e-5, 2e-5]
+    eps_bg = fill(3.2, nx, ny)
+    sigma = fill(0.004, nx, ny)
+    deps = fill(1.3, nx, ny)
+    tau = fill(0.27e-9, nx, ny)
+    tau[5, 6] = 0.0      # instantaneous pole
+    deps[13, 6] = 0.0    # nondispersive cell
+    mask = falses(nx, ny)
+    mask[source_cell] = mask[5, 6] = mask[13, 6] = mask[14, 6] = mask[8, 3] = true
+    eps_true = copy(eps_bg)
+    eps_true[mask] .+= 0.4
+    sig_true = copy(sigma)
+    sig_true[mask] .+= 0.001
+    obs = run_forward!(cfg, eps_true, deps, tau, sig_true, wave)
+
+    @testset "All restart arrays match independent state histories" begin
+        _, tape = GPRADFWI.run_forward_hand_tape(cfg, eps_bg, deps, tau, sigma, wave)
+        state, profiles = GPRADFWI._wave_workspace(cfg)
+        dc = GPRADFWI._forward_coefficients(cfg, eps_bg, deps, tau, sigma)
+        for n in 1:19
+            GPRADFWI._wave_step!(state, dc, profiles, cfg, wave[n])
+        end
+        restart = map(copy, state)
+        for n in 20:nt
+            GPRADFWI._wave_step!(restart, dc, profiles, cfg, wave[n])
+        end
+        for name in keys(restart)
+            reference = getproperty(tape, name)
+            @test getproperty(state, name) ≈ reference[:, :, 20] rtol=5e-13
+            @test getproperty(restart, name) ≈ reference[:, :, end] rtol=5e-13
+        end
+        sched = checkpoint_schedule(cfg; block_size=9)
+        @test sched.nblocks == 5
+        @test sched.checkpoints == 4
+        @test sched.replayed_steps == 36
+        @test sched.state_bytes == sum(sizeof, restart)
+        @test sched.checkpoint_bytes == 4 * sum(sizeof, restart)
+        @test_throws ArgumentError checkpoint_schedule(cfg; block_size=0)
+        @test_throws ArgumentError checkpoint_schedule(cfg; npoles=0)
+        two_poles = checkpoint_schedule(cfg; npoles=2, block_size=9)
+        @test two_poles.state_bytes == sched.state_bytes + sizeof(Float64) * nx * ny
+    end
+
+    @testset "Source, duplicate receivers, CPML and parameter packing" begin
+        for kind in (:eps_inf, :sigma, :both)
+            x = if kind === :both
+                vec(permutedims(hcat(eps_bg[mask], sigma[mask])))
+            else
+                kind === :sigma ? sigma[mask] : eps_bg[mask]
+            end
+            args = (cfg, obs, wave, eps_bg, deps, tau, sigma, mask, kind)
+            objective(z) = forward_misfit(z, args...)
+            result = checkpointed_gradient(x, args...; block_size=9)
+            @test result.stats.checkpoint_bytes == result.schedule.checkpoint_bytes
+            @test result.stats.replayed_steps == cfg.nt - 1
+            # Centered component differences have independent perturbations in
+            # the physical units of each parameter, including the source cell.
+            grad_fd = map(eachindex(x)) do i
+                delta = zeros(length(x))
+                h = 1e-5 * abs(x[i])
+                delta[i] = h
+                (objective(x + delta) - objective(x - delta)) / (2h)
+            end
+            @test isapprox(result.misfit, objective(x); rtol=2e-13)
+            @test norm(result.gradient - grad_fd) <= 2e-7 * norm(grad_fd)
+            if kind === :eps_inf
+                grad_hand = hand_adjoint_gradient(x, cfg, obs, wave, eps_bg, deps, tau, sigma, mask)
+                @test result.gradient ≈ grad_hand rtol=2e-11
+                for steps in (1, nt, typemax(Int))
+                    result2 = checkpointed_gradient(x, args...; block_size=steps)
+                    @test result2.gradient ≈ grad_hand rtol=2e-11
+                    @test result2.misfit ≈ result.misfit rtol=2e-13
+                end
+                @test_throws DimensionMismatch checkpointed_gradient(x[1:end-1], args...)
+            elseif kind === :both
+                @test result.gradient[1:2:end] ≈ grad_fd[1:2:end] rtol=2e-7
+                @test result.gradient[2:2:end] ≈ grad_fd[2:2:end] rtol=2e-7
+            end
+        end
+    end
+
+    @testset "Invalid shot samples fail before propagation" begin
+        wave_bad = copy(wave)
+        wave_bad[2] = NaN
+        @test_throws ArgumentError run_forward!(cfg, eps_bg, deps, tau, sigma, wave_bad)
+        obs_bad = copy(obs)
+        obs_bad[end, end] = Inf
+        args = (cfg, obs_bad, wave, eps_bg, deps, tau, sigma, mask, :eps_inf)
+        @test_throws ArgumentError forward_misfit(eps_bg[mask], args...)
+        @test_throws ArgumentError checkpointed_gradient(eps_bg[mask], args...)
+    end
+
+    @testset "One step without CPML" begin
+        c = create_config(nx=7, ny=7, dx=0.01, fc=500e6, npml=0,
+                          src_ix=4, src_iy=4, rx_ix_list=[4], rx_iy=4, nt=1)
+        selected = falses(7, 7)
+        selected[4, 4] = true
+        e = fill(4.0, 7, 7)
+        z = zeros(7, 7)
+        w = [1e-4]
+        amplitude = c.dt * w[1] / (eps0 * 4 * c.dx * c.dy)
+        result = checkpointed_gradient([4.0], c, zeros(1, 1), w, e, z, z, z, selected)
+        @test result.misfit ≈ amplitude^2 / 2 rtol=1e-14
+        @test only(result.gradient) ≈ -amplitude^2 / 4 rtol=1e-14
+        @test result.schedule.replayed_steps == 0
+        @test result.schedule.checkpoint_bytes == 0
+    end
+
+    @testset "Rectangular cells and limiting CPML widths" begin
+        for p in (0, 1, 4)
+            base = create_config(nx=9, ny=11, dx=0.01, fc=500e6, npml=p, src_ix=5,
+                                 src_iy=6, rx_ix_list=[2, 3, 5, 7, 8], rx_iy=6, nt=23)
+            c = FDTDConfig(base.nx, base.ny, base.dx, 0.017, base.dt, base.nt,
+                           base.cpml, base.source, base.rx_ix, base.rx_iy)
+            e, d, t, s = fill(3.0, 9, 11), fill(0.7, 9, 11), fill(0.2e-9, 9, 11), fill(0.002, 9, 11)
+            w = zeros(23)
+            w[1] = 0.001
+            reference, tape = GPRADFWI.run_forward_hand_tape(c, e, d, t, s, w)
+            traces, snapshots = run_forward_snapshots(c, e, d, t, s, w, [23, 1])
+            @test traces ≈ reference rtol=4e-14
+            @test snapshots[1] ≈ tape.Ez[:, :, end] rtol=4e-14
+            @test snapshots[2] ≈ tape.Ez[:, :, 2] rtol=4e-14
+        end
+    end
+end
