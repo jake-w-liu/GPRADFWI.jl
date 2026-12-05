@@ -29,6 +29,33 @@ using GPRADFWI, KernelAbstractions, LinearAlgebra, Test
         @test all(x -> isapprox(x[1],x[2];rtol=4e-13,atol=0),zip(found,expected))
         @test all(>=(0),found)
     end
+
+    # The pole difference is below Float32's subnormal range, but its
+    # normalized Ampere coefficient is representable in the same precision.
+    tiny = YeeGrid3D(3,3,3;spacing=1.,dt=1e-41)
+    m = DebyeModel3D(1e-28,0.;strengths=1e-14,relaxation_times=1e7)
+    coeff = GPRADFWI._yee3_coefficients(tiny,m,Float32)
+    @test coeff.cp[1] ≈ 1e-20 rtol=eps(Float32)
+end
+
+@testset "Uniform scalar and independent voxel material storage" begin
+    for p in (0,2), count in (0,1,3,9)
+        g = YeeGrid3D(8,9,10;spacing=(.01,.012,.013),npml=p)
+        ds = ntuple(i -> .5/i,count)
+        times = ntuple(i -> i==2 ? 0. : .4e-9/i,count)
+        scalar = DebyeModel3D(3.4,.007;strengths=ds,relaxation_times=times)
+        voxel = DebyeModel3D(fill(3.4,size(g)),.007;strengths=ds,relaxation_times=times)
+        src = YeePoint3D(3,4,5,:Ex)
+        rx = [src,YeePoint3D(4,5,5,:Hy),YeePoint3D(4,4,6,:Ey)]
+        wave = [2e-7*sin(t) for t in 1:22]
+        for T in (Float32,Float64)
+            dense = forward3d(g,voxel,src,rx,wave;precision=T)
+            host = forward3d(g,scalar,src,rx,wave;precision=T)
+            ka = forward3d(g,scalar,src,rx,wave;precision=T,backend=KernelAbstractions.CPU())
+            @test host == dense
+            @test ka == host
+        end
+    end
 end
 
 @testset "One electric dipole on each axis drives the two transverse magnetic fields" begin

@@ -134,6 +134,19 @@ function _yee3_point(grid::YeeGrid3D,point::YeePoint3D;source=false)
     return (i,j,k,u)
 end
 
+_yee3_uniform(model) = model.eps_inf isa Real && model.sigma isa Real &&
+    all(x -> x isa Real,model.strengths) && all(x -> x isa Real,model.relaxation_times)
+
+@inline function _yee3_instant_eps(model,i)
+    ei = _yee3_sample(model.eps_inf,i)
+    for p in eachindex(model.strengths)
+        if iszero(_yee3_sample(model.relaxation_times[p],i))
+            ei += _yee3_sample(model.strengths[p],i)
+        end
+    end
+    return ei
+end
+
 function _yee3_validate_model(grid,model)
     dims = size(grid)
     for (j,v) in enumerate((model.eps_inf,model.sigma,model.strengths...,model.relaxation_times...))
@@ -141,18 +154,14 @@ function _yee3_validate_model(grid,model)
         ok(x) = isfinite(x) && (j==1 ? x>0 : x>=0)
         (v isa Real ? ok(v) : all(ok,v)) || throw(DomainError(j,"invalid 3D material values"))
     end
-    min_eps = Inf
-    for (l,I) in enumerate(CartesianIndices(dims))
-        i,j,k = Tuple(I)
-        (_yee3_eactive(Val(1),i,j,k,dims) || _yee3_eactive(Val(2),i,j,k,dims) ||
-         _yee3_eactive(Val(3),i,j,k,dims)) || continue
-        ei = _yee3_sample(model.eps_inf,l)
-        for p in eachindex(model.strengths)
-            if iszero(_yee3_sample(model.relaxation_times[p],l))
-                ei += _yee3_sample(model.strengths[p],l)
-            end
+    min_eps = _yee3_uniform(model) ? _yee3_instant_eps(model,1) : Inf
+    if !_yee3_uniform(model)
+        for (l,I) in enumerate(CartesianIndices(dims))
+            i,j,k = Tuple(I)
+            (_yee3_eactive(Val(1),i,j,k,dims) || _yee3_eactive(Val(2),i,j,k,dims) ||
+             _yee3_eactive(Val(3),i,j,k,dims)) || continue
+            min_eps = min(_yee3_instant_eps(model,l),min_eps)
         end
-        min_eps = min(ei,min_eps)
     end
     limit = sqrt(min_eps)*sqrt(eps0*mu0)/hypot(inv.(grid.spacing)...)
     grid.dt <= limit*(1+8eps(Float64)) || throw(DomainError(grid.dt,"3D material CFL limit is $limit seconds"))
@@ -201,11 +210,11 @@ end
     return (einf-bold-loss)/denominator,(dt/eps0)/denominator,denominator
 end
 
-function _yee3_coefficients(grid,model,::Type{T}=Float64) where T
-    dims = size(grid)
+function _yee3_coefficients(grid,model,::Type{T}=Float64; dims=size(grid)) where T
     np = length(model.strengths)
     ca,cb = (zeros(T,dims) for _ in 1:2)
     cp,c1,c0,c2 = (zeros(T,dims...,np) for _ in 1:4)
+    deltas = Vector{Float64}(undef,np)
     cells = length(ca)
     @inbounds for i in eachindex(ca)
         einf = _yee3_sample(model.eps_inf,i)
@@ -216,14 +225,14 @@ function _yee3_coefficients(grid,model,::Type{T}=Float64) where T
             tau = _yee3_sample(model.relaxation_times[p],i)
             instant,a,delta,b0,b2 = _yee3_pole_terms(de,tau,grid.dt)
             ix = i + (p-1)*cells
-            c1[ix],cp[ix],c0[ix],c2[ix] = a,delta,b0,b2
+            c1[ix],deltas[p],c0[ix],c2[ix] = a,delta,b0,b2
             einf += instant
             bold += b0
             bnew += b2
         end
         ca[i],cb[i],denominator = _yee3_ampere_terms(einf,sigma,bold,bnew,grid.dt)
         for p in 1:np
-            cp[i+(p-1)*cells] /= denominator
+            cp[i+(p-1)*cells] = deltas[p]/denominator
         end
     end
     return (; ca,cb,cp,c1,c0,c2)
@@ -249,7 +258,7 @@ end
 _yee3_upload(::KA.CPU,a) = a
 _yee3_upload(backend,a) = _upload(backend,eltype(a),a)
 
-function _yee3_prepare(grid,model,backend,::Type{T}) where T
+function _yee3_prepare(grid,model,backend,::Type{T}; compact=false) where T
     T in (Float32,Float64) || throw(ArgumentError("3D field precision must be Float32 or Float64"))
     native = isnothing(backend)
     ka = native ? KA.CPU() : backend
@@ -257,13 +266,22 @@ function _yee3_prepare(grid,model,backend,::Type{T}) where T
     T===Float64 && !KA.supports_float64(ka) && throw(ArgumentError("backend requires Float32 precision"))
     _yee3_validate_model(grid,model)
     upload(a) = _yee3_upload(ka,a)
-    host_coeffs = _yee3_coefficients(grid,model,T)
+    # A homogeneous forward solve reads the same small set of scalars at every
+    # edge. Keep voxel arrays for material differentiation and for long pole
+    # lists, which could exceed device kernel argument limits if passed inline.
+    homogeneous = compact && _yee3_uniform(model) && length(model.strengths)<=8
+    host_coeffs = _yee3_coefficients(grid,model,T; dims=homogeneous ? (1,1,1) : size(grid))
     all(a->all(isfinite,a),host_coeffs) && all(>(0),host_coeffs.cb) ||
         throw(ArgumentError("material coefficients exceed the requested field precision"))
-    dc = map(upload,host_coeffs)
+    if homogeneous
+        dc = map(a -> ndims(a)==3 ? only(a) : Tuple(vec(a)),host_coeffs)
+    else
+        dc = map(upload,host_coeffs)
+    end
     profile(axis,h) = map(upload,_yee3_axis_profile(grid,axis,h,T))
     profiles = (e=ntuple(axis->profile(axis,false),3),h=ntuple(axis->profile(axis,true),3))
-    g = (n=size(grid),p=grid.npml,invh=T.(inv.(grid.spacing)),dtmu=T(grid.dt/mu0),epsdt=T(eps0/grid.dt))
+    g = (n=size(grid),p=grid.npml,pml_axes=Val(map(>(0),grid.npml)),
+         invh=T.(inv.(grid.spacing)),dtmu=T(grid.dt/mu0),epsdt=T(eps0/grid.dt))
     all(x->isfinite(x) && x>0,(g.invh...,g.dtmu,g.epsdt)) ||
         throw(ArgumentError("grid coefficients exceed the requested field precision"))
     # Smaller grids benefit from a serial loop. For larger grids each task
@@ -285,7 +303,10 @@ end
 
 # A raw link difference is stretched before division by the grid spacing.
 # Memory is compact in its derivative direction, including the two faces.
+@inline _yee3_pml_active(::Val{P},::Val{A}) where {P,A} = P[A]
+
 @inline function _yee3_stretch!(mem,profiles,g,::Val{A},::Val{H},i,j,k,d) where {A,H}
+    _yee3_pml_active(g.pml_axes,Val(A)) || return d*g.invh[A]
     axisindex = A==1 ? i : (A==2 ? j : k)
     slot = H ? _hstrip(axisindex,g.n[A],g.p[A]) : _estrip(axisindex,g.n[A],g.p[A])
     if slot!=0
@@ -320,6 +341,13 @@ end
     return nothing
 end
 
+@inline _yee3_coeff(a::AbstractArray,i,j,k) = @inbounds a[i,j,k]
+@inline _yee3_coeff(a::Real,i,j,k) = a
+@inline _yee3_coeff(a::AbstractArray,i,j,k,p) = @inbounds a[i,j,k,p]
+@inline _yee3_coeff(a::Tuple,i,j,k,p) = @inbounds a[p]
+@inline _yee3_poles(a::AbstractArray) = axes(a,4)
+@inline _yee3_poles(a::Tuple) = eachindex(a)
+
 @inline function _yee3_ecomponent!(s,dc,profiles,g,source,amplitude,::Val{C},i,j,k) where C
     _yee3_eactive(Val(C),i,j,k,g.n) || return nothing
     A,B = mod1(C+1,3),mod1(C+2,3)
@@ -333,14 +361,14 @@ end
             forcing -= amplitude
         end
         old = s.E[C][i,j,k]
-        new = dc.ca[i,j,k]*old + dc.cb[i,j,k]*forcing
-        for p in axes(dc.cp,4)
-            new += dc.cp[i,j,k,p]*s.Q[C][i,j,k,p]
+        new = _yee3_coeff(dc.ca,i,j,k)*old + _yee3_coeff(dc.cb,i,j,k)*forcing
+        for p in _yee3_poles(dc.cp)
+            new += _yee3_coeff(dc.cp,i,j,k,p)*s.Q[C][i,j,k,p]
         end
         s.E[C][i,j,k] = new
-        for p in axes(dc.cp,4)
-            s.Q[C][i,j,k,p] = dc.c1[i,j,k,p]*s.Q[C][i,j,k,p] +
-                                dc.c0[i,j,k,p]*old + dc.c2[i,j,k,p]*new
+        for p in _yee3_poles(dc.cp)
+            s.Q[C][i,j,k,p] = _yee3_coeff(dc.c1,i,j,k,p)*s.Q[C][i,j,k,p] +
+                                _yee3_coeff(dc.c0,i,j,k,p)*old + _yee3_coeff(dc.c2,i,j,k,p)*new
         end
     end
     return nothing
@@ -509,7 +537,7 @@ function forward3d_survey(grid::YeeGrid3D,model::DebyeModel3D,sources,receiver_l
     nshots = length(sources)
     nshots>0 || throw(ArgumentError("supply at least one 3D shot"))
     nshots==length(receiver_lists)==length(waveforms) || throw(DimensionMismatch("one source, gather and waveform per shot"))
-    ctx = _yee3_prepare(grid,model,backend,precision)
+    ctx = _yee3_prepare(grid,model,backend,precision;compact=true)
     state = _yee3_state(ctx.backend,ctx.g,length(model.strengths),precision)
     out = Vector{Matrix{precision}}(undef,nshots)
     volume = prod(grid.spacing)
