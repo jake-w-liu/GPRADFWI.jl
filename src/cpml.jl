@@ -62,8 +62,8 @@ function init_cpml(config::FDTDConfig)
     sigma_fac = config.cpml.sigma_fac
 
     # Optimal sigma for the given PML thickness
-    sigma_opt_x = sigma_fac * (order + 1) / (2.0 * eta0 * dx)
-    sigma_opt_y = sigma_fac * (order + 1) / (2.0 * eta0 * dy)
+    sigma_opt_x = sigma_fac * (order + 1.0) / (2.0 * eta0 * dx)
+    sigma_opt_y = sigma_fac * (order + 1.0) / (2.0 * eta0 * dy)
 
     # Pre-allocate coefficient vectors (full grid length)
     be_x  = zeros(nx); ce_x  = zeros(nx); kappa_ex = ones(nx)
@@ -76,18 +76,12 @@ function init_cpml(config::FDTDConfig)
         # E-node positions (integer grid)
         de = _pml_distance_e(i, nx, npml)
         if de >= 0.0
-            se, ke, ae = _pml_profile(de, npml, order, sigma_opt_x, kappa_max, alpha_max)
-            be_x[i] = exp(-(se / ke + ae) * dt / eps0)
-            ce_x[i] = se / (se * ke + ke^2 * ae) * (be_x[i] - 1.0)
-            kappa_ex[i] = ke
+            be_x[i], ce_x[i], kappa_ex[i] = _pml2_coefficients(de,npml,order,sigma_opt_x,kappa_max,alpha_max,dt)
         end
         # H-node positions (half-integer grid)
         dh = _pml_distance_h(i, nx, npml)
         if dh >= 0.0
-            sh, kh, ah = _pml_profile(dh, npml, order, sigma_opt_x, kappa_max, alpha_max)
-            bh_x[i] = exp(-(sh / kh + ah) * dt / eps0)
-            ch_x[i] = sh / (sh * kh + kh^2 * ah) * (bh_x[i] - 1.0)
-            kappa_hx[i] = kh
+            bh_x[i], ch_x[i], kappa_hx[i] = _pml2_coefficients(dh,npml,order,sigma_opt_x,kappa_max,alpha_max,dt)
         end
     end
 
@@ -95,17 +89,11 @@ function init_cpml(config::FDTDConfig)
     for j in 1:ny
         de = _pml_distance_e(j, ny, npml)
         if de >= 0.0
-            se, ke, ae = _pml_profile(de, npml, order, sigma_opt_y, kappa_max, alpha_max)
-            be_y[j] = exp(-(se / ke + ae) * dt / eps0)
-            ce_y[j] = se / (se * ke + ke^2 * ae) * (be_y[j] - 1.0)
-            kappa_ey[j] = ke
+            be_y[j], ce_y[j], kappa_ey[j] = _pml2_coefficients(de,npml,order,sigma_opt_y,kappa_max,alpha_max,dt)
         end
         dh = _pml_distance_h(j, ny, npml)
         if dh >= 0.0
-            sh, kh, ah = _pml_profile(dh, npml, order, sigma_opt_y, kappa_max, alpha_max)
-            bh_y[j] = exp(-(sh / kh + ah) * dt / eps0)
-            ch_y[j] = sh / (sh * kh + kh^2 * ah) * (bh_y[j] - 1.0)
-            kappa_hy[j] = kh
+            bh_y[j], ch_y[j], kappa_hy[j] = _pml2_coefficients(dh,npml,order,sigma_opt_y,kappa_max,alpha_max,dt)
         end
     end
 
@@ -163,8 +151,36 @@ Polynomial PML profile: σ(d), κ(d), α(d) for normalized distance d ∈ [0,1].
 """
 function _pml_profile(d::Float64, npml::Int, order::Int,
                       sigma_opt::Float64, kappa_max::Float64, alpha_max::Float64)
-    sigma = sigma_opt * d^order
-    kappa = 1.0 + (kappa_max - 1.0) * d^order
+    # The last padded magnetic index lies beyond the physical boundary.
+    d = min(d,1.0)
+    grading = d^order
+    sigma = sigma_opt * grading
+    kappa = 1.0 + (kappa_max - 1.0) * grading
     alpha = alpha_max * (1.0 - d)  # α tapers to zero at outer edge
+    isfinite(sigma) || throw(DomainError(sigma,"CPML conductivity exceeds Float64 range"))
     return sigma, kappa, alpha
+end
+
+# Equivalent to (b-1) σ/[κ(σ+κα)] when the denominator overflows.
+function _pml_scaled_gain(s,k,alpha,change)
+    iszero(alpha) && return change/k
+    rate = s/k
+    fraction = if rate >= alpha
+        inv(1+alpha/rate)
+    else
+        ratio = rate/alpha
+        ratio/(1+ratio)
+    end
+    return (change/k)*fraction
+end
+
+function _pml2_coefficients(d,npml,order,peak,kmax,amax,dt)
+    s,k,alpha = _pml_profile(d,npml,order,peak,kmax,amax)
+    exponent = -(s/k+alpha)*dt/eps0
+    b = exp(exponent)
+    iszero(s) && return b,0.0,k
+    change = isone(b) ? expm1(exponent) : b-1
+    denominator = s*k+k^2*alpha
+    c = isfinite(denominator) ? (s/denominator)*change : _pml_scaled_gain(s,k,alpha,change)
+    return b,c,k
 end

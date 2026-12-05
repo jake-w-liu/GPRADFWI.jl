@@ -17,6 +17,12 @@ using GPRADFWI, KernelAbstractions, LinearAlgebra, Test
     @test_throws ArgumentError forward3d(g,DebyeModel3D(2.,0.),YeePoint3D(1,4,5,:Ez),[src],[1.])
     @test_throws ArgumentError forward3d(g,DebyeModel3D(2.,0.),src,[YeePoint3D(3,4,10,:Ez)],[1.])
     @test_throws ArgumentError forward3d(g,DebyeModel3D(2.,0.),src,[src],[NaN])
+    steep=YeeGrid3D(7,7,7;spacing=.01,npml=2,order=800)
+    point=YeePoint3D(3,3,3,:Ex)
+    @test all(isfinite,GPRADFWI._yee3_axis_profile(steep,1,true,Float64).c)
+    @test iszero(forward3d(steep,DebyeModel3D(1.,0.),point,[point,YeePoint3D(3,2,3,:Hx)],zeros(3)))
+    @test_throws DomainError forward3d(YeeGrid3D(7,7,7;spacing=.01),DebyeModel3D(1.,0.),
+                                       point,[point],[3e32];precision=Float32)
 
     for ratio in (1e-18,1e-9,1e-4,.9,2.,50.,1e12)
         # Independent high-precision integrals of the two piecewise-linear

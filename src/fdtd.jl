@@ -61,6 +61,11 @@ function _forward_coefficients(config, eps_inf, deps, tau, sigma)
     return dc
 end
 
+function _checked_wavefield(samples)
+    all(isfinite,samples) || throw(DomainError(extrema(samples),"recorded electromagnetic field exceeds the field precision"))
+    return samples
+end
+
 # Keep time-independent stretching profiles separate from restartable wavefields.
 # Copying the latter saves exactly the four bulk fields and eight CPML strips.
 function _wave_workspace(config, polarization_shape=(config.nx, config.ny))
@@ -89,6 +94,9 @@ end
     run_forward!(config, eps_inf, deps, tau, sigma, src_waveform)
 
 Run the 2D TM-mode FDTD forward simulation. Returns recorded Ez at receivers.
+The source contributes `+src_waveform[n]/(dx*dy)` to the electric update's
+curl term. For a prescribed physical z-current in amperes through the source
+cell, pass its negative as the waveform.
 
 # Arguments
 - `config::FDTDConfig`: simulation configuration
@@ -116,7 +124,7 @@ function run_forward!(config::FDTDConfig,
         end
     end
 
-    return rec_data
+    return _checked_wavefield(rec_data)
 end
 
 # A CPML boundary and the interior have different recurrences. Specializing
@@ -273,11 +281,11 @@ function run_forward_snapshots(config::FDTDConfig,
         end
         slot = get(snap_order, n, 0)
         if slot != 0
-            snapshots[slot] = copy(state.Ez)
+            snapshots[slot] = copy(_checked_wavefield(state.Ez))
         end
     end
 
-    return rec_data, snapshots
+    return _checked_wavefield(rec_data), snapshots
 end
 
 # ── Differentiable forward solver for AD ──────────────────────────────

@@ -12,6 +12,14 @@
     end
 
     @testset "Configuration validation" begin
+        grid=create_config(nx=7,ny=7,dx=.01,fc=1e9,npml=0,nt=2,
+                           src_ix=3,src_iy=3,rx_iy=3,rx_ix_list=[3])
+        ei=ones(7,7); z=zeros(7,7)
+        wave=fill(floatmax(Float64)/8,2)
+        @test_throws DomainError run_forward!(grid,ei,z,z,z,wave)
+        @test_throws DomainError run_forward_snapshots(grid,ei,z,z,z,wave,[1])
+        material=MultiPoleDebyeMedium(zeros(7,7,1),ones(7,7,1))
+        @test_throws DomainError run_forward_multipole!(grid,ei,material,z,wave)
         base = (; nx=20, ny=18, dx=0.01, fc=300e6, npml=3,
                 src_ix=10, src_iy=9, rx_iy=5, rx_ix_list=[8, 10], nt=20)
         @test_throws ArgumentError create_config(; base..., dx=0.0)

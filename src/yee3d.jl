@@ -262,16 +262,22 @@ function _yee3_axis_profile(grid,axis,magnetic,::Type{T}) where T
     n,p = size(grid)[axis],grid.npml[axis]
     b,c,ik = zeros(T,n),zeros(T,n),ones(T,n)
     iszero(p) && return (; b,c,ik)
-    sigma_max = -(grid.order+1)*log(grid.reflection)/(2eta0*p*grid.spacing[axis])
+    sigma_max = -(grid.order+1.0)*log(grid.reflection)/(2eta0*p*grid.spacing[axis])
     for i in 1:n
         d = magnetic ? _pml_distance_h(i,n,p) : _pml_distance_e(i,n,p)
         d <= 0 && continue
-        s,k,alpha = _pml_profile(min(d,1.0),p,grid.order,sigma_max,grid.kappa_max,grid.alpha_max)
+        s,k,alpha = _pml_profile(d,p,grid.order,sigma_max,grid.kappa_max,grid.alpha_max)
         exponent = -(s/k+alpha)*grid.dt/eps0
         b[i] = exp(exponent)
-        c[i] = s*expm1(exponent)/(k*(s+k*alpha))
+        if !iszero(s)
+            change = expm1(exponent)
+            denominator = k*(s+k*alpha)
+            c[i] = isfinite(denominator) ? s*change/denominator : _pml_scaled_gain(s,k,alpha,change)
+        end
         ik[i] = inv(k)
     end
+    all(isfinite,b) && all(isfinite,c) && all(>(zero(T)),ik) ||
+        throw(DomainError(T,"CPML profile exceeds the requested field precision"))
     return (; b,c,ik)
 end
 
@@ -635,7 +641,8 @@ function forward3d_survey(grid::YeeGrid3D,model::DebyeModel3D,sources,receiver_l
             _yee3_step!(ctx,state,source,density[n],rec,n)
         end
         KA.synchronize(ctx.backend)
-        out[shot] = rec.values isa Matrix{precision} ? rec.values : Array(rec.values)
+        samples = rec.values isa Matrix{precision} ? rec.values : Array(rec.values)
+        out[shot] = _checked_wavefield(samples)
     end
     return out
 end

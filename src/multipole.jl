@@ -257,7 +257,7 @@ function _multipole_traces(config, src_waveform, state, profiles, dc, pole_count
         end
     end
 
-    return rec_data
+    return _checked_wavefield(rec_data)
 end
 
 """

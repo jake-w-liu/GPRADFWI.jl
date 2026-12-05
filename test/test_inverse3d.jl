@@ -193,6 +193,8 @@ function test_device_inputs3d(backend)
         mask[3,4,4]=true
         on_device(x)=copyto!(KA.allocate(backend,eltype(x),size(x)),Array(x))
         dw=on_device(w)
+        @test_throws DomainError forward3d(YeeGrid3D(7,7,7;spacing=.01),DebyeModel3D(1.,0.),
+                                           s,[s],[3e32];backend,precision=Float32)
         host=forward3d(g,m,s,rx,w;backend,precision=Float32)
         @test forward3d(g,m,s,rx,dw;backend,precision=Float32) == host
         data=host .+ .01f0

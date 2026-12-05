@@ -20,9 +20,11 @@ end
     create_source(config::FDTDConfig)
 
 Pre-compute the source time series for all time steps.
-The Ricker current is sampled at `(n - 0.5) * config.dt`, midway between
-successive electric fields in Ampère's update. Returns a `Vector{Float64}` of length
-`config.nt`.
+The Ricker drive is sampled at `(n - 0.5) * config.dt`, midway between
+successive electric fields. The 2D solver adds the drive divided by cell
+area to the right-hand side of Ampère's update. A positive sample therefore
+represents impressed line current in the negative z direction. Returns a
+`Vector{Float64}` of length `config.nt`.
 """
 function create_source(config::FDTDConfig)
     _validate_config(config)

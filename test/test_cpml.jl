@@ -1,5 +1,24 @@
 @testset verbose = true "CPML" begin
 
+    @testset "Finite passive limits on graded strips" begin
+        config=create_config(nx=7, ny=7, dx=.01, fc=1e9, npml=2,
+                             src_ix=3, src_iy=3, rx_iy=3, rx_ix_list=[3], nt=3)
+        layer=CPMLParams(npml=2,order=800,alpha_max=0.,kappa_max=3.,sigma_fac=1.)
+        steep=FDTDConfig(7,7,config.dx,config.dy,config.dt,3,layer,config.source,config.rx_ix,config.rx_iy)
+        p=GPRADFWI.init_cpml(steep)
+        @test all(isfinite,p.ch_x) && all(isfinite,p.ch_y)
+        @test p.bh_x[2]==1 && p.ch_x[2]==0
+        z=zeros(7,7)
+        @test iszero(run_forward!(steep,ones(7,7),z,z,z,zeros(3)))
+        # In weak damping b rounds to one while its convolution coefficient
+        # remains representable. In large stretching κσ can overflow.
+        b,c,_=GPRADFWI._pml2_coefficients(.25,2,32,1.,1.,0.,eps0)
+        @test b==1
+        @test c ≈ -(.25^32) rtol=2eps()
+        _,c,_=GPRADFWI._pml2_coefficients(1.,2,3,1e200,1e200,0.,eps0)
+        @test c ≈ expm1(-1.)/1e200 rtol=2eps()
+    end
+
     # ── Category A: PML distance functions ────────────────────────────────
 
     @testset "PML distance — E-nodes" begin
