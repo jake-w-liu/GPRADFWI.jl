@@ -8,6 +8,13 @@ using GPRADFWI, KernelAbstractions, LinearAlgebra, Test
     @test_throws ArgumentError YeeGrid3D(3,3,2;spacing=.01)
     @test_throws ArgumentError YeeGrid3D(7,8,9;spacing=.01,npml=(4,0,1))
     @test_throws ArgumentError YeeGrid3D(7,8,9;spacing=(.01,0.,.02))
+    for grading in ((;reflection=big"1e-400"), (;reflection=1-big"1e-55"),
+                    (;kappa_max=big"1e400"), (;alpha_max=big"1e400"),
+                    (;kappa_max=1-big"1e-55"), (;alpha_max=-big"1e-400"))
+        @test_throws ArgumentError YeeGrid3D(5,5,5;spacing=.01,npml=1,grading...)
+    end
+    graded=YeeGrid3D(5,5,5;spacing=.01,npml=1,reflection=big"1e-9",kappa_max=big"2.5",alpha_max=big"0.03")
+    @test (graded.reflection,graded.kappa_max,graded.alpha_max)==(1e-9,2.5,.03)
     @test_throws ArgumentError YeePoint3D(1,2,3,:Hx2)
     @test_throws DimensionMismatch DebyeModel3D(1.,0.;strengths=(1.,2.),relaxation_times=(1.,))
     @test_throws DomainError DebyeModel3D(1.,0.;strengths=(-1.,),relaxation_times=(1.,))
@@ -65,8 +72,47 @@ end
 end
 
 include("test_yee3d_gather.jl")
+include("test_yee3d_invariants.jl")
 
 test_yee3d_gather_backend(KernelAbstractions.CPU())
+for backend in (nothing,KernelAbstractions.CPU())
+    test_yee3d_similarities(backend)
+    test_yee3d_energy_balance(backend)
+    test_yee3d_shot_isolation(backend)
+end
+
+@testset "CFL bound at open normal edges and fixed tangential edges" begin
+    dims = (7,6,8)
+    spacing = (.01,.013,.019)
+    limit = sqrt(eps0*mu0*3.5)/sqrt(sum(h->1/h^2,spacing))
+    active = CartesianIndex(1,3,4)  # only the outgoing normal Ex edge is updated
+    eps_inf = fill(11.,dims)
+    eps_inf[active] = 1.25
+    eps_inf[end,end,end] = 1e-9  # no outgoing active edge at this corner
+    instant = zeros(dims); instant[active] = 2.25
+    material = DebyeModel3D(eps_inf,3.;strengths=(instant,1e4),relaxation_times=(0.,1.))
+    src = YeePoint3D(Tuple(active)...,:Ex)
+    pulse = [1e-8,-1e-8]
+    valid = YeeGrid3D(dims...;spacing,dt=(1-1e-8)*limit)
+    unstable = YeeGrid3D(dims...;spacing,dt=(1+1e-8)*limit)
+    @test all(isfinite,forward3d(valid,material,src,[src],pulse))
+    @test_throws DomainError forward3d(unstable,material,src,[src],pulse)
+    material.strengths[1][active] = 0.
+    @test_throws DomainError forward3d(valid,material,src,[src],pulse)
+end
+
+@testset "Native serial time loop uses shot-sized input and receiver storage" begin
+    grid = YeeGrid3D(5,5,5;spacing=.01,npml=(1,0,1))
+    model = DebyeModel3D(3.,.004;strengths=(1.,.5),relaxation_times=(grid.dt/800,2grid.dt))
+    src = YeePoint3D(2,3,3,:Ez)
+    rx = [src]
+    storage(w) = @allocated forward3d(grid,model,src,rx,w)
+    short,long = zeros(32),zeros(1024)
+    storage(short); storage(long)
+    extra_bytes = storage(long)-storage(short)
+    payload = (length(long)-length(short))*(length(rx)+1)*sizeof(Float64)
+    @test extra_bytes <= 2payload + 1024
+end
 
 @testset "One electric dipole on each axis drives the two transverse magnetic fields" begin
     h = (.01,.013,.016)

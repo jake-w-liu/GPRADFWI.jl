@@ -31,11 +31,13 @@ struct YeeGrid3D
         all(x -> isfinite(x) && x > 0,h) || throw(ArgumentError("spacings must be finite and positive"))
         p = _yee3_triple(npml,Int)
         all(a -> 0 <= p[a] <= (dims[a]-1)÷2,1:3) || throw(ArgumentError("invalid 3D CPML widths"))
-        order >= 1 && 0 < reflection < 1 && isfinite(kappa_max) && kappa_max >= 1 &&
-            isfinite(alpha_max) && alpha_max >= 0 || throw(ArgumentError("invalid 3D CPML grading"))
+        target,kappa,alpha = Float64(reflection),Float64(kappa_max),Float64(alpha_max)
+        order >= 1 && 0 < target < 1 && isfinite(kappa) && kappa_max >= 1 &&
+            isfinite(alpha) && alpha_max >= 0 ||
+            throw(ArgumentError("invalid 3D CPML grading"))
         step = isnothing(dt) ? 0.95 * sqrt(eps0*mu0)/hypot(inv.(h)...) : Float64(dt)
         isfinite(step) && step > 0 || throw(ArgumentError("dt must be finite and positive"))
-        new(dims...,h,step,p,Int(order),Float64(reflection),Float64(kappa_max),Float64(alpha_max))
+        new(dims...,h,step,p,Int(order),target,kappa,alpha)
     end
 end
 
@@ -546,6 +548,16 @@ function _yee3_step!(ctx,s,source,amplitude,rec=nothing,n=0)
     return nothing
 end
 
+# Specialize the complete time loop once for the chosen material storage,
+# active PML axes and recorder, all of which are selected during setup.
+function _yee3_record_shot!(ctx,state,source,density,rec)
+    for n in eachindex(density)
+        _yee3_step!(ctx,state,source,density[n],rec,n)
+    end
+    KA.synchronize(ctx.backend)
+    return nothing
+end
+
 function _yee3_recorder(ctx,grid,points,nt,T)
     isempty(points) && throw(ArgumentError("supply at least one receiver"))
     rx = [_yee3_point(grid,p) for p in points]
@@ -637,10 +649,7 @@ function forward3d_survey(grid::YeeGrid3D,model::DebyeModel3D,sources,receiver_l
         density = _yee3_density(wave,volume,precision)
         rec = _yee3_recorder(ctx,grid,receivers,length(wave),precision)
         _yee3_initialize!(state,ctx.g,initial_fields,shot>1)
-        for n in eachindex(density)
-            _yee3_step!(ctx,state,source,density[n],rec,n)
-        end
-        KA.synchronize(ctx.backend)
+        _yee3_record_shot!(ctx,state,source,density,rec)
         samples = rec.values isa Matrix{precision} ? rec.values : Array(rec.values)
         out[shot] = _checked_wavefield(samples)
     end
