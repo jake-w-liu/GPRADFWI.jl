@@ -350,8 +350,8 @@ end
 
 Run spatially parallel Yee updates on a KernelAbstractions backend. Fields and
 compact CPML strips stay on the device throughout the shot. Supply host material
-maps and obtain an `nt × nreceiver` Float64 matrix. Choose Float32 explicitly on
-devices without double precision.
+maps and obtain an `nt × nreceiver` Float64 matrix. Field arithmetic defaults
+to Float64 on double-capable backends and Float32 on other devices.
 """
 function run_forward!(backend::KA.Backend, config::FDTDConfig, eps_inf, deps, tau, sigma,
                       src; precision::Type=_field_precision(backend))

@@ -3,6 +3,7 @@ import KernelAbstractions as KA
 
 function test_device_survey(backend; precisions=(Float64, Float32))
     @testset "Batched survey on $(typeof(backend))" begin
+        default_type = KA.supports_float64(backend) ? Float64 : Float32
         nx, ny = 23, 18
         shot(i, receivers; p=3, nt=53) =
             create_config(nx=nx, ny=ny, dx=0.01, fc=650e6, npml=p, nt=nt,
@@ -59,7 +60,7 @@ function test_device_survey(backend; precisions=(Float64, Float32))
                           eachindex(raw))
                 result = GPRADFWI.device_survey(backend,args...; batch_size=width, precision=T)
                 tol = T === Float64 ? 1e-8 : 1e-5
-                @test result.misfit ≈ expected_loss rtol=tol
+                @test result.misfit ≈ expected_loss rtol=(T === Float64 ? 2e-13 : 1e-5)
                 @test result.gradient[1:2:end] ≈ expected[1:2:end] rtol=tol
                 @test result.gradient[2:2:end] ≈ expected[2:2:end] rtol=tol
                 # Both constitutive parameters at the under-resolved source pole.
@@ -67,10 +68,20 @@ function test_device_survey(backend; precisions=(Float64, Float32))
                 @test isapprox(result.gradient[2], expected[2]; rtol=tol)
                 @test result.trajectory_bytes == sizeof(T)*count(mask)*(c1.nt+1)*min(3,width)
             end
-            loss_only = GPRADFWI.device_survey(backend,args...; batch_size=2, gradient=false)
-            @test loss_only.misfit ≈ expected_loss rtol=2e-13
-            @test isnothing(loss_only.gradient)
-            @test loss_only.trajectory_bytes == 0
+            for T in precisions
+                settings = T === default_type ? (;) : (;precision=T)
+                loss_only = GPRADFWI.device_survey(backend,args...; batch_size=2,
+                                                   gradient=false,settings...)
+                # Sum independent single-shot residuals in Float64 after
+                # propagating the fields at the same precision as the survey.
+                single_shots = run_forward_survey(configs,waves,eps_bg,physics...,sigma;
+                                                  backend,precision=T,batch_size=1)
+                measured_loss = sum(0.5 * sum(abs2, y - d) for (y,d) in zip(single_shots,observations))
+                @test loss_only.misfit ≈ measured_loss rtol=2e-13
+                @test loss_only.misfit ≈ expected_loss rtol=(T === Float64 ? 2e-13 : 1e-5)
+                @test isnothing(loss_only.gradient)
+                @test loss_only.trajectory_bytes == 0
+            end
             @test_throws ArgumentError GPRADFWI.device_survey(backend,args...; batch_size=0)
             @test_throws DimensionMismatch GPRADFWI.device_survey(backend,x,configs,
                 observations[1:end-1],waves,eps_bg,physics...,sigma,mask,:both)
@@ -88,7 +99,6 @@ function test_device_survey(backend; precisions=(Float64, Float32))
             data_loss(z) = sum(forward_misfit(z,cs[j],ds[j],ws[j],eps_bg,physics...,
                                                sigma,mask,:eps_inf) for j in eachindex(cs))
             gradient_fd = fd_gradient(z -> data_loss(z) + penalty(z), initial; h=2e-6)
-            default_type = KA.supports_float64(backend) ? Float64 : Float32
             if !KA.supports_float64(backend)
                 @test_throws ArgumentError run_forward_survey(cs,ws,eps_bg,physics...,sigma;
                                                               backend,precision=Float64)
