@@ -145,6 +145,31 @@ function test_pole_fwi3d_controls()
         @test all(isfinite,q.run(free_time();param_type=:material,max_iter=0).gradient)
         times[findfirst(q.mask)] = 0.
         @test_throws DomainError q.run(free_time();param_type=:material,max_iter=0)
+
+        # At zero strength the relaxation time is unobservable, while adding
+        # dispersive strength has a finite one-sided waveform derivative.
+        g = YeeGrid3D(7,6,5;spacing=.012)
+        s = YeePoint3D(3,3,3,:Ez)
+        tau = 2g.dt
+        model(d) = DebyeModel3D(3.0,.005;strengths=d,relaxation_times=tau)
+        mask = falses(size(g))
+        mask[3,3,3] = true
+        w = [1e-6]
+        obs = forward3d(g,model(.35),s,[s],w)
+        den = 3.0 + .005*g.dt/(2eps0)
+        e = -(g.dt/eps0)*w[1]/(den*prod(g.spacing))
+        wnew = 1+(tau/g.dt)*expm1(-g.dt/tau)
+        expected = -(e-only(obs))*e*wnew/den
+        for f in (gradient3d,ad_gradient3d)
+            out = f(g,model(0.0),s,[s],w,obs;mask,pole_gradients=true)
+            @test only(only(out.gradient.strengths)) ≈ expected rtol=1e-13
+            @test iszero(only(only(out.gradient.relaxation_times)))
+        end
+        fit = run_fwi3d(g,model(0.0),[s],[s],[w],[obs],mask;param_type=:material,
+                        lower_bound=3.0,upper_bound=3.0,lower_bound_sigma=.005,upper_bound_sigma=.005,
+                        tau_bounds=(tau,tau),max_iter=3,verbose=false)
+        @test only(fit.model.strengths[1][mask])>0
+        @test last(fit.loss_history)<first(fit.loss_history)
     end
 end
 

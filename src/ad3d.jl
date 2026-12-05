@@ -71,7 +71,8 @@ sum of squared receiver residuals. Returns `misfit`, `gradient` and `stats`.
 Permittivity and conductivity gradients are vectors in column-major mask order.
 With `pole_gradients=true`, `strengths` and `relaxation_times` also contain a
 vector for each pole. The latter derivatives are per second. This option
-requires positive strength and time for each pole at every selected voxel.
+requires positive relaxation times at selected voxels. A zero-strength pole has
+a one-sided strength derivative and zero relaxation-time derivative.
 
 The forward pass saves block-boundary electric, magnetic, polarization and
 CPML states. The reverse pass replays each preceding block once. The default

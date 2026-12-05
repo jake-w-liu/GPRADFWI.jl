@@ -172,7 +172,7 @@ end
 function _r3_active_pole(model,p,I)
     de=_yee3_sample(model.strengths[p],I)
     tau=_yee3_sample(model.relaxation_times[p],I)
-    de>0 && tau>0 || throw(DomainError((de,tau),"pole gradients require positive strength and tau at selected voxels"))
+    tau>0 || throw(DomainError(tau,"pole gradients require positive relaxation times at selected voxels"))
     return de,tau
 end
 
@@ -285,7 +285,8 @@ Compute the unweighted half-squared receiver residual and its discrete adjoint.
 The gradient contains physical derivatives in column-major mask order for
 `eps_inf` and `sigma`. With `pole_gradients=true`, `strengths` and
 `relaxation_times` each contain one vector per pole. Selected strength/time
-pairs must be strictly positive for that option. Electric and magnetic receiver
+pairs require positive relaxation times. At zero strength the strength derivative
+is one-sided and the relaxation-time derivative vanishes. Electric and magnetic receiver
 samples may appear in any order and may be repeated.
 
 Forward and transpose kernels execute on the selected backend. Host arrays
@@ -358,13 +359,14 @@ grid spacings. These three modes fix all Debye poles.
 
 `param_type=:material` fits ε∞, σ and every Debye pole in each selected voxel.
 Its physical coordinates are interleaved as `(ε∞, σ, Δε₁, τ₁, Δε₂, τ₂, …)`
-in column-major voxel order, with τ in seconds. All fitted strengths and times
-must be positive. A model with zero poles uses the same coordinates as `:both`.
+in column-major voxel order, with τ in seconds. Strengths can start at zero.
+Fitted relaxation times must be positive. A model with zero poles uses the same coordinates as `:both`.
 Set `strength_bounds=(lower, upper)` and `tau_bounds=(lower, upper)`, with a scalar
-or one value per pole on either side. The default lower bound for each property
-is √eps(Float64) times its smallest selected initial value, and the upper bound
-is unbounded. Equal positive bounds fix a coordinate. `strength_scales` and
-`tau_scales` default to the median selected initial property of each pole.
+or one value per pole on either side. The default lower bound is zero for strength
+and √eps(Float64) times the smallest selected initial time for each pole, with a
+positive floating-point floor. The default upper bound is unbounded. Equal bounds fix
+a coordinate. `strength_scales` and `tau_scales` default to the median selected initial
+value. A zero median strength uses the largest selected strength, or one if all are zero.
 `lambda_strength` and `lambda_tau` weight the same physical spatial-gradient
 penalty per pole. These scales and weights may also be scalars or per-pole lists.
 The default adjoint runs all field updates on `backend`. The optional
@@ -420,7 +422,7 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     fields = _r3_channels(full(initial.eps_inf),full(initial.sigma),strengths,times)
     selected = param_type === :sigma ? (2,) : param_type === :eps_inf ? (1,) : eachindex(fields)
     stride = length(selected)
-    ds = _r3_pole_controls(strengths,cells,strength_bounds,strength_scales,lambda_strength,"strength")
+    ds = _r3_pole_controls(strengths,cells,strength_bounds,strength_scales,lambda_strength,"strength";allow_zero=true)
     ts = _r3_pole_controls(times,cells,tau_bounds,tau_scales,lambda_tau,"relaxation time")
     function expand_options(e,s,d,t)
         values = _r3_channels(e,s,d,t)
@@ -515,20 +517,27 @@ function _r3_pole_option(value,defaults,name)
     return Tuple(Float64.(value))
 end
 
-function _r3_pole_controls(fields,cells,bounds,scales,weights,name)
+function _r3_pole_controls(fields,cells,bounds,scales,weights,name;allow_zero=false)
     values = map(f -> f[cells],fields)
-    all(v -> all(>(0),v),values) || throw(DomainError(name,"fitted pole $name must be positive at selected voxels"))
+    valid = allow_zero ? >=(0) : >(0)
+    all(v -> all(valid,v),values) || throw(DomainError(name,"invalid fitted pole $name at selected voxels"))
     if bounds !== nothing
         bounds isa Union{Tuple,AbstractVector} && length(bounds) == 2 ||
             throw(ArgumentError("$name bounds must be a (lower, upper) pair"))
     end
-    lower_default(v) = max(nextfloat(0.0),sqrt(eps(Float64))*minimum(v))
+    lower_default(v) = allow_zero ? 0.0 : max(nextfloat(0.0),sqrt(eps(Float64))*minimum(v))
+    function default_scale(v)
+        mid = median(v)
+        mid>0 && return mid
+        top = maximum(v)
+        return top>0 ? top : 1.0
+    end
     lower = _r3_pole_option(isnothing(bounds) ? nothing : first(bounds),map(lower_default,values),"$name lower bound")
     upper = _r3_pole_option(isnothing(bounds) ? nothing : last(bounds),map(_ -> Inf,values),"$name upper bound")
-    scale = _r3_pole_option(scales,map(median,values),"$name scale")
+    scale = _r3_pole_option(scales,map(default_scale,values),"$name scale")
     weight = _r3_pole_option(weights,map(_ -> 0.0,values),"$name regularization")
-    all(i -> isfinite(lower[i]) && 0 < lower[i] <= upper[i],eachindex(lower)) ||
-        throw(ArgumentError("$name bounds must be positive and ordered"))
+    all(i -> isfinite(lower[i]) && valid(lower[i]) && lower[i]<=upper[i],eachindex(lower)) ||
+        throw(ArgumentError("invalid or unordered $name bounds"))
     all(v -> isfinite(v) && v > 0,scale) || throw(ArgumentError("$name scales must be finite and positive"))
     all(v -> isfinite(v) && v >= 0,weight) || throw(ArgumentError("$name weights must be finite and nonnegative"))
     return (;lower,upper,scale,weight)
