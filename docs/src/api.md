@@ -51,6 +51,7 @@ fd_gradient
 ad_gradient
 checkpoint_schedule
 checkpointed_gradient
+debye_gradient
 hand_adjoint_gradient
 hand_adjoint_store_all_bytes
 device_gradient
@@ -63,6 +64,7 @@ device_survey
 run_fwi
 run_fwi_multisource
 run_fwi_multipole
+fit_dispersive_inclusion
 ```
 
 ## Internal implementation

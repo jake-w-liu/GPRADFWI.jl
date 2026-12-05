@@ -42,6 +42,7 @@ include("cpml.jl")
 include("debye.jl")
 include("fdtd.jl")
 include("checkpoint.jl")
+include("material_inversion.jl")
 include("multipole.jl")
 include("hand_adjoint.jl")
 include("device.jl")
@@ -55,13 +56,14 @@ export FWIResult
 export create_config, create_source
 export run_forward!, run_forward_snapshots, compute_misfit, forward_misfit
 export fd_gradient, ad_gradient
-export checkpointed_gradient, checkpoint_schedule, device_gradient, device_survey
+export checkpointed_gradient, checkpoint_schedule, debye_gradient, device_gradient, device_survey
 export run_forward_survey
 export run_fwi, run_fwi_multisource
 export MultiPoleDebyeMedium, init_multipole_coeffs
 export discrete_debye_susceptibility, run_forward_multipole!
 export multipole_forward_misfit_eps
 export run_fwi_multipole
+export fit_dispersive_inclusion
 export hand_adjoint_gradient, hand_adjoint_store_all_bytes
 
 end # module

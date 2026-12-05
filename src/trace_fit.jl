@@ -47,7 +47,7 @@ function trace_jacobian(predict, x, scales, lower, upper; h=2e-4)
     return prediction, J
 end
 
-function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, ridge=1e-3)
+function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, ridge=1e-3, h=2e-4)
     max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
     isfinite(ridge) && ridge > 0 || throw(ArgumentError("ridge must be finite and positive"))
     x = copy(x0)
@@ -55,19 +55,23 @@ function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, rid
     _check_trace(observed)
     loss(x) = 0.5 * sum(abs2, _check_trace(predict(x), length(observed)) .- observed)
     history = [loss(x)]
+    exact_fit = (16eps(Float64))^2 * sum(abs2,observed)
     for _ in 1:max_iter
-        predicted, J = trace_jacobian(predict, x, scales, lower, upper)
+        last(history) <= exact_fit && break
+        predicted, J = trace_jacobian(predict, x, scales, lower, upper;h)
         residual = predicted .- observed
         g = J' * residual
         free = [i for i in eachindex(x) if !((x[i] == lower[i] && g[i] >= 0) ||
                                               (x[i] == upper[i] && g[i] <= 0))]
         isempty(free) && break
-        # Damped SVD in dimensionless coordinates, without squaring the
-        # condition number by forming J'J.
-        U, s, V = svd(J[:, free])
+        # Orthogonally compress the tall waveform Jacobian before the SVD.
+        # The damped solution is identical to one from a full thin SVD.
+        F = qr!(length(free) == length(x) ? J : J[:,free])
+        U, s, V = svd(F.R)
         first(s) > 0 || break
         step = zeros(length(x))
-        step[free] = -(V * ((s ./ (s.^2 .+ (ridge * first(s))^2)) .* (U' * residual)))
+        rhs = F.Q' * residual
+        step[free] = -(V * ((s ./ (s.^2 .+ (ridge * first(s))^2)) .* (U' * view(rhs,1:length(s)))))
         accepted = false
         for _ in 0:20
             trial = clamp.(x .+ scales .* step, lower, upper)

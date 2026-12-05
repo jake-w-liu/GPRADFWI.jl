@@ -1,0 +1,122 @@
+using GPRADFWI, Test, LinearAlgebra
+import KernelAbstractions
+
+@testset "Four physical Debye gradients through checkpointed ADE" begin
+    c = create_config(nx=19,ny=17,dx=.01,fc=400e6,npml=4,nt=75,src_ix=4,src_iy=6,
+                      rx_iy=6,rx_ix_list=[3,4,8,4,13])
+    w = zeros(c.nt)
+    w[1:4] .= (1.,0.45,-0.6,-0.25)
+    m = (fill(4.1,c.nx,c.ny),fill(2.3,c.nx,c.ny),fill(0.24e-9,c.nx,c.ny),
+         fill(.003,c.nx,c.ny))
+    mask = falses(c.nx,c.ny)
+    mask[3:5,6] .= true
+    truth = map(copy,m)
+    for (mtrue, factor) in zip(truth,(1.3,1.4,1.25,0.75))
+        mtrue[mask] .*= factor
+    end
+    d = run_forward!(c,truth...,w)
+    function value(z)
+        compute_misfit(run_forward!(c,z...,w),d)
+    end
+    b = debye_gradient(c,d,w,m...,mask; block_size=13)
+    @test b.misfit ≈ value(m) rtol=1e-13
+    for (field,(grad,base)) in enumerate(zip(values(b.gradient),m))
+        for (j,I) in enumerate(findall(mask))
+            plus,minus=map(copy,m),map(copy,m)
+            h=1e-4*base[I]
+            plus[field][I]+=h
+            minus[field][I]-=h
+            fd=(value(plus)-value(minus))/(2h)
+            @test isapprox(grad[j],fd; rtol=2e-5)
+        end
+    end
+    zeros_in_mask=copy(m[2])
+    zeros_in_mask[mask].=0.0
+    @test_throws DomainError debye_gradient(c,d,w,m[1],zeros_in_mask,m[3],m[4],mask)
+    for ratio in (.39,.71,1.23)
+        short = map(copy,m)
+        short[3][mask] .= ratio*c.dt
+        g = debye_gradient(c,d,w,short...,mask; block_size=12).gradient.tau
+        for (k,I) in pairs(findall(mask))
+            plus,minus=map(copy,short),map(copy,short)
+            h=2e-5*short[3][I]
+            plus[3][I]+=h
+            minus[3][I]-=h
+            @test g[k] ≈ (value(plus)-value(minus))/(2h) rtol=2e-6
+        end
+    end
+end
+
+@testset "Profiled conductivity, trainable support and held-out traces" begin
+    nx,ny=24,22
+    shots = [create_config(;nx,ny,dx=.012,fc=f,npml=3,nt=115,src_ix=i,src_iy=5,
+                           rx_iy=6,rx_ix_list=[5,9,12,15,19])
+             for (i,f) in ((8,200e6),(16,650e6),(13,360e6))]
+    sources = [vcat(zeros(5),[1.,.7,-.3,-.4],zeros(106)) .* cos.(collect(0:114).*c.dt.*(2pi*c.source.fc)) for c in shots]
+    bg=(fill(4.,nx,ny),fill(2.,nx,ny),fill(.22e-9,nx,ny),fill(.004,nx,ny))
+    mask=falses(nx,ny); mask[7:17,8:17].=true
+    target=falses(nx,ny); target[10:12,10:12].=true
+    truth=map(copy,bg)
+    for (m,p) in zip(truth,(6.,3.3,.32e-9,.008))
+        m[target].=p
+    end
+    obs=run_forward_survey(shots,sources,truth...)
+    host=run_forward_survey(shots,sources,bg...)
+    init=copy(bg[1]); init[9:12,10:12].+=1.0
+    weights=[inv(norm(obs[k]-host[k])) for k in 1:2]
+    fit(;kw...)=GPRADFWI.fit_dispersive_inclusion(shots[1:2],obs[1:2],sources[1:2],bg...,
+                         mask,init;shot_weights=weights,iterations=4,kw...)
+    r=fit(;fixed_support=target,sigma_profile=[.004])
+    @test r.material ≈ [6.,3.3,.32e-9,.008] rtol=1e-5
+    @test r.material[3] ≈ .32e-9 rtol=1e-5
+    @test r.support == target
+    @test 0 < r.sigma_independent_fraction <= 1
+    @test length(r.singular_values)==4 && last(r.singular_values)>0
+    @test only(r.profile).loss > last(r.history).loss+1e-8
+    d=run_forward!(shots[3],r.eps_inf_est,r.deps_est,r.tau_est,r.sigma_est,sources[3])
+    @test norm(d-obs[3])/norm(host[3]-obs[3]) < 1e-6
+    f32=fit(;fixed_support=target,backend=KernelAbstractions.CPU(),precision=Float32,batch_size=2)
+    @test all(isapprox.(f32.material,[6.,3.3,.32e-9,.008];rtol=.005))
+    d32=run_forward!(shots[3],f32.eps_inf_est,f32.deps_est,f32.tau_est,f32.sigma_est,sources[3])
+    @test norm(d32-obs[3])/norm(host[3]-obs[3]) < 5e-5
+    s=fit(;widths=(.9,.32),refinement_steps=2)
+    @test all(.!s.support .| mask)
+    @test count(s.support .& target)/count(s.support .| target) > .7
+    @test s.sigma_est == fill(bg[4][1],nx,ny) .+ s.support.*(s.material[4]-bg[4][1])
+    @test last(s.history).loss < .12*first(s.history).loss
+    @test_throws ArgumentError fit(;fixed_support=Int.(target))
+    @test_throws ArgumentError fit(;sigma_profile=[-0.1])
+    short=create_config(;nx,ny,dx=.012,fc=200e6,npml=3,nt=2,src_ix=11,src_iy=11,
+                        rx_iy=11,rx_ix_list=[11])
+    two=[1.,0.]
+    obs2=run_forward!(short,truth...,two)
+    sparse_fit=GPRADFWI.fit_dispersive_inclusion([short],[obs2],[two],bg...,mask,init;
+                                        fixed_support=target,iterations=1)
+    @test sparse_fit.material_rank < 4
+    @test isinf(sparse_fit.condition)
+    fixed_deps=zeros(nx,ny); fixed_deps[10,10]=2.2
+    fixed_tau=zeros(nx,ny); fixed_tau[10,10]=.21e-9
+    fixed_obs=run_forward_survey(shots[1:2],sources[1:2],truth[1],fixed_deps,fixed_tau,truth[4])
+    fixed=fit_dispersive_inclusion(shots[1:2],fixed_obs,sources[1:2],bg[1],fixed_deps,fixed_tau,bg[4],
+                        mask,init;fixed_support=target,fit_poles=false,sigma_profile=[.004],iterations=3)
+    @test fixed.material[2:3] == [0.,0.]
+    @test only(fixed.profile).material[2:3] == [0.,0.]
+    @test fixed.deps_est == fixed_deps
+    @test fixed.tau_est == fixed_tau
+    disconnected=falses(nx,ny)
+    disconnected[5:9,8:13].=true; disconnected[16:20,8:13].=true
+    compact=falses(nx,ny); compact[6:8,9:11].=true
+    seed=copy(bg[1]); seed[compact].+=2.; seed[17:19,9:11].+=1.75
+    local_model=map(copy,bg)
+    for (m,p) in zip(local_model,(6.,3.3,.32e-9,.008))
+        m[compact].=p
+    end
+    scattered=run_forward_survey(shots[1:2],sources[1:2],local_model...)
+    local_weights=[inv(norm(scattered[k]-host[k])) for k in 1:2]
+    rlocal=fit_dispersive_inclusion(shots[1:2],scattered,sources[1:2],bg...,disconnected,seed;
+                                   shot_weights=local_weights)
+    @test rlocal.initial_geometry[1:2] == [7.,10.]
+    @test any(rlocal.support)
+    @test all(.!rlocal.support .| disconnected)
+    @test count(rlocal.support .& compact)/count(rlocal.support .| compact)>0.65
+end

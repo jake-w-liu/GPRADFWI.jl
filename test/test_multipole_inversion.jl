@@ -102,7 +102,7 @@ end
     end
 end
 
-include(joinpath(@__DIR__, "..", "examples", "trace_fit.jl"))
+import GPRADFWI: TraceFit
 @testset "Trace Jacobian and bounded amplitude fit" begin
     # Includes a one-sided conductivity derivative at zero. Compare with an
     # analytic nonlinear trace map rather than the fitted objective gradient.

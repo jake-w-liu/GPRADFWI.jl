@@ -1,6 +1,9 @@
 # revision_reduced_common.jl
 # Shared reduced-domain setup for revision experiments (uncertainty + multi-seed noise).
 
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("reduced-domain revision experiments require Julia 1.12; found Julia $(VERSION)")
+
 using GPRADFWI
 using Printf
 using Statistics
@@ -15,11 +18,32 @@ function build_reduced_multisource_context()
     ny = round(Int, domain_y / grid_dx)
     npml = 8
 
+    surface_j = npml + 8
+    layer1_top = surface_j
+    layer1_bot = surface_j + 22
+    layer2_top = layer1_bot + 1
+    pipe_cx = nx ÷ 2
+    pipe_cy = surface_j + 14
+    pipe_r = 4
+
     rx_y = npml + 6
     rx_x_list = collect((npml+2):3:(nx-npml-2))
 
     src_x_list = [18, 40, 62]
     nsrc = length(src_x_list)
+
+    timing_config = create_config(
+        nx=nx, ny=ny, dx=grid_dx, fc=fc_gpr, npml=npml,
+        src_ix=first(src_x_list), src_iy=rx_y,
+        rx_iy=rx_y, rx_ix_list=rx_x_list,
+        nt=1,
+    )
+    target_depth_m = (pipe_cy - surface_j) * grid_dx
+    propagation_eps_r = 8.0
+    required_capture_s = timing_config.source.t0 +
+        2.0 * target_depth_m * sqrt(propagation_eps_r) / c0 +
+        0.5 / timing_config.source.fc
+    nt = ceil(Int, required_capture_s / timing_config.dt)
 
     configs = FDTDConfig[]
     src_waveforms = Vector{Float64}[]
@@ -28,20 +52,19 @@ function build_reduced_multisource_context()
             nx=nx, ny=ny, dx=grid_dx, fc=fc_gpr, npml=npml,
             src_ix=sx, src_iy=rx_y,
             rx_iy=rx_y, rx_ix_list=rx_x_list,
-            nt=240,
+            nt=nt,
         )
         push!(configs, cfg)
         push!(src_waveforms, create_source(cfg))
     end
+    last_sample_s = configs[1].nt * configs[1].dt
+    last_sample_s >= required_capture_s ||
+        error("reduced-domain trace does not cover the target return")
 
     eps_inf_true = ones(nx, ny)
     deps_true = zeros(nx, ny)
     tau_true = zeros(nx, ny)
     sigma_true = zeros(nx, ny)
-
-    surface_j = npml + 8
-    layer1_top = surface_j
-    layer1_bot = surface_j + 22  # ~22 cm thick
 
     for j in layer1_top:min(layer1_bot, ny), i in 1:nx
         eps_inf_true[i, j] = 4.0
@@ -50,17 +73,12 @@ function build_reduced_multisource_context()
         sigma_true[i, j] = 0.005
     end
 
-    layer2_top = layer1_bot + 1
     for j in layer2_top:ny, i in 1:nx
         eps_inf_true[i, j] = 6.0
         deps_true[i, j] = 10.0
         tau_true[i, j] = 1.0e-9
         sigma_true[i, j] = 0.02
     end
-
-    pipe_cx = nx ÷ 2
-    pipe_cy = surface_j + 14
-    pipe_r = 4
 
     for j in 1:ny, i in 1:nx
         if (i - pipe_cx)^2 + (j - pipe_cy)^2 <= pipe_r^2
@@ -108,6 +126,10 @@ function build_reduced_multisource_context()
         pipe_cx=pipe_cx,
         pipe_cy=pipe_cy,
         pipe_r=pipe_r,
+        target_depth_m=target_depth_m,
+        propagation_eps_r=propagation_eps_r,
+        required_capture_s=required_capture_s,
+        last_sample_s=last_sample_s,
         inv_x_lo=inv_x_lo,
         inv_x_hi=inv_x_hi,
         inv_y_lo=inv_y_lo,
