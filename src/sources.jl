@@ -20,8 +20,8 @@ end
     create_source(config::FDTDConfig)
 
 Pre-compute the source time series for all time steps.
-The Ricker wavelet is sampled at `(n - 0.5) * config.dt`, matching the
-electric-field half-step convention. Returns a `Vector{Float64}` of length
+The Ricker current is sampled at `(n - 0.5) * config.dt`, midway between
+successive electric fields in Ampère's update. Returns a `Vector{Float64}` of length
 `config.nt`.
 """
 function create_source(config::FDTDConfig)

@@ -36,6 +36,7 @@ create_source
 run_forward!
 run_forward_snapshots
 run_forward_multipole!
+run_forward_survey
 init_multipole_coeffs
 compute_misfit
 forward_misfit
@@ -48,8 +49,12 @@ discrete_debye_susceptibility
 ```@docs
 fd_gradient
 ad_gradient
+checkpoint_schedule
+checkpointed_gradient
 hand_adjoint_gradient
 hand_adjoint_store_all_bytes
+device_gradient
+device_survey
 ```
 
 ## Inversion Drivers
@@ -57,6 +62,7 @@ hand_adjoint_store_all_bytes
 ```@docs
 run_fwi
 run_fwi_multisource
+run_fwi_multipole
 ```
 
 ## Internal implementation

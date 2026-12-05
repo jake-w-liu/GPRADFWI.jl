@@ -175,13 +175,33 @@
         @test all(cpml.psi_ezy_y1 .== 0.0)
     end
 
-    @testset "Right/top H-field compact indexing" begin
+    @testset "Magnetic update places the right and top CPML histories on staggered nodes" begin
         nx, ny, npml = 24, 20, 4
+        config = create_config(; nx, ny, npml, dx=0.01, fc=300e6,
+                               src_ix=12, src_iy=10, rx_ix_list=[12], rx_iy=10, nt=2)
+        state, profiles = GPRADFWI._wave_workspace(config)
+        # This polynomial has distinct, exactly representable Yee differences in both axes.
+        state.Ez .= [i^2 + 3i*j - 2j^2 for i in 1:nx, j in 1:ny]
         right_x = nx-npml:nx-1
         top_y = ny-npml:ny-1
+        delta_x = [2i + 1 + 3j for i in right_x, j in 1:ny]
+        delta_y = [3i - 4j - 2 for i in 1:nx, j in top_y]
+        expected_x = delta_x .* profiles.ch_x[right_x]
+        expected_y = delta_y .* permutedims(profiles.ch_y[top_y])
+        ax, ay = config.dt/(mu0*config.dx), config.dt/(mu0*config.dy)
 
-        @test [GPRADFWI._right_pml_compact_index(i, nx, npml) for i in right_x] == collect(1:npml)
-        @test [GPRADFWI._right_pml_compact_index(j, ny, npml) for j in top_y] == collect(1:npml)
+        GPRADFWI._update_H!(state.Hx, state.Hy, state.Ez, ax, ay, profiles, nx, ny, state)
+        @test state.psi_hyx_x2 == expected_x
+        @test state.psi_hxy_y2 == expected_y
+        expected_hy = ax .* (delta_x ./ profiles.kappa_hx[right_x] .+ expected_x)
+        expected_hx = -ay .* (delta_y ./ permutedims(profiles.kappa_hy[top_y]) .+ expected_y)
+        @test state.Hy[right_x,:] ≈ expected_hy rtol=8eps(Float64)
+        @test state.Hx[:,top_y] ≈ expected_hx rtol=8eps(Float64)
+
+        # Holding E fixed gives psi₂ = (1 + b) psi₁ at every physical H node.
+        GPRADFWI._update_H!(state.Hx, state.Hy, state.Ez, ax, ay, profiles, nx, ny, state)
+        @test state.psi_hyx_x2 ≈ expected_x .* (1 .+ profiles.bh_x[right_x]) rtol=8eps(Float64)
+        @test state.psi_hxy_y2 ≈ expected_y .* (1 .+ permutedims(profiles.bh_y[top_y])) rtol=8eps(Float64)
     end
 
     @testset "Zero-width CPML is a finite no-PML configuration" begin

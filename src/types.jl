@@ -29,13 +29,6 @@ function DebyeMedium(; eps_inf=1.0, deps=0.0, tau=0.0, sigma=0.0)
 end
 
 """
-Non-dispersive medium (Debye with deps=0, tau=0).
-"""
-function SimpleMedium(; eps_r=1.0, sigma=0.0)
-    return DebyeMedium(eps_r, 0.0, 0.0, sigma)
-end
-
-"""
     CPMLParams
 
 Convolutional PML parameters for absorbing boundaries.
@@ -174,20 +167,6 @@ function _validate_config(config::FDTDConfig)
     all(i -> 2 <= i < nx, config.rx_ix) && all(j -> 2 <= j < ny, config.rx_iy) ||
         throw(ArgumentError("receivers must lie on updated interior E nodes"))
     return nothing
-end
-
-"""
-    GPRSetup
-
-Complete GPR simulation setup including domain geometry and material model.
-"""
-struct GPRSetup
-    config::FDTDConfig
-    # Material maps (nx × ny): parameterize by eps_inf, deps, tau, sigma
-    eps_inf_map::Matrix{Float64}
-    deps_map::Matrix{Float64}
-    tau_map::Matrix{Float64}
-    sigma_map::Matrix{Float64}
 end
 
 """

@@ -3,10 +3,6 @@ using GPRADFWI
 using Enzyme
 using LinearAlgebra
 
-if !isdefined(GPRADFWI, :MultiPoleDebyeMedium)
-    Base.include(GPRADFWI, joinpath(@__DIR__, "..", "src", "multipole.jl"))
-end
-
 const MP = GPRADFWI
 
 @testset verbose = true "Multi-pole Debye FDTD" begin

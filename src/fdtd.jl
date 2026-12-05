@@ -49,9 +49,6 @@ end
     return delta_E
 end
 
-@inline _right_pml_compact_index(index::Int, grid_size::Int, compact_size::Int) =
-    index - (grid_size - compact_size) + 1
-
 function _validate_snapshot_steps(snap_steps::AbstractVector{<:Integer}, nt::Int)
     all(1 .<= snap_steps .<= nt) || throw(ArgumentError("snapshot steps must be in 1:$nt"))
     allunique(snap_steps) || throw(ArgumentError("snapshot steps must be unique"))

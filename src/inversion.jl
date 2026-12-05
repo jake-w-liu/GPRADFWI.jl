@@ -72,8 +72,6 @@ function ad_gradient(f::Function, x::Vector{Float64})
     return dx
 end
 
-_line_search_needs_fallback(ls_success::Bool) = !ls_success
-
 function _projected_gradient_norm(x::Vector{Float64}, grad::Vector{Float64},
                                   lower::Vector{Float64}, upper::Vector{Float64})
     length(x) == length(grad) == length(lower) == length(upper) ||

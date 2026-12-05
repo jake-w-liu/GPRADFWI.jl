@@ -4,10 +4,6 @@ using LinearAlgebra
 using Enzyme
 using GPRADFWI
 
-if !isdefined(GPRADFWI, :HandAdjointTape)
-    Base.include(GPRADFWI, joinpath(@__DIR__, "..", "src", "hand_adjoint.jl"))
-end
-
 function _matched_hand_problem()
     nx, ny, p, nt = 18, 16, 3, 38
     config = create_config(

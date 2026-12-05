@@ -362,15 +362,32 @@ end
         @test f_step < f0  # steepest descent must decrease cost
     end
 
-    @testset "Armijo failure triggers manuscript fallback" begin
-        ls_success = false
-        f_val = 1.0
-        f_new = 0.99999999995
-        armijo_rhs = 0.99999999990
+    @testset "Projected Armijo search and steepest descent fallback" begin
+        terms(value) = (; total=value, data=value, reg_eps=0.0, reg_sigma=0.0)
+        # From zero, a unit step decreases the objective by only 5e-5.
+        # Its slope is -1, so the Armijo condition requires a decrease of 1e-4.
+        c = 1 - 5e-5
+        cost(x) = terms(1 - x[1] + c*x[1]^2)
+        derivative(x) = [2c*x[1] - 1]
+        run = GPRADFWI._projected_lbfgs(cost, derivative, [0.0], [-2.0], [2.0];
+                                        max_iter=1, verbose=false)
+        @test 0 < only(run.x) < 1
+        @test run.line_search_backtracks[end] >= 1
+        @test run.loss_history[end] <= 1 - 1e-4 * only(run.x)
 
-        @test f_new < f_val
-        @test f_new > armijo_rhs
-        @test GPRADFWI._line_search_needs_fallback(ls_success)
+        # For this curvature an initial descent step must have alpha < 2e-8.
+        # All 24 trials from alpha=1 fail. The fallback restarts at 0.01.
+        stiff_cost(x) = terms(5e7 * x[1]^2)
+        stiff_gradient(x) = [1e8 * x[1]]
+        initial = [1e-8]
+        retry = GPRADFWI._projected_lbfgs(stiff_cost, stiff_gradient, initial, [-1.0], [1.0];
+                                          max_iter=1, verbose=false)
+        @test length(retry.loss_history) == 2
+        @test retry.line_search_backtracks[end] >= 24
+        alpha = retry.step_alpha_history[end]
+        @test 0 < alpha < 2e-8
+        @test only(retry.x) ≈ only(initial) - alpha
+        @test retry.loss_history[end] == stiff_cost(retry.x).total < stiff_cost(initial).total
     end
 
     # ── Category D: Single-cell inversion ─────────────────────────────────

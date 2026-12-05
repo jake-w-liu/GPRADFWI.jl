@@ -2,8 +2,6 @@ module GPRADFWI
 
 using LinearAlgebra
 using Printf
-using Random
-using DelimitedFiles
 using Statistics
 
 # ── Constants ──────────────────────────────────────────────────────────
