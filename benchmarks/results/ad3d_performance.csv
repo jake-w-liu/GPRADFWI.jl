@@ -1,0 +1,6 @@
+# Independent processes; warm single-thread Julia 1.12.7, Enzyme 0.13.129, Intel(R) Core(TM) Ultra 7 265K, NT.
+# RSS is the whole-process high-water mark including compilation. Explicit persistent history excludes Enzyme's temporary tape.
+method,nx,ny,nz,nt,mask_voxels,threads,repeats,median_seconds,minimum_seconds,host_alloc_bytes,peak_rss_bytes,explicit_persistent_history_bytes,checkpoints,replayed_steps,eps_gradient_relative_l2,sigma_gradient_relative_l2
+compact_adjoint,27,23,19,112,576,1,3,0.0831008,0.0814119,4810569,834613248,1562112,0,0,0.0,0.0
+one_block,27,23,19,112,576,1,3,7.0683466,6.9850316,2778927949,3687391232,0,0,0,7.570333821923385e-16,1.4459395540665853e-15
+checkpointed,27,23,19,112,576,1,3,6.6700946,6.6341719,2789408792,1245360128,11511600,10,110,7.570333821923385e-16,1.4459395540665853e-15

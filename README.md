@@ -29,7 +29,7 @@ traces = forward3d(grid, model, source, receivers, pulse)
 size(traces)  # (180, 2)
 ```
 
-Use `forward3d_survey` for multiple shots and `run_fwi3d` to fit permittivity, conductivity or Debye parameters in selected voxels. For 2D profiles, start with `create_config` and `run_forward!`. [2D example](examples/experiments.jl) · [3D inversion example](examples/run_inversion3d.jl)
+Use `forward3d_survey` for multiple shots and `run_fwi3d` to fit permittivity, conductivity or Debye parameters in selected voxels. Inversions offer a discrete adjoint on CPU and GPU, and Enzyme automatic differentiation on CPU. For 2D profiles, start with `create_config` and `run_forward!`. [2D example](examples/experiments.jl) · [3D inversion example](examples/run_inversion3d.jl)
 
 The CPU path runs on Windows, Linux and macOS. For NVIDIA GPUs, load `CUDA` and pass `backend=CUDA.CUDABackend()`. On Apple silicon, load `Metal` and pass `backend=Metal.MetalBackend()`. Add the corresponding GPU package to your Julia environment first.
 
