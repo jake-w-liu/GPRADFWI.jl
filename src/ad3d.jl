@@ -94,8 +94,7 @@ function ad_gradient3d(grid::YeeGrid3D, model::DebyeModel3D, source::YeePoint3D,
             _r3_active_pole(model,p,i)
         end
     end
-    current = Float64.(waveform) ./ prod(grid.spacing)
-    all(isfinite,current) || throw(ArgumentError("source current density must be finite"))
+    current = _yee3_density(waveform,prod(grid.spacing),Float64)
     observed = Matrix{Float64}(observations)
     state = _yee3_state(ctx.backend,ctx.g,npoles,Float64)
     nt = length(current)

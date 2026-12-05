@@ -64,7 +64,10 @@ time in seconds per Debye pole. Conductivity is in S/m. A positive
 strength with zero relaxation time contributes instantaneously to the
 permittivity. The three outgoing electric edges at a voxel's lower
 integer anchor share its material, giving an explicit staircase convention
-at interfaces. Array inputs are copied to host memory.
+at interfaces. Array inputs are copied to host memory. For up to eight poles,
+the forward solver stores scalar coefficients for homogeneous media. Repeated
+voxel materials use an exact coefficient table and one byte per node when
+there are at most 255 distinct material tuples and this reduces storage.
 """
 struct DebyeModel3D{E,S,D,R}
     eps_inf::E
@@ -134,6 +137,22 @@ function _yee3_point(grid::YeeGrid3D,point::YeePoint3D;source=false)
     return (i,j,k,u)
 end
 
+function _yee3_density(wave,volume,::Type{T}) where T
+    wave isa AbstractVector{<:Real} && !isempty(wave) ||
+        throw(ArgumentError("supply a nonempty real source waveform"))
+    isfinite(volume) && volume>0 || throw(DomainError(volume,"voxel volume is outside Float64 range"))
+    # The time loop submits one scalar per step. Download a device waveform
+    # in a single transfer and iterate ordinary host vectors and views directly.
+    host = wave isa Union{Vector,AbstractRange} || (wave isa SubArray && parent(wave) isa Array)
+    samples = host ? wave : Array(wave)
+    density = Vector{T}(undef,length(samples))
+    for (n,x) in enumerate(samples)
+        density[n] = x/volume
+    end
+    all(isfinite,density) || throw(ArgumentError("source current density must be finite at the requested precision"))
+    return density
+end
+
 _yee3_uniform(model) = model.eps_inf isa Real && model.sigma isa Real &&
     all(x -> x isa Real,model.strengths) && all(x -> x isa Real,model.relaxation_times)
 
@@ -154,8 +173,9 @@ function _yee3_validate_model(grid,model)
         ok(x) = isfinite(x) && (j==1 ? x>0 : x>=0)
         (v isa Real ? ok(v) : all(ok,v)) || throw(DomainError(j,"invalid 3D material values"))
     end
-    min_eps = _yee3_uniform(model) ? _yee3_instant_eps(model,1) : Inf
-    if !_yee3_uniform(model)
+    uniform = _yee3_uniform(model)
+    min_eps = uniform ? _yee3_instant_eps(model,1) : Inf
+    if !uniform
         for (l,I) in enumerate(CartesianIndices(dims))
             i,j,k = Tuple(I)
             (_yee3_eactive(Val(1),i,j,k,dims) || _yee3_eactive(Val(2),i,j,k,dims) ||
@@ -258,6 +278,47 @@ end
 _yee3_upload(::KA.CPU,a) = a
 _yee3_upload(backend,a) = _upload(backend,eltype(a),a)
 
+@inline function _yee3_site_properties(model,i)
+    vals(maps) = map(a -> _yee3_sample(a,i),maps)
+    return (eps_inf=_yee3_sample(model.eps_inf,i),sigma=_yee3_sample(model.sigma,i),
+            strengths=vals(model.strengths),relaxation_times=vals(model.relaxation_times))
+end
+
+function _yee3_material_table(grid,model,T)
+    # A single byte covers up to 255 distinct constitutive parameter sets.
+    # Continuous maps take the voxelwise path as soon as this bound is exceeded.
+    cells = prod(size(grid))
+    K = typeof(_yee3_site_properties(model,1))
+    lookup = Dict{K,UInt8}()
+    entries = K[]
+    for i in 1:cells
+        site = _yee3_site_properties(model,i)
+        key = get(lookup,site,0x00)
+        if iszero(key)
+            length(entries)<typemax(UInt8) || return nothing
+            push!(entries,site)
+            lookup[site] = UInt8(length(entries))
+        end
+    end
+    # Allocate an ID volume only if it reduces the final field-precision
+    # coefficient payload. Rejected continuous maps use bounded scratch space.
+    coefficient_bytes = (2+4length(model.strengths))*sizeof(T)
+    if length(entries)>1 && cells-length(entries)<=cells÷coefficient_bytes
+        return nothing
+    end
+    id = if length(entries)>1
+        ids = Array{UInt8}(undef,size(grid))
+        @inbounds for i in eachindex(ids)
+            ids[i] = lookup[_yee3_site_properties(model,i)]
+        end
+        ids
+    end
+    table = (eps_inf=[s.eps_inf for s in entries],sigma=[s.sigma for s in entries],
+             strengths=ntuple(p -> [s.strengths[p] for s in entries],length(model.strengths)),
+             relaxation_times=ntuple(p -> [s.relaxation_times[p] for s in entries],length(model.strengths)))
+    return (;table,id)
+end
+
 function _yee3_prepare(grid,model,backend,::Type{T}; compact=false) where T
     T in (Float32,Float64) || throw(ArgumentError("3D field precision must be Float32 or Float64"))
     native = isnothing(backend)
@@ -270,11 +331,21 @@ function _yee3_prepare(grid,model,backend,::Type{T}; compact=false) where T
     # edge. Keep voxel arrays for material differentiation and for long pole
     # lists, which could exceed device kernel argument limits if passed inline.
     homogeneous = compact && _yee3_uniform(model) && length(model.strengths)<=8
-    host_coeffs = _yee3_coefficients(grid,model,T; dims=homogeneous ? (1,1,1) : size(grid))
+    tabulated = compact && !homogeneous && length(model.strengths)<=8 ? _yee3_material_table(grid,model,T) : nothing
+    material = isnothing(tabulated) ? model : tabulated.table
+    dims = homogeneous ? (1,1,1) : (isnothing(tabulated) ? size(grid) : (length(material.eps_inf),1,1))
+    host_coeffs = _yee3_coefficients(grid,material,T;dims)
     all(a->all(isfinite,a),host_coeffs) && all(>(0),host_coeffs.cb) ||
         throw(ArgumentError("material coefficients exceed the requested field precision"))
-    if homogeneous
+    if homogeneous || (!isnothing(tabulated) && length(material.eps_inf)==1)
         dc = map(a -> ndims(a)==3 ? only(a) : Tuple(vec(a)),host_coeffs)
+    elseif !isnothing(tabulated)
+        function table_coefficients(a)
+            ndims(a)==3 && return upload(vec(a))
+            return ntuple(p -> upload(vec(a[:,:,:,p])),length(model.strengths))
+        end
+        table = map(table_coefficients,host_coeffs)
+        dc = (;table...,id=upload(tabulated.id))
     else
         dc = map(upload,host_coeffs)
     end
@@ -289,7 +360,8 @@ function _yee3_prepare(grid,model,backend,::Type{T}; compact=false) where T
     threaded = Threads.nthreads()>1 && prod(g.n)>=256min(Threads.nthreads(),grid.nz)
     threads = (32,4,2)
     return (; backend=ka,native=Val(native),threaded,g,dc,profiles,
-            hkernel=_yee3_hkernel!(ka,threads),ekernel=_yee3_ekernel!(ka,threads))
+            hkernel=_yee3_hkernel!(ka,threads),ekernel=_yee3_ekernel!(ka,threads),
+            gather=_yee3_gather!(ka,128))
 end
 
 function _yee3_state(backend,g,np,::Type{T}) where T
@@ -341,14 +413,15 @@ end
     return nothing
 end
 
-@inline _yee3_coeff(a::AbstractArray,i,j,k) = @inbounds a[i,j,k]
-@inline _yee3_coeff(a::Real,i,j,k) = a
-@inline _yee3_coeff(a::AbstractArray,i,j,k,p) = @inbounds a[i,j,k,p]
-@inline _yee3_coeff(a::Tuple,i,j,k,p) = @inbounds a[p]
+@inline _yee3_material_index(dc,i,j,k) = hasproperty(dc,:id) ? Int(@inbounds dc.id[i,j,k]) : CartesianIndex(i,j,k)
+@inline _yee3_coeff(a::AbstractArray,index) = @inbounds a[index]
+@inline _yee3_coeff(a::Real,index) = a
+@inline _yee3_coeff(a::AbstractArray,index,p) = @inbounds a[index,p]
+@inline _yee3_coeff(a::Tuple,index,p) = @inbounds _yee3_coeff(a[p],index)
 @inline _yee3_poles(a::AbstractArray) = axes(a,4)
 @inline _yee3_poles(a::Tuple) = eachindex(a)
 
-@inline function _yee3_ecomponent!(s,dc,profiles,g,source,amplitude,::Val{C},i,j,k) where C
+@inline function _yee3_ecomponent!(s,dc,profiles,g,source,amplitude,::Val{C},i,j,k,material) where C
     _yee3_eactive(Val(C),i,j,k,g.n) || return nothing
     A,B = mod1(C+1,3),mod1(C+2,3)
     @inbounds begin
@@ -361,45 +434,55 @@ end
             forcing -= amplitude
         end
         old = s.E[C][i,j,k]
-        new = _yee3_coeff(dc.ca,i,j,k)*old + _yee3_coeff(dc.cb,i,j,k)*forcing
+        new = _yee3_coeff(dc.ca,material)*old + _yee3_coeff(dc.cb,material)*forcing
         for p in _yee3_poles(dc.cp)
-            new += _yee3_coeff(dc.cp,i,j,k,p)*s.Q[C][i,j,k,p]
+            new += _yee3_coeff(dc.cp,material,p)*s.Q[C][i,j,k,p]
         end
         s.E[C][i,j,k] = new
         for p in _yee3_poles(dc.cp)
-            s.Q[C][i,j,k,p] = _yee3_coeff(dc.c1,i,j,k,p)*s.Q[C][i,j,k,p] +
-                                _yee3_coeff(dc.c0,i,j,k,p)*old + _yee3_coeff(dc.c2,i,j,k,p)*new
+            s.Q[C][i,j,k,p] = _yee3_coeff(dc.c1,material,p)*s.Q[C][i,j,k,p] +
+                                _yee3_coeff(dc.c0,material,p)*old + _yee3_coeff(dc.c2,material,p)*new
         end
     end
     return nothing
 end
 
 @inline function _yee3_enode!(s,dc,profiles,g,source,amplitude,i,j,k)
-    _yee3_ecomponent!(s,dc,profiles,g,source,amplitude,Val(1),i,j,k)
-    _yee3_ecomponent!(s,dc,profiles,g,source,amplitude,Val(2),i,j,k)
-    _yee3_ecomponent!(s,dc,profiles,g,source,amplitude,Val(3),i,j,k)
+    material = _yee3_material_index(dc,i,j,k)
+    _yee3_ecomponent!(s,dc,profiles,g,source,amplitude,Val(1),i,j,k,material)
+    _yee3_ecomponent!(s,dc,profiles,g,source,amplitude,Val(2),i,j,k,material)
+    _yee3_ecomponent!(s,dc,profiles,g,source,amplitude,Val(3),i,j,k,material)
     return nothing
 end
 
-@inline function _yee3_read(s,i,j,k,u)
-    @inbounds return u<=3 ? s.E[u][i,j,k] : s.H[u-3][i,j,k]
+@inline function _yee3_read_at(e,h,index,u)
+    # Literal component indices allow accelerator compilers to keep the six
+    # array descriptors out of per-thread local memory.
+    @inbounds begin
+        u==1 && return e[1][index]
+        u==2 && return e[2][index]
+        u==3 && return e[3][index]
+        u==4 && return h[1][index]
+        u==5 && return h[2][index]
+        return h[3][index]
+    end
 end
+
+@inline _yee3_read(s,i,j,k,u) = _yee3_read_at(s.E,s.H,CartesianIndex(i,j,k),u)
 
 @kernel function _yee3_hkernel!(s,profiles,g)
     i,j,k = @index(Global,NTuple)
     _yee3_hnode!(s,profiles,g,i,j,k)
 end
 
-@kernel function _yee3_ekernel!(s,dc,profiles,g,source,amplitude,rec,n)
+@kernel function _yee3_ekernel!(s,dc,profiles,g,source,amplitude)
     i,j,k = @index(Global,NTuple)
     _yee3_enode!(s,dc,profiles,g,source,amplitude,i,j,k)
-    if !isnothing(rec)
-        @inbounds r = rec.head[i,j,k]
-        @inbounds while r!=0
-            rec.values[n,r] = _yee3_read(s,i,j,k,rec.comp[r])
-            r = rec.next[r]
-        end
-    end
+end
+
+@kernel function _yee3_gather!(e,h,rec,n)
+    r = @index(Global,Linear)
+    @inbounds rec.values[n,r] = _yee3_read_at(e,h,rec.nodes[r],rec.components[r])
 end
 
 @inline function _yee3_hplane!(s,profiles,g,k)
@@ -449,7 +532,10 @@ function _yee3_step!(ctx,s,source,amplitude,rec=nothing,n=0)
         end
     else
         ctx.hkernel(s,ctx.profiles,ctx.g;ndrange=ctx.g.n)
-        ctx.ekernel(s,ctx.dc,ctx.profiles,ctx.g,source,amplitude,rec,n;ndrange=ctx.g.n)
+        ctx.ekernel(s,ctx.dc,ctx.profiles,ctx.g,source,amplitude;ndrange=ctx.g.n)
+        if !isnothing(rec)
+            ctx.gather(s.E,s.H,rec,n;ndrange=length(rec.nodes))
+        end
     end
     return nothing
 end
@@ -459,16 +545,15 @@ function _yee3_recorder(ctx,grid,points,nt,T)
     rx = [_yee3_point(grid,p) for p in points]
     values = KA.allocate(ctx.backend,T,(nt,length(rx)))
     ctx.native === Val(true) && return (; points=rx,values)
-    length(rx)<=typemax(Int32) || throw(ArgumentError("too many receiver channels"))
-    head = zeros(Int32,ctx.g.n)
-    next = Vector{Int32}(undef,length(rx))
-    comp = Vector{Int32}(undef,length(rx))
-    @inbounds for r in reverse(eachindex(rx))
+    linear = LinearIndices(ctx.g.n)
+    index_type = length(linear)<=typemax(Int32) ? Int32 : Int64
+    nodes = Vector{index_type}(undef,length(rx))
+    components = Vector{UInt8}(undef,length(rx))
+    @inbounds for r in eachindex(rx)
         i,j,k,u = rx[r]
-        next[r],head[i,j,k],comp[r] = head[i,j,k],r,u
+        nodes[r],components[r] = linear[i,j,k],u
     end
-    return (; head=_yee3_upload(ctx.backend,head),next=_yee3_upload(ctx.backend,next),
-            comp=_yee3_upload(ctx.backend,comp),values)
+    return (; nodes=_yee3_upload(ctx.backend,nodes),components=_yee3_upload(ctx.backend,components),values)
 end
 
 function _yee3_initialize!(s,g,initial,reset)
@@ -543,13 +628,7 @@ function forward3d_survey(grid::YeeGrid3D,model::DebyeModel3D,sources,receiver_l
     volume = prod(grid.spacing)
     for (shot,(point,receivers,wave)) in enumerate(zip(sources,receiver_lists,waveforms))
         source = _yee3_point(grid,point;source=true)
-        wave isa AbstractVector{<:Real} && !isempty(wave) && all(isfinite,wave) ||
-            throw(ArgumentError("supply a nonempty finite real source waveform"))
-        density = Vector{precision}(undef,length(wave))
-        for (i,amplitude) in enumerate(wave)
-            density[i] = amplitude/volume
-        end
-        all(isfinite,density) || throw(ArgumentError("source current density exceeds the requested precision"))
+        density = _yee3_density(wave,volume,precision)
         rec = _yee3_recorder(ctx,grid,receivers,length(wave),precision)
         _yee3_initialize!(state,ctx.g,initial_fields,shot>1)
         for n in eachindex(density)

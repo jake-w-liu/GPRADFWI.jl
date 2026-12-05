@@ -15,17 +15,17 @@
 end
 
 @inline function _r3_reverse_e!(::Val{U}, I, d, qh, qe, dc, profiles, g, slots,
-                                 tape, qtape, grad, sens, n) where U
+                                 tape, qtape, grad, sens, n, material) where U
     v,w = _r3_next(U),_r3_next(_r3_next(U))
     if _yee3_eactive(Val(U),I[1],I[2],I[3],g.n)
         # E_u is differentiated along w by H_v and along v by H_w.
         a,b = qh[2v-1],qh[2w]
         eb = d.E[U][I] + (a[I-_r3_offset(w)]-a[I]) + (b[I-_r3_offset(v)]-b[I])
-        for p in axes(dc.c1,4)
-            eb += dc.c2[I,p]*d.Q[U][I,p]
+        for p in _yee3_poles(dc.cp)
+            eb += _yee3_coeff(dc.c2,material,p)*d.Q[U][I,p]
         end
-        forcing_bar = dc.cb[I]*eb
-        old_bar = dc.ca[I]*eb
+        forcing_bar = _yee3_coeff(dc.cb,material)*eb
+        old_bar = _yee3_coeff(dc.ca,material)*eb
         slot = slots[I]
         permittivity_bar = g.epsdt*forcing_bar
         e0,e1 = zero(eb),zero(eb)
@@ -35,7 +35,7 @@ end
             grad.e[slot] += permittivity_bar*(e0-e1)
             grad.s[slot] -= forcing_bar*(e0+e1)/2
         end
-        for p in axes(dc.c1,4)
+        for p in _yee3_poles(dc.cp)
             qb = d.Q[U][I,p]
             if slot != 0 && size(qtape,3)>0
                 # Both the ADE and the implicit Ampere solve depend on the same weights.
@@ -44,8 +44,8 @@ end
                 grad.tau[slot,p] += weight_bar*(sens.a_t[slot,p]*qtape[slot,U,p,n] +
                                      sens.old_t[slot,p]*e0 + sens.new_t[slot,p]*e1)
             end
-            old_bar += dc.c0[I,p]*qb
-            d.Q[U][I,p] = dc.c1[I,p]*qb + dc.cp[I,p]*eb
+            old_bar += _yee3_coeff(dc.c0,material,p)*qb
+            d.Q[U][I,p] = _yee3_coeff(dc.c1,material,p)*qb + _yee3_coeff(dc.cp,material,p)*eb
         end
         d.E[U][I] = old_bar
         qe[2U-1][I] = _r3_stretch_bar!(d.psiE[2U-1],profiles[v],I,v,g,false,forcing_bar*g.invh[v])
@@ -69,9 +69,10 @@ end
 @kernel function _r3_e_bar!(d,qh,qe,dc,profiles,g,slots,tape,qtape,grad,sens,n)
     I = @index(Global,Cartesian)
     @inbounds begin
-        _r3_reverse_e!(Val(1),I,d,qh,qe,dc,profiles,g,slots,tape,qtape,grad,sens,n)
-        _r3_reverse_e!(Val(2),I,d,qh,qe,dc,profiles,g,slots,tape,qtape,grad,sens,n)
-        _r3_reverse_e!(Val(3),I,d,qh,qe,dc,profiles,g,slots,tape,qtape,grad,sens,n)
+        material = _yee3_material_index(dc,I[1],I[2],I[3])
+        _r3_reverse_e!(Val(1),I,d,qh,qe,dc,profiles,g,slots,tape,qtape,grad,sens,n,material)
+        _r3_reverse_e!(Val(2),I,d,qh,qe,dc,profiles,g,slots,tape,qtape,grad,sens,n,material)
+        _r3_reverse_e!(Val(3),I,d,qh,qe,dc,profiles,g,slots,tape,qtape,grad,sens,n,material)
     end
 end
 
@@ -84,22 +85,29 @@ end
     end
 end
 
+@inline function _r3_save_component!(tape,qtape,e,q,k,cell,u,n,nvoxels)
+    @inbounds begin
+        tape[k,u,n+1]=e[cell]
+        for p in axes(qtape,3)
+            qtape[k,u,p,n+1]=q[cell+(p-1)*nvoxels]
+        end
+    end
+    return nothing
+end
+
 @kernel function _r3_record!(state,cells,tape,qtape,receiver_nodes,components,record,n,nvoxels)
     k = @index(Global,Linear)
     @inbounds begin
         if k<=size(tape,1)
             cell=cells[k]
-            for u in 1:3
-                tape[k,u,n+1]=state.E[u][cell]
-                for p in axes(qtape,3)
-                    qtape[k,u,p,n+1]=state.Q[u][cell+(p-1)*nvoxels]
-                end
-            end
+            _r3_save_component!(tape,qtape,state.E[1],state.Q[1],k,cell,1,n,nvoxels)
+            _r3_save_component!(tape,qtape,state.E[2],state.Q[2],k,cell,2,n,nvoxels)
+            _r3_save_component!(tape,qtape,state.E[3],state.Q[3],k,cell,3,n,nvoxels)
         end
         if k<=length(components)
             c=components[k]
             cell=receiver_nodes[k]
-            record[n,k]=c<=3 ? state.E[c][cell] : state.H[c-3][cell]
+            record[n,k]=_yee3_read_at(state.E,state.H,cell,c)
         end
     end
 end
@@ -114,17 +122,25 @@ end
         for t in group_start[k]:(group_start[k+1]-1)
             b += residual[n,order[t]]
         end
-        if c<=3
-            d.E[c][cell] += b
+        if c==1
+            d.E[1][cell] += b
+        elseif c==2
+            d.E[2][cell] += b
+        elseif c==3
+            d.E[3][cell] += b
+        elseif c==4
+            d.H[1][cell] += b
+        elseif c==5
+            d.H[2][cell] += b
         else
-            d.H[c-3][cell] += b
+            d.H[3][cell] += b
         end
     end
 end
 
 function _r3_inputs(grid,source,rx,waveform,observed)
-    waveform isa AbstractVector{<:Real} && !isempty(waveform) && all(isfinite,waveform) ||
-        throw(ArgumentError("a shot needs a nonempty finite current waveform"))
+    waveform isa AbstractVector{<:Real} && !isempty(waveform) ||
+        throw(ArgumentError("a shot needs a nonempty real current waveform"))
     !isempty(rx) || throw(ArgumentError("a shot needs at least one receiver"))
     observed isa AbstractMatrix{<:Real} && size(observed)==(length(waveform),length(rx)) ||
         throw(DimensionMismatch("observations must be a real nt × nreceivers matrix"))
@@ -147,8 +163,7 @@ function _r3_plan(grid,source,rx,waveform,observed,backend,T)
     end
     push!(starts,length(rx)+1)
     upload(x)=_upload(backend,Int,x)
-    density=T.(waveform ./ prod(grid.spacing))
-    all(isfinite,density) || throw(ArgumentError("source current density exceeds the field precision"))
+    density=_yee3_density(waveform,prod(grid.spacing),T)
     return (;src,density,receivers=collect(rx),observed=Array{Float64}(observed),nodes=upload(nodes),
              components=upload(components),order=upload(indices),group_start=upload(starts))
 end
@@ -215,7 +230,7 @@ end
 
 function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspace=nothing) where T
     bk,g,dc=prepared.backend,prepared.g,prepared.dc
-    np=size(dc.c1,4)
+    np=length(_yee3_poles(dc.cp))
     nc=reverse ? length(domain.cells) : 0
     nt,nr=size(plan.observed)
     np_grad=reverse ? size(sens.old,2) : 0
@@ -231,8 +246,7 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
             measure(state,domain.device_cells,tape,qtape,plan.nodes,plan.components,rec,n,prod(g.n);ndrange=max(nr,nc))
         end
     else
-        # A line-search trial needs receiver traces only. Reuse the production
-        # recorder, which is fused with the electric update on accelerators.
+        # A line-search trial needs only the forward receiver traces.
         recorder=_yee3_recorder(prepared,grid,plan.receivers,nt,T)
         for n in 1:nt
             _yee3_step!(prepared,state,plan.src,plan.density[n],recorder,n)
@@ -299,7 +313,7 @@ function gradient3d(grid::YeeGrid3D,model::DebyeModel3D,source::YeePoint3D,recei
                     backend=nothing,precision::Type=_field_precision(backend))
     precision in (Float32,Float64) || throw(ArgumentError("field precision must be Float32 or Float64"))
     bk=isnothing(backend) ? KA.CPU() : backend
-    prepared=_yee3_prepare(grid,model,backend,precision)
+    prepared=_yee3_prepare(grid,model,backend,precision;compact=true)
     domain=_r3_domain(grid,mask,bk)
     plan=_r3_plan(grid,source,receivers,waveform,observed,bk,precision)
     sens=_r3_pole_sens(grid,model,domain.cells,bk,precision,pole_gradients)
@@ -458,7 +472,7 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     function evaluate(x,reverse)
         m=material(x)
         use_enzyme = reverse && gradient_backend === :enzyme
-        prepared = use_enzyme ? nothing : _yee3_prepare(grid,m,backend,precision)
+        prepared = use_enzyme ? nothing : _yee3_prepare(grid,m,backend,precision;compact=true)
         sens = fit_poles && reverse && !use_enzyme ? _r3_pole_sens(grid,m,cells,bk,precision,true) : fixed_sens
         total=0.0
         g=reverse ? zeros(length(x)) : nothing

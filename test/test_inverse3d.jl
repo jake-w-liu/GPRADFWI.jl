@@ -45,6 +45,18 @@ function test_inverse3d_backend(backend;precision=GPRADFWI._field_precision(back
         @test r.misfit ≈ loss(model) rtol=tol
         rows=(r.gradient.eps_inf,r.gradient.sigma,r.gradient.strengths...,r.gradient.relaxation_times...)
         cells=findall(mask)
+        # A survey replay at its generating model has exactly zero residual,
+        # including on Float32 devices. Exercise scalar, tabulated and dense
+        # material storage. Equal coefficients at two voxels still have
+        # independent physical derivatives (checked below).
+        heterogeneous=reshape(collect(range(2.8,3.6;length=prod(size(grid)))),size(grid))
+        continuous=DebyeModel3D(heterogeneous,.004;strengths=model.strengths,relaxation_times=model.relaxation_times)
+        for m in (DebyeModel3D(3.1,.004),model,continuous)
+            expected=forward3d(grid,m,source,rx,w;backend,precision)
+            same=gradient3d(grid,m,source,rx,w,expected;mask,backend,precision)
+            @test iszero(same.misfit)
+            @test all(iszero,same.gradient.eps_inf) && all(iszero,same.gradient.sigma)
+        end
         for (field,adjoint) in pairs(rows)
             fd=[inverse3d_fd(model,field,I,loss) for I in cells]
             @test norm(fd)>0
@@ -167,6 +179,33 @@ function test_inverse3d_controls()
             sol=run_fwi3d(g,m,[s],rx,[w],[d],mask;param_type=kind,max_iter=1,verbose=false)
             @test length(sol.x)==1 && all(isfinite,sol.loss_history)
         end
+    end
+end
+
+function test_device_inputs3d(backend)
+    @testset "3D device-resident survey inputs $backend" begin
+        g=YeeGrid3D(7,8,9;spacing=.012,npml=1)
+        m=DebyeModel3D(3.,.007)
+        s=YeePoint3D(3,4,4,:Ez)
+        rx=[s,YeePoint3D(4,5,5,:Hx)]
+        w=Float32[1e-6,-2e-6,1e-6,0,0,0]
+        mask=falses(size(g))
+        mask[3,4,4]=true
+        on_device(x)=copyto!(KA.allocate(backend,eltype(x),size(x)),Array(x))
+        dw=on_device(w)
+        host=forward3d(g,m,s,rx,w;backend,precision=Float32)
+        @test forward3d(g,m,s,rx,dw;backend,precision=Float32) == host
+        data=host .+ .01f0
+        dm,dd=on_device(mask),on_device(data)
+        for (f,kw) in ((gradient3d,(;backend,precision=Float32)),(ad_gradient3d,(;)))
+            reference=f(g,m,s,rx,w,data;mask,kw...)
+            got=f(g,m,s,rx,dw,dd;mask=dm,kw...)
+            @test got.misfit == reference.misfit
+            @test got.gradient == reference.gradient
+        end
+        fit=run_fwi3d(g,m,[s],rx,[dw],[dd],dm;param_type=:both,backend,precision=Float32,
+                      max_iter=0,verbose=false)
+        @test only(fit.loss_history) ≈ 0.5sum(abs2,Float64.(host)-data) rtol=1e-7
     end
 end
 
