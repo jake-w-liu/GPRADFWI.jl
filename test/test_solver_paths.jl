@@ -1,3 +1,5 @@
+import KernelAbstractions as KA
+
 @testset "Multi-shot objective and physical optimizer coordinates" begin
     c = create_config(nx=17,ny=15,dx=0.01,fc=800e6,npml=3,src_ix=6,src_iy=7,
                       rx_iy=7,rx_ix_list=[6,9,12],nt=68)

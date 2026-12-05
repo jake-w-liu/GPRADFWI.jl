@@ -6,22 +6,28 @@
 using Enzyme
 
 """
-    fd_gradient(f, x; h=1e-5, lower=nothing, upper=nothing)
+    fd_gradient(f, x; h=1e-5, lower=nothing, upper=nothing, scales=nothing)
 
 Compute gradient of scalar function `f(x)` via central finite differences.
 Reference implementation for validating AD gradients.
 
-Uses relative steps in the interior and second-order one-sided differences
-at bounds. Fixed coordinates have zero projected derivative.
+The interior step is `h * max(abs(x[i]), 1)` by default, or `h * scales[i]`
+for supplied positive physical parameter scales. At bounds the method takes
+second-order one-sided differences. Fixed coordinates have zero projected derivative.
 """
 function fd_gradient(f::Function, x::Vector{Float64}; h::Float64=1e-5,
-                     lower=nothing, upper=nothing)
+                     lower=nothing, upper=nothing, scales=nothing)
     isfinite(h) && h > 0.0 || throw(ArgumentError("finite-difference step h must be finite and positive"))
     n = length(x)
     grad = Vector{Float64}(undef, n)
     for bound in (lower, upper)
         isnothing(bound) || axes(bound) == axes(x) ||
             throw(DimensionMismatch("finite-difference bounds must match x"))
+    end
+    if !isnothing(scales)
+        axes(scales) == axes(x) || throw(DimensionMismatch("finite-difference scales must match x"))
+        all(s -> isfinite(s) && s > 0, scales) ||
+            throw(ArgumentError("finite-difference scales must be finite and positive"))
     end
     trial = copy(x)
     base = nothing
@@ -34,7 +40,7 @@ function fd_gradient(f::Function, x::Vector{Float64}; h::Float64=1e-5,
             grad[i] = 0.0
             continue
         end
-        hi = h * max(abs(x[i]), 1.0)
+        hi = h * (isnothing(scales) ? max(abs(x[i]), 1.0) : scales[i])
         if x[i] - hi >= lo && x[i] + hi <= hi_bound
             a, b = x[i] - hi, x[i] + hi
             a < b || throw(ArgumentError("step is below floating-point resolution"))
@@ -59,6 +65,27 @@ function fd_gradient(f::Function, x::Vector{Float64}; h::Float64=1e-5,
         trial[i] = x[i]
     end
     return grad
+end
+
+function _float32_fd_scales(x, configs, eps_inf, deps, tau, mask, kind)
+    scales = max.(abs.(x), 1.0)
+    kind === :eps_inf && return scales
+    # A shot with nominal angular frequency ω has displacement-current scale
+    # ω ε₀ Re[ε(ω)] in S/m. RMS frequency preserves the mean squared frequency
+    # of the shots in the unweighted sum of squared receiver residuals.
+    peak_frequency = maximum(c -> c.source.fc, configs)
+    mean_square = sum(c -> (c.source.fc / peak_frequency)^2, configs) / length(configs)
+    frequency = peak_frequency * sqrt(mean_square)
+    omega_eps0 = (2pi * eps0) * frequency
+    stride = _parameter_stride(kind)
+    for (k, cell) in enumerate(findall(mask))
+        sigma_index = stride * k
+        ei = kind === :both ? x[sigma_index-1] : eps_inf[cell]
+        omega_tau = 2pi * (frequency * tau[cell])
+        storage_permittivity = ei + deps[cell] / (1 + omega_tau^2)
+        scales[sigma_index] = max(abs(x[sigma_index]), omega_eps0 * storage_permittivity)
+    end
+    return scales
 end
 
 """
@@ -273,8 +300,13 @@ peak memory at single-source level.
 - `param_type`: :eps_inf, :sigma, or :both
 - `use_ad`: true for Enzyme AD, false for finite differences
 - `gradient_backend`: `:checkpointed` (default CPU AD), `:enzyme` (monolithic AD),
-  `:adjoint`, or `:finite_difference`. The
-  optional `block_size` selects time steps per replayed Enzyme block.
+  `:adjoint`, or `:finite_difference`. The optional `block_size` selects time steps
+  per replayed Enzyme block. Float32 finite differences multiply `cbrt(eps(Float32))`
+  by `max(1, |ε∞|)` for permittivity or `max(|σ|, ω ε₀ Re[ε(ω)])` for conductivity.
+  Here `ω` is 2π times the RMS nominal source frequency and `Re[ε(ω)]` is
+  `ε∞ + Δε/(1 + (ωτ)^2)`. The cube-root factor balances second-order truncation
+  against field roundoff. At σ=0 the stencil uses two positive, feasible probes
+  unless the conductivity is fixed.
 - `backend`: KernelAbstractions backend for device propagation and the discrete adjoint.
   Fields default to Float64 on backends with double precision and Float32 on other devices.
   Objectives and parameters use Float64.
@@ -475,6 +507,12 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
 
     function data_gradient(x)
         if gradient_backend === :finite_difference
+            if precision === Float32
+                scales = _float32_fd_scales(x, configs, eps_inf_init, deps_map, tau_map,
+                                            param_mask, param_type)
+                return fd_gradient(data_loss, x; h=cbrt(Float64(eps(Float32))),
+                                   lower=lb_vec, upper=ub_vec, scales)
+            end
             return fd_gradient(data_loss, x; lower=lb_vec, upper=ub_vec)
         elseif backend !== nothing
             return survey(x, true).gradient

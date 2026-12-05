@@ -119,4 +119,48 @@ function test_device_survey(backend; precisions=(Float64, Float32))
             end
         end
     end
+    test_float32_survey_fd(backend)
+end
+
+function test_float32_survey_fd(backend)
+    @testset "Float32 finite differences on $(typeof(backend))" begin
+        configs = [create_config(nx=31, ny=27, dx=0.01, fc=f, src_ix=i, src_iy=7,
+                                 rx_ix_list=[6,12,18,25], rx_iy=8, npml=4, nt=400)
+                   for (f,i) in ((280e6,8), (650e6,23))]
+        waves = create_source.(configs)
+        e, d, t, s = (fill(v,31,27) for v in (4.0, 2.5, 0.35e-9, 0.005))
+        s[17,19] = 0.0
+        mask = falses(size(e))
+        mask[9,11] = mask[14,15] = mask[17,19] = mask[22,16] = true
+        truth_e, truth_s = copy(e), copy(s)
+        truth_e[13:18,13:16] .= 7.0
+        truth_s[13:18,13:16] .= 0.014
+        obs = [run_forward!(c,truth_e,d,t,truth_s,w) for (c,w) in zip(configs,waves)]
+        args = (configs,obs,waves,e,d,t,s,mask)
+        x = vec(permutedims(hcat(e[mask], s[mask])))
+        lower, upper = repeat([1.0,0.0],4), repeat([25.0,0.1],4)
+        scores(z) = device_survey(backend,z,args...,:both; precision=Float32,gradient=false).misfit
+        scales = GPRADFWI._float32_fd_scales(x,configs,e,d,t,mask,:both)
+        omega = 2pi * sqrt((280e6^2 + 650e6^2)/2)
+        @test scales[2:2:end] ≈ fill(omega*eps0*(4+2.5/(1+(omega*0.35e-9)^2)),4)
+        @test_throws DimensionMismatch fd_gradient(sum,x; scales=[1.0])
+        @test_throws ArgumentError fd_gradient(sum,x; scales=zeros(length(x)))
+        g = fd_gradient(scores, x; h=cbrt(Float64(eps(Float32))), lower, upper, scales)
+        ref = sum(hand_adjoint_gradient(x,c,y,w,e,d,t,s,mask,:both) for (c,y,w) in zip(configs,obs,waves))
+        for (mode,js) in ((:eps_inf,1:2:length(x)), (:sigma,2:2:length(x)), (:both,eachindex(x)))
+            @test norm(g[js]-ref[js])/norm(ref[js]) < 0.002
+            @test sign.(g[js]) == sign.(ref[js])
+            result = run_fwi_multisource(args...; backend, precision=Float32, gradient_backend=:finite_difference,
+                                         param_type=mode, max_iter=0, verbose=false)
+            @test only(result.grad_norm_history) ≈ norm(g[js]) rtol=2e-12
+        end
+        # Differentiate along a mixed physical direction using Float64 traces.
+        # The zero-conductivity coordinate stays fixed for the central oracle.
+        direction = [1.0,0.010,-0.6,-0.012,0.3,0.008,-0.8,0.006]
+        direction[findall(iszero,x)] .= 0.0
+        h = 2e-4
+        native(z) = sum(forward_misfit(z,c,y,w,e,d,t,s,mask,:both) for (c,y,w) in zip(configs,obs,waves))
+        derivative = (native(x+h*direction)-native(x-h*direction))/(2h)
+        @test dot(g,direction) ≈ derivative rtol=0.01
+    end
 end
