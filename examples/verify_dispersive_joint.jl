@@ -1,7 +1,8 @@
 # julia --project=. examples/verify_dispersive_joint.jl OUTPUT [primary|primary_aperture|asymmetric]
+# julia --project=. examples/verify_dispersive_joint.jl OUTPUT seeds [cpu|cuda]
 module DispersiveJointVerification
 
-using GPRADFWI, LinearAlgebra, Random, Statistics
+using GPRADFWI, LinearAlgebra, Random, SHA, Statistics
 include("run_dispersive_joint.jl")
 const Survey=DispersiveJointExample
 const SCENES=("primary","primary_aperture","asymmetric")
@@ -165,6 +166,10 @@ function aggregate(dir)
     for f in sort(readdir(dir))
         is_result(dir,f) || continue
         r=only(tablerows(joinpath(dir,f)))
+        if hasproperty(r,:model_sha256)
+            model_path=joinpath(dir,replace(f,"_metrics.csv"=>"_model.csv"))
+            bytes2hex(open(sha256,model_path)) == r.model_sha256 || error("model checksum mismatch for $f")
+        end
         check=get(verified,(r.scene,r.case),nothing)
         isnothing(check) && error("native CPU verification missing for $(r.scene) $(r.case)")
         push!(metrics,merge(r,(;check.fitted_frequencies_hz,check.fitted_gathers,
@@ -204,13 +209,71 @@ function aggregate(dir)
     return (;nmodels=length(metrics),nprofiles=length(profiles),ngathers=length(geometries))
 end
 
+# The geometry fit starts from an epsilon-only image. Replaying that inversion
+# separately identifies which fits depend on a change to bounded L-BFGS.
+function verify_seeds(dir;backend=nothing)
+    mkpath(dir)
+    archive = joinpath(@__DIR__,"..","benchmarks","results","dispersive_joint_seed_audit.csv")
+    previous = Dict((r.scene,r.case)=>r for r in tablerows(archive))
+    rows = NamedTuple[]
+    for name in SCENES
+        ctx,bg,truth = Survey.scene(name)
+        ref = first(ctx.configs)
+        xs = [c.source.ix for c in ctx.configs]
+        mask = name == "primary_aperture" ? Survey.aperture_mask(ref,xs,bg) : ctx.param_mask
+        cells = findall(mask)
+        train = Survey.acquisition(ref,xs,ref.source.fc .* [.2,1.,1.8])
+        nominal = train.bands[2]
+        clean = run_forward_survey(train.configs,train.waves,truth...)
+        host = run_forward_survey(train.configs,train.waves,bg...)
+        for case in (name == "primary_aperture" ? ("clean",) : ("clean","noise"))
+            data = case == "clean" ? clean : Survey.noise_data(clean,host,Xoshiro(240091),30.)
+            low,high = Inf,-Inf
+            bound_visits = 0
+            function bounds(state)
+                low = min(low,minimum(state.params))
+                high = max(high,maximum(state.params))
+                bound_visits += count(v -> v == 1 || v == 25,state.params)
+            end
+            image = run_fwi_multisource(train.configs[nominal],data[nominal],train.waves[nominal],
+                bg...,mask;param_type=:eps_inf,gradient_backend=:adjoint,lambda=1.,lambda_sigma=1e4,
+                max_iter=50,backend,batch_size=isnothing(backend) ? 1 : 5,callback=bounds,verbose=false)
+            shape,epsilon = GPRADFWI._inclusion_seed(image.eps_inf_est,bg[1],cells,ref.dy/ref.dx)
+            old = previous[(name,case)]
+            reference = parse.(Float64,(old.new_x,old.new_y,old.new_radius,old.new_eps))
+            geometry_error = maximum(abs(shape[i]-reference[i]) for i in 1:3)
+            push!(rows,(;scene=name,case,backend=isnothing(backend) ? "native" : string(nameof(typeof(backend))),
+                         iterations=image.n_iter,accepted_min_eps=low,accepted_max_eps=high,bound_visits,
+                         center_x=shape[1],center_y=shape[2],radius=shape[3],mean_eps=epsilon,
+                         archived_geometry_max_abs_diff_cells=geometry_error,
+                         archived_mean_eps_abs_diff=abs(epsilon-reference[4])))
+            Survey.csv(joinpath(dir,"bounded_seed_replay.csv"),rows)
+            println(last(rows))
+            flush(stdout)
+        end
+    end
+    return rows
+end
+
 end
 
 if abspath(PROGRAM_FILE)==@__FILE__
-    length(ARGS) in (1,2) || error("supply an output directory and an optional scene")
-    if length(ARGS)==2 && ARGS[2]=="aggregate"
+    length(ARGS) in 1:3 || error("supply an output directory and an optional scene or seeds backend")
+    if length(ARGS)>=2 && ARGS[2]=="seeds"
+        device = get(ARGS,3,"cpu")
+        backend = if device == "cuda"
+            @eval import CUDA
+            CUDA.CUDABackend()
+        elseif device == "cpu"
+            nothing
+        else
+            error("choose cpu or cuda for the seed replay")
+        end
+        Base.invokelatest(DispersiveJointVerification.verify_seeds,ARGS[1];backend)
+    elseif length(ARGS)==2 && ARGS[2]=="aggregate"
         println(DispersiveJointVerification.aggregate(ARGS[1]))
     else
+        length(ARGS)<=2 || error("scene verification takes a single scene name")
         for name in (length(ARGS)==1 ? ("primary","asymmetric","primary_aperture") : (ARGS[2],))
             DispersiveJointVerification.verify(ARGS[1],name)
         end
