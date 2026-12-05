@@ -2,6 +2,7 @@
 using Test, LinearAlgebra, GPRADFWI
 include("test_device.jl")
 include("test_device_survey.jl")
+include("test_reference3d.jl")
 
 if ARGS == ["cuda"]
     @eval using CUDA
@@ -9,11 +10,15 @@ if ARGS == ["cuda"]
     CUDA.allowscalar(false)
     test_device_backend(CUDA.CUDABackend())
     test_device_survey(CUDA.CUDABackend())
+    for T in (Float64,Float32)
+        test_reference3d(CUDA.CUDABackend();precision=T)
+    end
 elseif ARGS == ["metal"]
     @eval using Metal
     Metal.functional() || error("Metal device unavailable")
     test_device_backend(Metal.MetalBackend(); precisions=(Float32,))
     test_device_survey(Metal.MetalBackend(); precisions=(Float32,))
+    test_reference3d(Metal.MetalBackend();precision=Float32)
 else
     error("provide cuda or metal")
 end

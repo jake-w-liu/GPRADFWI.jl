@@ -1,0 +1,526 @@
+"""
+    YeeGrid3D(nx, ny, nz; spacing, dt=nothing, npml=0, order=3,
+              reflection=1e-6, kappa_max=3, alpha_max=0)
+
+Rectangular 3D Yee grid with PEC outer faces at coordinates zero and
+`(n-1)*spacing`. Supply spacings in metres, as a scalar or an x/y/z triple.
+`npml` gives the number of absorbing cells on each face, as a scalar or one
+width per axis. A zero width disables the corresponding pair of layers.
+The CPML uses polynomial grading, a target normal-incidence reflection, and
+`alpha_max` in S/m. The default time step is 95% of the vacuum 3D CFL limit.
+Every simulation checks the CFL limit of its actual material.
+"""
+struct YeeGrid3D
+    nx::Int
+    ny::Int
+    nz::Int
+    spacing::NTuple{3,Float64}
+    dt::Float64
+    npml::NTuple{3,Int}
+    order::Int
+    reflection::Float64
+    kappa_max::Float64
+    alpha_max::Float64
+    function YeeGrid3D(nx::Integer,ny::Integer,nz::Integer; spacing,dt=nothing,npml=0,
+                       order::Integer=3,reflection::Real=1e-6,kappa_max::Real=3,
+                       alpha_max::Real=0)
+        dims = (Int(nx),Int(ny),Int(nz))
+        all(>=(3),dims) || throw(ArgumentError("each Yee axis needs at least three nodes"))
+        Base.checked_mul(Base.checked_mul(dims[1],dims[2]),dims[3])
+        h = _yee3_triple(spacing,Float64)
+        all(x -> isfinite(x) && x > 0,h) || throw(ArgumentError("spacings must be finite and positive"))
+        p = _yee3_triple(npml,Int)
+        all(a -> 0 <= p[a] <= (dims[a]-1)÷2,1:3) || throw(ArgumentError("invalid 3D CPML widths"))
+        order >= 1 && 0 < reflection < 1 && isfinite(kappa_max) && kappa_max >= 1 &&
+            isfinite(alpha_max) && alpha_max >= 0 || throw(ArgumentError("invalid 3D CPML grading"))
+        step = isnothing(dt) ? 0.95 * sqrt(eps0*mu0)/hypot(inv.(h)...) : Float64(dt)
+        isfinite(step) && step > 0 || throw(ArgumentError("dt must be finite and positive"))
+        new(dims...,h,step,p,Int(order),Float64(reflection),Float64(kappa_max),Float64(alpha_max))
+    end
+end
+
+function _yee3_triple(x,::Type{T}) where T
+    v = x isa Real ? (x,x,x) : x
+    length(v) == 3 || throw(ArgumentError("supply one value or three axis values"))
+    return ntuple(i -> T(v[i]),3)
+end
+
+Base.size(g::YeeGrid3D) = (g.nx,g.ny,g.nz)
+
+_yee3_map(x::Real) = Float64(x)
+_yee3_map(x::AbstractArray{<:Real,3}) = Array{Float64,3}(x)
+_yee3_list(x::Union{Real,AbstractArray{<:Real,3}}) = (x,)
+_yee3_list(x::AbstractArray{<:Real,4}) = Tuple(eachslice(x;dims=4))
+_yee3_list(x) = Tuple(x)
+@inline _yee3_sample(x::Real,i) = x
+@inline _yee3_sample(x::AbstractArray,i) = @inbounds x[i]
+
+"""
+    DebyeModel3D(eps_inf, sigma; strengths=(), relaxation_times=())
+
+Isotropic, nonmagnetic material. Each property may be a scalar or an
+`(nx,ny,nz)` voxel map. Supply one relative strength and one relaxation
+time in seconds per Debye pole. Conductivity is in S/m. A positive
+strength with zero relaxation time contributes instantaneously to the
+permittivity. The three outgoing electric edges at a voxel's lower
+integer anchor share its material, giving an explicit staircase convention
+at interfaces. Array inputs are copied to host memory.
+"""
+struct DebyeModel3D{E,S,D,R}
+    eps_inf::E
+    sigma::S
+    strengths::D
+    relaxation_times::R
+    function DebyeModel3D(eps_inf,sigma; strengths=(),relaxation_times=())
+        ei,sg = _yee3_map(eps_inf),_yee3_map(sigma)
+        ds = map(_yee3_map,_yee3_list(strengths))
+        ts = map(_yee3_map,_yee3_list(relaxation_times))
+        length(ds) == length(ts) || throw(DimensionMismatch("one relaxation time per pole is required"))
+        maps = (ei,sg,ds...,ts...)
+        shape = nothing
+        for (k,v) in pairs(maps)
+            ok(x) = isfinite(x) && (k==1 ? x>0 : x>=0)
+            (v isa Real ? ok(v) : all(ok,v)) || throw(DomainError(k,"invalid 3D material values"))
+            if v isa AbstractArray
+                isnothing(shape) || size(v)==shape || throw(DimensionMismatch("3D material map sizes differ"))
+                shape = size(v)
+            end
+        end
+        new{typeof(ei),typeof(sg),typeof(ds),typeof(ts)}(ei,sg,ds,ts)
+    end
+end
+
+const _yee3_components = (:Ex,:Ey,:Ez,:Hx,:Hy,:Hz)
+
+"""
+    YeePoint3D(ix, iy, iz, component)
+
+One-based anchor and component on the staggered grid. Electric fields have
+a half-cell offset along their component. Magnetic fields have half-cell
+offsets along both perpendicular axes. Electric source points must lie on
+an updated edge. Receiver points allow all six physical field components.
+"""
+struct YeePoint3D
+    ix::Int
+    iy::Int
+    iz::Int
+    component::Symbol
+    function YeePoint3D(ix::Integer,iy::Integer,iz::Integer,component::Symbol)
+        component in _yee3_components || throw(ArgumentError("unknown Yee component: $component"))
+        new(Int(ix),Int(iy),Int(iz),component)
+    end
+end
+
+@inline function _yee3_eactive(::Val{C},i,j,k,n) where C
+    return (C==1 ? i<n[1] : 1<i<n[1]) && (C==2 ? j<n[2] : 1<j<n[2]) &&
+           (C==3 ? k<n[3] : 1<k<n[3])
+end
+
+@inline function _yee3_hactive(::Val{C},i,j,k,n) where C
+    return (C==1 || i<n[1]) && (C==2 || j<n[2]) && (C==3 || k<n[3])
+end
+
+function _yee3_point(grid::YeeGrid3D,point::YeePoint3D;source=false)
+    n = size(grid)
+    i,j,k = point.ix,point.iy,point.iz
+    u = something(findfirst(==(point.component),_yee3_components))
+    all(a -> 1 <= (i,j,k)[a] <= n[a],1:3) || throw(ArgumentError("Yee point lies outside the grid"))
+    if source
+        u<=3 && _yee3_eactive(Val(u),i,j,k,n) || throw(ArgumentError("source needs an updated electric edge"))
+    else
+        valid = u<=3 ? (i,j,k)[u]<n[u] : _yee3_hactive(Val(u-3),i,j,k,n)
+        valid || throw(ArgumentError("receiver must lie on a physical Yee edge or face"))
+    end
+    return (i,j,k,u)
+end
+
+function _yee3_validate_model(grid,model)
+    dims = size(grid)
+    for (j,v) in enumerate((model.eps_inf,model.sigma,model.strengths...,model.relaxation_times...))
+        v isa AbstractArray && size(v)!=dims && throw(DimensionMismatch("material must match the Yee grid"))
+        ok(x) = isfinite(x) && (j==1 ? x>0 : x>=0)
+        (v isa Real ? ok(v) : all(ok,v)) || throw(DomainError(j,"invalid 3D material values"))
+    end
+    min_eps = Inf
+    for (l,I) in enumerate(CartesianIndices(dims))
+        i,j,k = Tuple(I)
+        (_yee3_eactive(Val(1),i,j,k,dims) || _yee3_eactive(Val(2),i,j,k,dims) ||
+         _yee3_eactive(Val(3),i,j,k,dims)) || continue
+        ei = _yee3_sample(model.eps_inf,l)
+        for p in eachindex(model.strengths)
+            if iszero(_yee3_sample(model.relaxation_times[p],l))
+                ei += _yee3_sample(model.strengths[p],l)
+            end
+        end
+        min_eps = min(ei,min_eps)
+    end
+    limit = sqrt(min_eps)*sqrt(eps0*mu0)/hypot(inv.(grid.spacing)...)
+    grid.dt <= limit*(1+8eps(Float64)) || throw(DomainError(grid.dt,"3D material CFL limit is $limit seconds"))
+    return nothing
+end
+
+# Exact integral against a linearly interpolated electric field. Computing
+# the small difference 1-(1-exp(-r))/r by series retains slow relaxation.
+@inline function _yee3_relaxation(dt,tau)
+    r = dt/tau
+    a = exp(-r)
+    delta = -expm1(-r)
+    if r < 1e-3
+        wnew = r*(1/2 + r*(-1/6 + r*(1/24 + r*(-1/120 + r/720))))
+        wold = delta-wnew
+    else
+        phi = delta/r
+        wnew = 1-phi
+        wold = phi-a
+    end
+    return a,delta,wold,wnew
+end
+
+@inline function _yee3_pole_terms(de,tau,dt)
+    z = zero(de)
+    if iszero(tau)
+        return de,z,z,z,z
+    end
+    a,delta,wo,wn = _yee3_relaxation(dt,tau)
+    # At zero strength Q remains zero. Retaining a and delta gives the
+    # correct one-sided derivative with respect to a newly active strength.
+    return z,a,delta,de*wo,de*wn
+end
+
+@inline function _yee3_ampere_terms(einf,sigma,bold,bnew,dt)
+    loss = sigma*(dt/(2eps0))
+    denominator = einf+bnew+loss
+    return (einf-bold-loss)/denominator,(dt/eps0)/denominator,denominator
+end
+
+function _yee3_coefficients(grid,model,::Type{T}=Float64) where T
+    dims = size(grid)
+    np = length(model.strengths)
+    ca,cb = (zeros(T,dims) for _ in 1:2)
+    cp,c1,c0,c2 = (zeros(T,dims...,np) for _ in 1:4)
+    cells = length(ca)
+    @inbounds for i in eachindex(ca)
+        einf = _yee3_sample(model.eps_inf,i)
+        sigma = _yee3_sample(model.sigma,i)
+        bold,bnew = 0.0,0.0
+        for p in 1:np
+            de = _yee3_sample(model.strengths[p],i)
+            tau = _yee3_sample(model.relaxation_times[p],i)
+            instant,a,delta,b0,b2 = _yee3_pole_terms(de,tau,grid.dt)
+            ix = i + (p-1)*cells
+            c1[ix],cp[ix],c0[ix],c2[ix] = a,delta,b0,b2
+            einf += instant
+            bold += b0
+            bnew += b2
+        end
+        ca[i],cb[i],denominator = _yee3_ampere_terms(einf,sigma,bold,bnew,grid.dt)
+        for p in 1:np
+            cp[i+(p-1)*cells] /= denominator
+        end
+    end
+    return (; ca,cb,cp,c1,c0,c2)
+end
+
+function _yee3_axis_profile(grid,axis,magnetic,::Type{T}) where T
+    n,p = size(grid)[axis],grid.npml[axis]
+    b,c,ik = zeros(T,n),zeros(T,n),ones(T,n)
+    iszero(p) && return (; b,c,ik)
+    sigma_max = -(grid.order+1)*log(grid.reflection)/(2eta0*p*grid.spacing[axis])
+    for i in 1:n
+        d = magnetic ? _pml_distance_h(i,n,p) : _pml_distance_e(i,n,p)
+        d <= 0 && continue
+        s,k,alpha = _pml_profile(min(d,1.0),p,grid.order,sigma_max,grid.kappa_max,grid.alpha_max)
+        exponent = -(s/k+alpha)*grid.dt/eps0
+        b[i] = exp(exponent)
+        c[i] = s*expm1(exponent)/(k*(s+k*alpha))
+        ik[i] = inv(k)
+    end
+    return (; b,c,ik)
+end
+
+_yee3_upload(::KA.CPU,a) = a
+_yee3_upload(backend,a) = _upload(backend,eltype(a),a)
+
+function _yee3_prepare(grid,model,backend,::Type{T}) where T
+    T in (Float32,Float64) || throw(ArgumentError("3D field precision must be Float32 or Float64"))
+    native = isnothing(backend)
+    ka = native ? KA.CPU() : backend
+    ka isa KA.Backend || throw(ArgumentError("supply a KernelAbstractions backend"))
+    T===Float64 && !KA.supports_float64(ka) && throw(ArgumentError("backend requires Float32 precision"))
+    _yee3_validate_model(grid,model)
+    upload(a) = _yee3_upload(ka,a)
+    host_coeffs = _yee3_coefficients(grid,model,T)
+    all(a->all(isfinite,a),host_coeffs) && all(>(0),host_coeffs.cb) ||
+        throw(ArgumentError("material coefficients exceed the requested field precision"))
+    dc = map(upload,host_coeffs)
+    profile(axis,h) = map(upload,_yee3_axis_profile(grid,axis,h,T))
+    profiles = (e=ntuple(axis->profile(axis,false),3),h=ntuple(axis->profile(axis,true),3))
+    g = (n=size(grid),p=grid.npml,invh=T.(inv.(grid.spacing)),dtmu=T(grid.dt/mu0),epsdt=T(eps0/grid.dt))
+    all(x->isfinite(x) && x>0,(g.invh...,g.dtmu,g.epsdt)) ||
+        throw(ArgumentError("grid coefficients exceed the requested field precision"))
+    # Smaller grids benefit from a serial loop. For larger grids each task
+    # owns one or more complete xy planes and synchronization separates curls.
+    threaded = Threads.nthreads()>1 && prod(g.n)>=256min(Threads.nthreads(),grid.nz)
+    threads = (32,4,2)
+    return (; backend=ka,native=Val(native),threaded,g,dc,profiles,
+            hkernel=_yee3_hkernel!(ka,threads),ekernel=_yee3_ekernel!(ka,threads))
+end
+
+function _yee3_state(backend,g,np,::Type{T}) where T
+    full() = KA.zeros(backend,T,g.n...)
+    pole() = KA.zeros(backend,T,g.n...,np)
+    dimaxes = (2,3,3,1,1,2)
+    strip(a) = KA.zeros(backend,T,ntuple(k->k==a ? 2g.p[k] : g.n[k],3)...)
+    return (E=ntuple(_->full(),3), H=ntuple(_->full(),3), Q=ntuple(_->pole(),3),
+            psiH=map(strip,dimaxes), psiE=map(strip,dimaxes))
+end
+
+# A raw link difference is stretched before division by the grid spacing.
+# Memory is compact in its derivative direction, including the two faces.
+@inline function _yee3_stretch!(mem,profiles,g,::Val{A},::Val{H},i,j,k,d) where {A,H}
+    axisindex = A==1 ? i : (A==2 ? j : k)
+    slot = H ? _hstrip(axisindex,g.n[A],g.p[A]) : _estrip(axisindex,g.n[A],g.p[A])
+    if slot!=0
+        ii,jj,kk = A==1 ? slot : i, A==2 ? slot : j, A==3 ? slot : k
+        pr = profiles[A]
+        @inbounds begin
+            psi = pr.b[axisindex]*mem[ii,jj,kk] + pr.c[axisindex]*d
+            mem[ii,jj,kk] = psi
+            d = pr.ik[axisindex]*d + psi
+        end
+    end
+    return d*g.invh[A]
+end
+
+@inline function _yee3_hcomponent!(s,profiles,g,::Val{C},i,j,k) where C
+    _yee3_hactive(Val(C),i,j,k,g.n) || return nothing
+    A,B = mod1(C+1,3),mod1(C+2,3)
+    @inbounds begin
+        da = s.E[B][i+(A==1),j+(A==2),k+(A==3)] - s.E[B][i,j,k]
+        db = s.E[A][i+(B==1),j+(B==2),k+(B==3)] - s.E[A][i,j,k]
+        wa = _yee3_stretch!(s.psiH[2C-1],profiles.h,g,Val(A),Val(true),i,j,k,da)
+        wb = _yee3_stretch!(s.psiH[2C],profiles.h,g,Val(B),Val(true),i,j,k,db)
+        s.H[C][i,j,k] -= g.dtmu*(wa-wb)
+    end
+    return nothing
+end
+
+@inline function _yee3_hnode!(s,profiles,g,i,j,k)
+    _yee3_hcomponent!(s,profiles,g,Val(1),i,j,k)
+    _yee3_hcomponent!(s,profiles,g,Val(2),i,j,k)
+    _yee3_hcomponent!(s,profiles,g,Val(3),i,j,k)
+    return nothing
+end
+
+@inline function _yee3_ecomponent!(s,dc,profiles,g,source,amplitude,::Val{C},i,j,k) where C
+    _yee3_eactive(Val(C),i,j,k,g.n) || return nothing
+    A,B = mod1(C+1,3),mod1(C+2,3)
+    @inbounds begin
+        da = s.H[B][i,j,k] - s.H[B][i-(A==1),j-(A==2),k-(A==3)]
+        db = s.H[A][i,j,k] - s.H[A][i-(B==1),j-(B==2),k-(B==3)]
+        wa = _yee3_stretch!(s.psiE[2C-1],profiles.e,g,Val(A),Val(false),i,j,k,da)
+        wb = _yee3_stretch!(s.psiE[2C],profiles.e,g,Val(B),Val(false),i,j,k,db)
+        forcing = wa-wb
+        if source[4]==C && i==source[1] && j==source[2] && k==source[3]
+            forcing -= amplitude
+        end
+        old = s.E[C][i,j,k]
+        new = dc.ca[i,j,k]*old + dc.cb[i,j,k]*forcing
+        for p in axes(dc.cp,4)
+            new += dc.cp[i,j,k,p]*s.Q[C][i,j,k,p]
+        end
+        s.E[C][i,j,k] = new
+        for p in axes(dc.cp,4)
+            s.Q[C][i,j,k,p] = dc.c1[i,j,k,p]*s.Q[C][i,j,k,p] +
+                                dc.c0[i,j,k,p]*old + dc.c2[i,j,k,p]*new
+        end
+    end
+    return nothing
+end
+
+@inline function _yee3_enode!(s,dc,profiles,g,source,amplitude,i,j,k)
+    _yee3_ecomponent!(s,dc,profiles,g,source,amplitude,Val(1),i,j,k)
+    _yee3_ecomponent!(s,dc,profiles,g,source,amplitude,Val(2),i,j,k)
+    _yee3_ecomponent!(s,dc,profiles,g,source,amplitude,Val(3),i,j,k)
+    return nothing
+end
+
+@inline function _yee3_read(s,i,j,k,u)
+    @inbounds return u<=3 ? s.E[u][i,j,k] : s.H[u-3][i,j,k]
+end
+
+@kernel function _yee3_hkernel!(s,profiles,g)
+    i,j,k = @index(Global,NTuple)
+    _yee3_hnode!(s,profiles,g,i,j,k)
+end
+
+@kernel function _yee3_ekernel!(s,dc,profiles,g,source,amplitude,rec,n)
+    i,j,k = @index(Global,NTuple)
+    _yee3_enode!(s,dc,profiles,g,source,amplitude,i,j,k)
+    if !isnothing(rec)
+        @inbounds r = rec.head[i,j,k]
+        @inbounds while r!=0
+            rec.values[n,r] = _yee3_read(s,i,j,k,rec.comp[r])
+            r = rec.next[r]
+        end
+    end
+end
+
+@inline function _yee3_hplane!(s,profiles,g,k)
+    @inbounds for j in 1:g.n[2], i in 1:g.n[1]
+        _yee3_hnode!(s,profiles,g,i,j,k)
+    end
+end
+
+@inline function _yee3_eplane!(s,dc,profiles,g,source,amplitude,k)
+    @inbounds for j in 1:g.n[2], i in 1:g.n[1]
+        _yee3_enode!(s,dc,profiles,g,source,amplitude,i,j,k)
+    end
+end
+
+function _yee3_native_step!(s,dc,profiles,g,source,amplitude)
+    for k in 1:g.n[3]
+        _yee3_hplane!(s,profiles,g,k)
+    end
+    for k in 1:g.n[3]
+        _yee3_eplane!(s,dc,profiles,g,source,amplitude,k)
+    end
+    return nothing
+end
+
+function _yee3_threaded_step!(s,dc,profiles,g,source,amplitude)
+    Threads.@threads :dynamic for k in 1:g.n[3]
+        _yee3_hplane!(s,profiles,g,k)
+    end
+    Threads.@threads :dynamic for k in 1:g.n[3]
+        _yee3_eplane!(s,dc,profiles,g,source,amplitude,k)
+    end
+    return nothing
+end
+
+function _yee3_step!(ctx,s,source,amplitude,rec=nothing,n=0)
+    amplitude = eltype(ctx.dc.ca)(amplitude)
+    if ctx.native === Val(true)
+        if ctx.threaded
+            _yee3_threaded_step!(s,ctx.dc,ctx.profiles,ctx.g,source,amplitude)
+        else
+            _yee3_native_step!(s,ctx.dc,ctx.profiles,ctx.g,source,amplitude)
+        end
+        if !isnothing(rec)
+            @inbounds for r in eachindex(rec.points)
+                rec.values[n,r] = _yee3_read(s,rec.points[r]...)
+            end
+        end
+    else
+        ctx.hkernel(s,ctx.profiles,ctx.g;ndrange=ctx.g.n)
+        ctx.ekernel(s,ctx.dc,ctx.profiles,ctx.g,source,amplitude,rec,n;ndrange=ctx.g.n)
+    end
+    return nothing
+end
+
+function _yee3_recorder(ctx,grid,points,nt,T)
+    isempty(points) && throw(ArgumentError("supply at least one receiver"))
+    rx = [_yee3_point(grid,p) for p in points]
+    values = KA.allocate(ctx.backend,T,(nt,length(rx)))
+    ctx.native === Val(true) && return (; points=rx,values)
+    length(rx)<=typemax(Int32) || throw(ArgumentError("too many receiver channels"))
+    head = zeros(Int32,ctx.g.n)
+    next = Vector{Int32}(undef,length(rx))
+    comp = Vector{Int32}(undef,length(rx))
+    @inbounds for r in reverse(eachindex(rx))
+        i,j,k,u = rx[r]
+        next[r],head[i,j,k],comp[r] = head[i,j,k],r,u
+    end
+    return (; head=_yee3_upload(ctx.backend,head),next=_yee3_upload(ctx.backend,next),
+            comp=_yee3_upload(ctx.backend,comp),values)
+end
+
+function _yee3_initialize!(s,g,initial,reset)
+    if reset
+        for group in s, field in group
+            fill!(field,zero(eltype(field)))
+        end
+    end
+    isnothing(initial) && return nothing
+    hasproperty(initial,:E) && hasproperty(initial,:H) ||
+        throw(ArgumentError("initial_fields must contain E and H component triples"))
+    for (mag,components,destination) in ((false,initial.E,s.E),(true,initial.H,s.H))
+        length(components)==3 || throw(DimensionMismatch("initial field needs three components"))
+        for c in 1:3
+            values = components[c]
+            size(values)==g.n || throw(DimensionMismatch("initial field must match the Yee grid"))
+            host = Array{eltype(destination[c]),3}(values)
+            all(isfinite,host) || throw(ArgumentError("initial fields must be finite"))
+            @inbounds for I in CartesianIndices(host)
+                i,j,k = Tuple(I)
+                active = mag ? _yee3_hactive(Val(c),i,j,k,g.n) : _yee3_eactive(Val(c),i,j,k,g.n)
+                active || (host[I]=0)
+            end
+            copyto!(destination[c],host)
+        end
+    end
+    return nothing
+end
+
+"""
+    forward3d(grid, model, source, receivers, waveform; backend=nothing,
+              precision, initial_fields=nothing)
+
+Simulate all six electromagnetic components. The impressed electric dipole
+current moment `waveform[n]` has units A·m and acts at `(n-1/2)dt` along
+the source edge. Ampère's law subtracts its current density, obtained by
+division by the voxel volume. Columns of the returned host matrix follow
+the receiver list, including repeated points. Row `n` samples E at
+`n*dt` in V/m and H at `(n-1/2)*dt` in A/m.
+
+The native CPU path and KernelAbstractions kernels share the same Yee
+curls and constitutive updates. A backend selects portable device kernels.
+Field precision defaults to Float64 on capable backends and otherwise
+Float32. Optional `initial_fields=(E=(Ex,Ey,Ez), H=(Hx,Hy,Hz))` contains
+six grid-sized arrays at times zero and `-dt/2`, respectively. Inactive
+padding and outer tangential electric edges are zeroed. Polarization and
+CPML memories start at zero. The passive Debye update integrates a linear
+electric field over each step against the exponential relaxation kernel.
+"""
+function forward3d(grid::YeeGrid3D,model::DebyeModel3D,source::YeePoint3D,receivers,waveform;
+                   backend=nothing,precision::Type=_field_precision(backend),initial_fields=nothing)
+    return only(forward3d_survey(grid,model,(source,),(receivers,),(waveform,);
+                                 backend,precision,initial_fields))
+end
+
+"""
+    forward3d_survey(grid, model, sources, receiver_lists, waveforms; kwargs...)
+
+Propagate independent shots with a shared material and grid. Each shot
+can have its own duration, electric source orientation and receiver list.
+Material coefficients, CPML profiles and one field workspace are reused.
+The same optional initial fields apply independently to every shot.
+"""
+function forward3d_survey(grid::YeeGrid3D,model::DebyeModel3D,sources,receiver_lists,waveforms;
+                          backend=nothing,precision::Type=_field_precision(backend),initial_fields=nothing)
+    nshots = length(sources)
+    nshots>0 || throw(ArgumentError("supply at least one 3D shot"))
+    nshots==length(receiver_lists)==length(waveforms) || throw(DimensionMismatch("one source, gather and waveform per shot"))
+    ctx = _yee3_prepare(grid,model,backend,precision)
+    state = _yee3_state(ctx.backend,ctx.g,length(model.strengths),precision)
+    out = Vector{Matrix{precision}}(undef,nshots)
+    volume = prod(grid.spacing)
+    for (shot,(point,receivers,wave)) in enumerate(zip(sources,receiver_lists,waveforms))
+        source = _yee3_point(grid,point;source=true)
+        wave isa AbstractVector{<:Real} && !isempty(wave) && all(isfinite,wave) ||
+            throw(ArgumentError("supply a nonempty finite real source waveform"))
+        density = Vector{precision}(undef,length(wave))
+        for (i,amplitude) in enumerate(wave)
+            density[i] = amplitude/volume
+        end
+        all(isfinite,density) || throw(ArgumentError("source current density exceeds the requested precision"))
+        rec = _yee3_recorder(ctx,grid,receivers,length(wave),precision)
+        _yee3_initialize!(state,ctx.g,initial_fields,shot>1)
+        for n in eachindex(density)
+            _yee3_step!(ctx,state,source,density[n],rec,n)
+        end
+        KA.synchronize(ctx.backend)
+        out[shot] = rec.values isa Matrix{precision} ? rec.values : Array(rec.values)
+    end
+    return out
+end

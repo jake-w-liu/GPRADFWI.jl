@@ -1,0 +1,14 @@
+#title: Two orthogonal Hertzian dipoles in a homogeneous conductive dielectric
+#domain: 0.300 0.252 0.224
+#dx_dy_dz: 0.010 0.009 0.008
+#time_step_stability_factor: 0.95
+#time_window: 191
+#pml_cells: 0 0 0 0 0 0
+#material: 3.24 0.004 1 0 dielectric
+#box: 0 0 0 0.300 0.252 0.224 dielectric n
+#waveform: ricker 1 9e8 pulse
+#waveform: ricker 0.67 1.2e9 pulse2
+#hertzian_dipole: z 0.090 0.108 0.080 pulse
+#hertzian_dipole: x 0.120 0.153 0.096 pulse2
+#rx: 0.170 0.144 0.128
+#rx: 0.150 0.072 0.136

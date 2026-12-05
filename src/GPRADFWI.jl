@@ -46,6 +46,7 @@ include("material_inversion.jl")
 include("multipole.jl")
 include("hand_adjoint.jl")
 include("device.jl")
+include("yee3d.jl")
 include("optimizer.jl")
 include("inversion.jl")
 include("multipole_inversion.jl")
@@ -65,5 +66,6 @@ export multipole_forward_misfit_eps
 export run_fwi_multipole
 export fit_dispersive_inclusion
 export hand_adjoint_gradient, hand_adjoint_store_all_bytes
+export YeeGrid3D, DebyeModel3D, YeePoint3D, forward3d, forward3d_survey
 
 end # module
