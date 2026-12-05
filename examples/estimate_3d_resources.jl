@@ -16,10 +16,11 @@ padding for ghost cells and optimizer state are outside the trajectory count.
 
 Halo traffic assumes a symmetric, one-layer tangential E and H exchange on
 each internal partition face, counting sent bytes once across the domain.
+For each stage the two tangential components are packed into one message.
 The disk projection writes and reads each checkpoint once. Work arrays and
 data traces are distinguished from aggregate traffic over the entire survey.
 Each shot group accumulates its local gradient before one tree reduction
-across the shot groups; the count excludes redistribution and broadcasts.
+across the shot groups. The count excludes redistribution and broadcasts.
 """
 function estimate_3d_resources(dims::NTuple{3,Int}, nt::Int; poles::Int, npml::Int,
                                block_size::Int, shots::Int, receivers::Int,
@@ -34,7 +35,7 @@ function estimate_3d_resources(dims::NTuple{3,Int}, nt::Int; poles::Int, npml::I
     # The estimator itself must also work when the requested simulation exceeds
     # available RAM or Int64 byte counts.
     nx, ny, nz = big.(dims)
-    px, py, pz = partitions
+    px, py, pz = big.(partitions)
     cells = nx * ny * nz
     field_bytes = 6 * cells * word_bytes
     polarization_bytes = 3 * cells * poles * word_bytes
@@ -47,6 +48,9 @@ function estimate_3d_resources(dims::NTuple{3,Int}, nt::Int; poles::Int, npml::I
     block_bytes = state_bytes * (big(min(nt, block_size)) + 1)
     interface_area = (px-1)*ny*nz + (py-1)*nx*nz + (pz-1)*nx*ny
     halo_sent_per_step = 8 * interface_area * word_bytes
+    neighbor_pairs = (px-1)*py*pz + px*(py-1)*pz + px*py*(pz-1)
+    halo_messages = 4 * neighbor_pairs
+    passes = (2*big(nt)+replayed)*shots
     gradient_bytes = big(parameters) * word_bytes
     return (; field_bytes, polarization_bytes, cpml_bytes, state_bytes,
             per_shot_store_all_bytes=store_all_bytes,
@@ -61,7 +65,9 @@ function estimate_3d_resources(dims::NTuple{3,Int}, nt::Int; poles::Int, npml::I
             survey_disk_checkpoint_io_bytes=2*restart_bytes*shots,
             state_read_write_bytes_per_step=2*state_bytes,
             halo_sent_bytes_per_step_per_shot=halo_sent_per_step,
-            checkpointed_survey_halo_sent_bytes=(2*big(nt)+replayed)*shots*halo_sent_per_step)
+            halo_messages_per_step_per_shot=halo_messages,
+            checkpointed_survey_halo_sent_bytes=passes*halo_sent_per_step,
+            checkpointed_survey_halo_messages=passes*halo_messages)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

@@ -1,3 +1,6 @@
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("package tests require Julia 1.12; found Julia $(VERSION)")
+
 using Test
 using GPRADFWI
 using Enzyme
@@ -16,3 +19,8 @@ include("test_hand_adjoint.jl")
 include("test_noisy_multiseed_helpers.jl")
 include("test_checkpoint.jl")
 include("test_compact_adjoint.jl")
+include("test_multipole_inversion.jl")
+include("test_device.jl")
+test_device_backend(KA.CPU())
+include("test_solver_paths.jl")
+include("test_passivity.jl")

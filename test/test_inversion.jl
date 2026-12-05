@@ -86,6 +86,31 @@
         @test isapprox(g, grad_exact; rtol=1e-6)
     end
 
+    @testset "fd_gradient — active bounds stay physical" begin
+        lower = [0.0, -2.0, 1.0]
+        upper = [4.0, 1.0, 1.0]
+        x = [0.0, 1.0, 1.0]
+        function bounded_quadratic(v)
+            (all(lower .<= v) && all(v .<= upper)) ||
+                throw(DomainError(v, "probe left bounds"))
+            return (v[1] - 2.0)^2 + 3.0 * v[2]^2 + 7.0 * v[3]
+        end
+
+        gradient = fd_gradient(bounded_quadratic, x; h=1e-4,
+                               lower=lower, upper=upper)
+        # One-sided second-order differences are exact for the two quadratic
+        # terms; h=1e-4 limits cancellation to O(eps/h), while 2e-10 remains
+        # well below the error caused by a sign or stencil-factor mutation.
+        # The fixed third coordinate has projected derivative zero.
+        @test isapprox(gradient, [-4.0, 6.0, 0.0]; rtol=2e-10, atol=2e-10)
+        @test_throws DimensionMismatch fd_gradient(
+            bounded_quadratic, x; lower=lower[1:2], upper=upper,
+        )
+        @test_throws DomainError fd_gradient(
+            bounded_quadratic, [-0.1, 1.0, 1.0]; lower=lower, upper=upper,
+        )
+    end
+
     # ── Category F: AD vs FD cross-validation ─────────────────────────────
 
     @testset "AD gradient matches FD gradient — quadratic" begin
@@ -122,6 +147,28 @@
     @test_throws DimensionMismatch forward_misfit([4.0], config, obs, src,
                                                    eps_inf, deps, tau,
                                                    sigma[1:end-1, :], mask, :eps_inf)
+
+    boundary_cells = (
+        (1, config.ny ÷ 2), (config.nx, config.ny ÷ 2),
+        (config.nx ÷ 2, 1), (config.nx ÷ 2, config.ny),
+    )
+    for (i, j) in boundary_cells
+        boundary_mask = falses(config.nx, config.ny)
+        boundary_mask[i, j] = true
+        @test_throws ArgumentError forward_misfit(
+            [4.0], config, obs, src, eps_inf, deps, tau, sigma,
+            boundary_mask, :eps_inf,
+        )
+    end
+
+    interior_cpml_mask = falses(config.nx, config.ny)
+    interior_cpml_mask[2, 2] = true
+    # Cell (2,2) lies inside the CPML strip but is an updated E node, so it is
+    # a valid inversion cell; substituting the unchanged value gives zero loss.
+    @test forward_misfit(
+        [4.0], config, obs, src, eps_inf, deps, tau, sigma,
+        interior_cpml_mask, :eps_inf,
+    ) == 0.0
 end
 
 @testset "Sigma-only regularization diagnostics" begin
@@ -411,6 +458,12 @@ end
             args...; use_ad=false, verbose=false,
             lower_bound=5.0, upper_bound=4.0,
         )
+        @test_throws ArgumentError run_fwi_multisource(
+            args...; use_ad=false, verbose=false, lower_bound=0.0,
+        )
+        @test_throws ArgumentError run_fwi_multisource(
+            args...; use_ad=false, verbose=false, lower_bound_sigma=-1e-6,
+        )
         @test_throws DomainError run_fwi_multisource(
             args...; use_ad=false, verbose=false,
             lower_bound=5.0, upper_bound=6.0,
@@ -419,5 +472,52 @@ end
             config, observed, source, eps_inf, deps, tau, sigma,
             falses(config.nx, config.ny); use_ad=false, verbose=false,
         )
+
+        boundary_mask = falses(config.nx, config.ny)
+        boundary_mask[1, config.ny ÷ 2] = true
+        @test_throws ArgumentError run_fwi(
+            config, observed, source, eps_inf, deps, tau, sigma,
+            boundary_mask; max_iter=0, use_ad=false, verbose=false,
+        )
+        @test_throws ArgumentError run_fwi_multisource(
+            [config], [observed], [source], eps_inf, deps, tau, sigma,
+            boundary_mask; max_iter=0, use_ad=false, verbose=false,
+        )
+
+        different_spacing = create_config(
+            nx=config.nx, ny=config.ny, dx=1.1 * config.dx,
+            fc=config.source.fc, npml=config.cpml.npml,
+            src_ix=config.source.ix, src_iy=config.source.iy,
+            rx_iy=config.rx_iy[1], rx_ix_list=copy(config.rx_ix), nt=config.nt,
+        )
+        different_source = zeros(different_spacing.nt)
+        different_observed = zeros(different_spacing.nt,
+                                     length(different_spacing.rx_ix))
+        @test_throws DimensionMismatch run_fwi_multisource(
+            [config, different_spacing], [observed, different_observed],
+            [source, different_source], eps_inf, deps, tau, sigma, mask;
+            max_iter=0, use_ad=false, verbose=false,
+        )
+
+        different_y_spacing = FDTDConfig(
+            config.nx, config.ny, config.dx, 1.1 * config.dy, config.dt,
+            config.nt, config.cpml, config.source, copy(config.rx_ix),
+            copy(config.rx_iy),
+        )
+        @test_throws DimensionMismatch run_fwi_multisource(
+            [config, different_y_spacing], [observed, copy(observed)],
+            [source, copy(source)], eps_inf, deps, tau, sigma, mask;
+            max_iter=0, use_ad=false, verbose=false,
+        )
+
+        sigma_at_lower_bound = run_fwi_multisource(
+            [config], [observed], [source], eps_inf, deps, tau, sigma, mask;
+            max_iter=0, param_type=:sigma, use_ad=false, verbose=false,
+            lower_bound_sigma=0.0, upper_bound_sigma=0.1,
+        )
+        # A central probe would sample negative conductivity and throw. The
+        # bounded oracle must instead return the unchanged zero-conductivity model.
+        @test sigma_at_lower_bound.n_iter == 0
+        @test sigma_at_lower_bound.sigma_est[10, 10] == 0.0
     end
 end

@@ -1,4 +1,4 @@
-using Test, LinearAlgebra, GPRADFWI
+using Test, LinearAlgebra, GPRADFWI, Enzyme
 
 @testset "Masked electric trajectories for the hand adjoint" begin
     for width in (0, 2)
@@ -8,6 +8,8 @@ using Test, LinearAlgebra, GPRADFWI
         e, s = fill(2.4, nx, ny), fill(0.004, nx, ny)
         d, t = fill(1.3, nx, ny), fill(0.3e-9, nx, ny)
         t[5, 5] = 0.0                      # instantaneous pole at the source
+        t[7, 6] = config.dt / 100          # finite pole faster than one step
+        t[nx-1, ny-1] = config.dt / 2     # stiff case on an interior CPML node
         mask = falses(nx, ny)
         mask[5, 5] = mask[7, 6] = mask[nx-1, ny-1] = true
         wave = zeros(config.nt)
@@ -25,6 +27,13 @@ using Test, LinearAlgebra, GPRADFWI
             # cannot conceal an error in permittivity.
             for indices in (mode === :both ? (1:2:length(x), 2:2:length(x)) : (eachindex(x),))
                 @test norm(compact.gradient[indices]-oracle[indices]) / norm(oracle[indices]) < 2e-7
+            end
+            if mode === :both
+                ad = zeros(length(x))
+                Enzyme.autodiff(Reverse, forward_misfit, Active, Duplicated(x, ad), map(Const, args)...)
+                for indices in (1:2:length(x), 2:2:length(x))
+                    @test norm(ad[indices]-compact.gradient[indices]) / norm(oracle[indices]) < 2e-12
+                end
             end
             full = hand_adjoint_gradient(x, args...; diagnostics=true)
             @test keys(full) == (:gradient, :gradient_map, :synthetic, :tape, :store_all_bytes)
@@ -57,8 +66,10 @@ include(joinpath(@__DIR__, "..", "examples", "estimate_3d_resources.jl"))
     @test x.survey_receiver_bytes == 5*7*7*8
     @test x.shot_group_gradient_reduce_sent_bytes == (2-1)*11*8
     @test x.halo_sent_bytes_per_step_per_shot == 30*8*8
+    @test x.halo_messages_per_step_per_shot == 4
     @test x.replay_steps_per_survey == 6*5
     @test x.checkpointed_survey_halo_sent_bytes == (2*7+6)*5*30*8*8
+    @test x.checkpointed_survey_halo_messages == (2*7+6)*5*4
     one = estimate_3d_resources((4,5,6), 1; args..., npml=0, poles=0, partitions=(1,1,1))
     @test iszero(one.cpml_bytes + one.polarization_bytes + one.per_shot_restart_bytes)
     @test iszero(one.halo_sent_bytes_per_step_per_shot)

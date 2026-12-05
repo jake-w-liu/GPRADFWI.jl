@@ -100,27 +100,33 @@ function init_multipole_coeffs(eps_inf::Matrix{Float64},
     ca = Matrix{Float64}(undef, nx, ny)
     cb = Matrix{Float64}(undef, nx, ny)
 
-    for p in 1:npoles, j in 1:ny, i in 1:nx
+    @inbounds for p in 1:npoles, j in 1:ny, i in 1:nx
         de = medium.deps[i, j, p]
         ta = medium.tau[i, j, p]
         if de == 0.0
             c1[i, j, p] = 0.0
             c2[i, j, p] = 0.0
+            cp[i, j, p] = 0.0
         else
-            denom_p = 2.0 * ta + dt
-            c1[i, j, p] = (2.0 * ta - dt) / denom_p
-            c2[i, j, p] = 2.0 * eps0 * de * dt / denom_p
+            if dt <= ta
+                relaxation = dt / (ta + 0.5 * dt)
+                c1[i, j, p] = 1.0 - relaxation
+            else
+                c1[i, j, p] = _stiff_debye_retention(dt, ta)
+                relaxation = 1.0 - c1[i, j, p]
+            end
+            c2[i, j, p] = eps0 * de * relaxation
+            cp[i, j, p] = relaxation
             c2_sum[i, j] += c2[i, j, p]
         end
     end
 
-    for j in 1:ny, i in 1:nx
+    @inbounds for j in 1:ny, i in 1:nx
         denom = eps0 * eps_inf[i, j] + c2_sum[i, j] + sigma[i, j] * dt / 2.0
         ca[i, j] = (eps0 * eps_inf[i, j] - sigma[i, j] * dt / 2.0) / denom
         cb[i, j] = dt / denom
         for p in 1:npoles
-            cp[i, j, p] = medium.deps[i, j, p] == 0.0 ? 0.0 :
-                          (1.0 - c1[i, j, p]) / denom
+            cp[i, j, p] /= denom
         end
     end
 
@@ -143,7 +149,9 @@ function discrete_debye_susceptibility(deps::AbstractVector{<:Real},
     isfinite(dt) && dt > 0.0 || throw(ArgumentError("dt must be finite and positive"))
     isfinite(omega) && omega >= 0.0 || throw(ArgumentError("omega must be finite and nonnegative"))
 
-    z = cis(Float64(omega * dt))
+    # z - 1 computed from cis(theta) loses the real part near DC. Also,
+    # 1 - c1 can round to zero even for finite positive relaxation times.
+    inverse_z_minus_one = expm1(-im * Float64(omega * dt))
     chi = 0.0 + 0.0im
     for p in eachindex(deps, tau)
         de = Float64(deps[p])
@@ -152,58 +160,57 @@ function discrete_debye_susceptibility(deps::AbstractVector{<:Real},
         isfinite(ta) && ta >= 0.0 || throw(ArgumentError("relaxation times must be finite and nonnegative"))
         if de != 0.0
             ta > 0.0 || throw(ArgumentError("every active pole must have tau > 0"))
-            denom_p = 2.0 * ta + Float64(dt)
-            c1 = (2.0 * ta - Float64(dt)) / denom_p
-            c2_over_eps0 = 2.0 * de * Float64(dt) / denom_p
-            chi += c2_over_eps0 * z / (z - c1)
+            if dt <= ta
+                relaxation = dt / (ta + 0.5 * dt)
+                retention = 1.0 - relaxation
+            else
+                retention = _stiff_debye_retention(dt, ta)
+                relaxation = 1.0 - retention
+            end
+            chi += iszero(inverse_z_minus_one) ? de :
+                   de * (relaxation / (relaxation - retention * inverse_z_minus_one))
         end
     end
     return chi
 end
 
-function _update_E_multipole!(Ez, Hx, Hy, Pz, dc::MultiPoleDebyeCoeffs,
-                              cpml, dx, dy, nx, ny, npoles)
-    for j in 2:ny-1, i in 2:nx-1
-        dHy = Hy[i, j] - Hy[i-1, j]
-        dHx = Hx[i, j] - Hx[i, j-1]
-        curl_H = dHy / (cpml.kappa_ex[i] * dx) - dHx / (cpml.kappa_ey[j] * dy)
-        curl_H_cpml = 0.0
+_pole_indices(::Val{N}) where {N} = Base.OneTo(N)
+_pole_indices(n::Int) = Base.OneTo(n)
 
-        if i <= size(cpml.psi_ezx_x1, 1)
-            cpml.psi_ezx_x1[i, j] = cpml.be_x[i] * cpml.psi_ezx_x1[i, j] +
-                                      cpml.ce_x[i] * dHy
-            curl_H_cpml += cpml.psi_ezx_x1[i, j] / dx
-        end
-        ii = i - (nx - size(cpml.psi_ezx_x2, 1))
-        if ii >= 1 && ii <= size(cpml.psi_ezx_x2, 1)
-            cpml.psi_ezx_x2[ii, j] = cpml.be_x[i] * cpml.psi_ezx_x2[ii, j] +
-                                       cpml.ce_x[i] * dHy
-            curl_H_cpml += cpml.psi_ezx_x2[ii, j] / dx
-        end
+function _multipole_polarization(dc)
+    npoles = size(dc.c2, 3)
+    # Static bounds let Enzyme unroll the two-pole recurrence without
+    # recording a pole index per cell. All other counts share one kernel.
+    return npoles == 2 ? (; dc.c1, dc.c2, pole_count=Val(2)) : (; dc.c1, dc.c2, pole_count=npoles)
+end
 
-        if j <= size(cpml.psi_ezy_y1, 2)
-            cpml.psi_ezy_y1[i, j] = cpml.be_y[j] * cpml.psi_ezy_y1[i, j] +
-                                      cpml.ce_y[j] * dHx
-            curl_H_cpml -= cpml.psi_ezy_y1[i, j] / dy
-        end
-        jj = j - (ny - size(cpml.psi_ezy_y2, 2))
-        if jj >= 1 && jj <= size(cpml.psi_ezy_y2, 2)
-            cpml.psi_ezy_y2[i, jj] = cpml.be_y[j] * cpml.psi_ezy_y2[i, jj] +
-                                       cpml.ce_y[j] * dHx
-            curl_H_cpml -= cpml.psi_ezy_y2[i, jj] / dy
-        end
-
-        feedback = 0.0
-        for p in 1:npoles
+@inline function _debye_cell!(Ez, Pz::Array{Float64,3}, dc, polarization, i, j, curl)
+    poles = _pole_indices(polarization.pole_count)
+    feedback = 0.0
+    @inbounds begin
+        for p in poles
             feedback += dc.cp[i, j, p] * Pz[i, j, p]
         end
+        Ez[i, j] = dc.ca[i, j] * Ez[i, j] + dc.cb[i, j] * curl + feedback
+        for p in poles
+            Pz[i, j, p] = polarization.c1[i, j, p] * Pz[i, j, p] +
+                          polarization.c2[i, j, p] * Ez[i, j]
+        end
+    end
+    return nothing
+end
 
-        Ez[i, j] = dc.ca[i, j] * Ez[i, j] +
-                   dc.cb[i, j] * (curl_H + curl_H_cpml) + feedback
-
-        for p in 1:npoles
-            Pz[i, j, p] = dc.c1[i, j, p] * Pz[i, j, p] +
-                          dc.c2[i, j, p] * Ez[i, j]
+@inline function _multipole_step!(state, material, profiles, config, source_value, polarization)
+    nx, ny, dx, dy, dt = config.nx, config.ny, config.dx, config.dy, config.dt
+    _update_H!(state.Hx, state.Hy, state.Ez, dt/(mu0*dx), dt/(mu0*dy), profiles, nx, ny, state)
+    _update_E_debye!(state.Ez, state.Hx, state.Hy, state.Pz, material, profiles,
+                     dt, dx, dy, nx, ny, state, polarization)
+    si, sj = config.source.ix, config.source.iy
+    @inbounds begin
+        delta_E = material.cb[si, sj] * source_value / (dx * dy)
+        state.Ez[si, sj] += delta_E
+        for p in _pole_indices(polarization.pole_count)
+            state.Pz[si, sj, p] += polarization.c2[si, sj, p] * delta_E
         end
     end
     return nothing
@@ -223,41 +230,30 @@ function run_forward_multipole!(config::FDTDConfig,
                                 src_waveform::Vector{Float64})
     nx = config.nx
     ny = config.ny
-    nt = config.nt
-    dx = config.dx
-    dy = config.dy
     npoles = size(medium.deps, 3)
 
     _validate_forward_inputs(config, eps_inf,
                              @view(medium.deps[:, :, 1]),
                              @view(medium.tau[:, :, 1]),
                              sigma, src_waveform)
+    _validate_material_cfl(config, minimum(@view eps_inf[2:nx-1, 2:ny-1]))
 
-    Ez = zeros(nx, ny)
-    Hx = zeros(nx, ny)
-    Hy = zeros(nx, ny)
-    Pz = zeros(nx, ny, npoles)
     dc = init_multipole_coeffs(eps_inf, medium, sigma, config.dt, nx, ny)
-    cpml = init_cpml(config)
-    rec_data = zeros(nt, length(config.rx_ix))
+    state, profiles = _wave_workspace(config, (nx, ny, npoles))
+    # Select the concrete loop specialization before entering the taped loop.
+    if npoles == 2
+        return _multipole_traces(config, src_waveform, state, profiles, dc, Val(2))
+    end
+    return _multipole_traces(config, src_waveform, state, profiles, dc, npoles)
+end
 
-    ch_dt_dx = config.dt / (mu0 * dx)
-    ch_dt_dy = config.dt / (mu0 * dy)
-    si = config.source.ix
-    sj = config.source.iy
-
-    for n in 1:nt
-        _update_H!(Hx, Hy, Ez, ch_dt_dx, ch_dt_dy, cpml, nx, ny)
-        _update_E_multipole!(Ez, Hx, Hy, Pz, dc, cpml, dx, dy, nx, ny, npoles)
-
-        delta_E = dc.cb[si, sj] * src_waveform[n] / (dx * dy)
-        Ez[si, sj] += delta_E
-        for p in 1:npoles
-            Pz[si, sj, p] += dc.c2[si, sj, p] * delta_E
-        end
-
+function _multipole_traces(config, src_waveform, state, profiles, dc, pole_count)
+    polarization = (; dc.c1, dc.c2, pole_count)
+    rec_data = Matrix{Float64}(undef, config.nt, length(config.rx_ix))
+    @inbounds for n in 1:config.nt
+        _multipole_step!(state, dc, profiles, config, src_waveform[n], polarization)
         for r in eachindex(config.rx_ix)
-            rec_data[n, r] = Ez[config.rx_ix[r], config.rx_iy[r]]
+            rec_data[n, r] = state.Ez[config.rx_ix[r], config.rx_iy[r]]
         end
     end
 
@@ -281,27 +277,24 @@ function multipole_forward_misfit_eps(params_flat::Vector{Float64},
                                       medium::MultiPoleDebyeMedium,
                                       sigma::Matrix{Float64},
                                       param_mask::BitMatrix)
-    nx, ny = config.nx, config.ny
-    size(param_mask) == (nx, ny) || throw(DimensionMismatch("param_mask must have size ($(nx), $(ny)); got $(size(param_mask))"))
-    expected_params = count(param_mask)
-    length(params_flat) == expected_params || throw(DimensionMismatch("parameter vector must have length $expected_params; got $(length(params_flat))"))
-    expected_obs_size = (config.nt, length(config.rx_ix))
-    size(obs_data) == expected_obs_size || throw(DimensionMismatch("obs_data must have size $expected_obs_size; got $(size(obs_data))"))
+    return forward_misfit(params_flat, config, obs_data, src_waveform, eps_inf_bg, medium,
+                          sigma, param_mask, :eps_inf)
+end
 
-    eps_inf = copy(eps_inf_bg)
-    idx = 1
-    for j in 1:config.ny, i in 1:config.nx
-        if param_mask[i, j]
-            eps_inf[i, j] = params_flat[idx]
-            idx += 1
-        end
-    end
+"""
+    forward_misfit(params, config, observed, waveform, eps_bg, medium, sigma_bg, mask, kind)
 
-    syn_data = run_forward_multipole!(config, eps_inf, medium, sigma, src_waveform)
-    misfit = 0.0
-    for j in axes(obs_data, 2), i in axes(obs_data, 1)
-        residual = syn_data[i, j] - obs_data[i, j]
-        misfit += residual * residual
-    end
-    return 0.5 * misfit
+Multi-pole Debye loss for `:eps_inf`, `:sigma` or interleaved `:both`. The pole
+maps in `medium::MultiPoleDebyeMedium` are fixed. The packing and SI units
+match the single-pole method.
+"""
+function forward_misfit(params::Vector{Float64}, config::FDTDConfig,
+                        observed::Matrix{Float64}, waveform::Vector{Float64},
+                        eps_bg::Matrix{Float64}, medium::MultiPoleDebyeMedium,
+                        sigma_bg::Matrix{Float64}, mask::BitMatrix, kind::Symbol)
+    _validate_objective_inputs(params, config, observed, waveform, eps_bg,
+                               @view(medium.deps[:,:,1]), @view(medium.tau[:,:,1]),
+                               sigma_bg, mask, kind)
+    eps_inf, sigma = _unpack_material_maps(params, eps_bg, sigma_bg, mask, kind)
+    return compute_misfit(run_forward_multipole!(config, eps_inf, medium, sigma, waveform), observed)
 end

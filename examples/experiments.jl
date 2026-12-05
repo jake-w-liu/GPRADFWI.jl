@@ -1,3 +1,6 @@
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("package smoke experiment requires Julia 1.12; found Julia $(VERSION)")
+
 using GPRADFWI
 using Enzyme
 using LinearAlgebra
@@ -56,6 +59,14 @@ function main()
     @printf("forward loss: %.6e\n", objective(params))
     @printf("AD/FD directional relative error: %.6e\n", relative_error)
     relative_error <= 1e-3 || error("AD/FD directional check failed")
+    args = (params, config, observed, source, eps_background, deps, tau, sigma, mask)
+    checkpoint = checkpointed_gradient(args...; block_size=17)
+    hand = hand_adjoint_gradient(args...)
+    for g in (checkpoint.gradient, hand)
+        norm(g - gradient) <= 1e-11 * gradient_norm || error("discrete gradient mismatch")
+    end
+    @printf("Checkpoint payload: %d bytes; replayed steps: %d\n",
+            checkpoint.stats.checkpoint_bytes, checkpoint.stats.replayed_steps)
     return nothing
 end
 

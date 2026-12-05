@@ -110,6 +110,20 @@ const MP = GPRADFWI
         @test_throws DimensionMismatch MP.multipole_forward_misfit_eps(
             [4.0], config, observed, source, eps_inf, medium, sigma,
             falses(nx - 1, ny))
+
+        boundary_mask = falses(nx, ny)
+        boundary_mask[1, ny ÷ 2] = true
+        @test_throws ArgumentError MP.multipole_forward_misfit_eps(
+            [4.0], config, observed, source, eps_inf, medium, sigma,
+            boundary_mask)
+
+        interior_cpml_mask = falses(nx, ny)
+        interior_cpml_mask[2, 2] = true
+        # The outermost E boundary is inert, but the adjacent CPML node is
+        # updated and therefore remains a valid parameter location.
+        @test MP.multipole_forward_misfit_eps(
+            [4.0], config, observed, source, eps_inf, medium, sigma,
+            interior_cpml_mask) == 0.0
         @test_throws DimensionMismatch MP.run_forward_multipole!(
             config, eps_inf, medium, sigma, zeros(config.nt + 1))
 
@@ -127,6 +141,13 @@ const MP = GPRADFWI
             config, eps_inf, medium, sigma, source)
         @test_throws ArgumentError MP.discrete_debye_susceptibility(
             [0.0], [NaN], 1.0, 1e-12)
+
+        stable_medium = MP.MultiPoleDebyeMedium(fill(1.0, nx, ny, 1),
+                                                 fill(1e-9, nx, ny, 1))
+        # Multi-pole propagation also uses eps_inf for its high-frequency CFL;
+        # eps_inf=0.25 requires half the configured vacuum-CFL time step.
+        @test_throws DomainError MP.run_forward_multipole!(
+            config, fill(0.25, nx, ny), stable_medium, sigma, source)
     end
 
     @testset "Enzyme directional derivative matches central FD" begin

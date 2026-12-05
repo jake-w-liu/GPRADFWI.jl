@@ -6,11 +6,11 @@
 # Time-domain ADE:
 #   P + τ ∂P/∂t = ε₀ Δε E
 #
-# Semi-implicit discretization (trapping rule for stability):
+# Semi-implicit polarization update, with the electric drive held at E^{n+1}:
 #   P^{n+1} = c1 * P^n + c2 * E^{n+1}
 #   J_p^{n+1/2} = (P^{n+1} - P^n) / dt   (polarization current)
 #
-# Coefficients:
+# Coefficients for a resolved pole (dt <= tau):
 #   c1 = (2τ - dt) / (2τ + dt)
 #   c2 = 2 ε₀ Δε dt / (2τ + dt)
 #
@@ -34,6 +34,19 @@ struct DebyeCoeffs
     cb::Matrix{Float64}     # E^{n+1} multiplier for curl_H * dt
     # Polarization feedback
     cp::Matrix{Float64}     # E^{n+1} correction from P^n
+end
+
+# Holding Enew fixed, an ADE substep h contracts P - eps0*deps*Enew by
+# (2tau-h)/(2tau+h). A negative contraction gives the discrete susceptibility
+# the gain sign. Compose full substeps h=tau and one fractional remainder.
+# Their exact product needs no additional field update, storage, or time loop.
+@inline function _stiff_debye_retention(dt, tau)
+    ratio = dt/tau
+    # (1/3)^679 already underflows to zero in Float64.
+    ratio >= 679 && return 0.0
+    full = floor(Int,ratio)
+    fraction = ratio - full
+    return (1/3)^full * ((2-fraction)/(2+fraction))
 end
 
 """
@@ -86,8 +99,13 @@ function init_debye_coeffs(eps_inf::Matrix{Float64}, deps::Matrix{Float64},
         if ta > 0.0 && de != 0.0
             # Debye dispersive cell
             half_denom = ta + dt / 2
-            c1[i, j] = (ta - dt/2) / half_denom
-            c2[i, j] = eps0 * de * dt / half_denom
+            if dt <= ta
+                c1[i, j] = (ta - dt/2) / half_denom
+                c2[i, j] = eps0 * de * dt / half_denom
+            else
+                c1[i, j] = _stiff_debye_retention(dt, ta)
+                c2[i, j] = eps0 * de * (1.0 - c1[i, j])
+            end
 
             # Combined E-field update:
             # From Maxwell: ε₀ε∞ * (E^{n+1} - E^n) + (P^{n+1} - P^n) + σ dt E^{n+1/2} = dt * curl H

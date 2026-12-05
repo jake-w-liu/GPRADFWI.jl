@@ -1,0 +1,169 @@
+function _multipole_material_pairing(x, eps_bg, medium, sigma_bg, mask, kind, dt, dmaterial)
+    eps_inf, sigma = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind)
+    dc = init_multipole_coeffs(eps_inf, medium, sigma, dt, size(eps_inf)...)
+    value = 0.0
+    @inbounds for i in eachindex(dc.ca)
+        value += dc.ca[i]*dmaterial.ca[i] + dc.cb[i]*dmaterial.cb[i]
+    end
+    @inbounds for i in eachindex(dc.cp)
+        value += dc.cp[i]*dmaterial.cp[i]
+    end
+    return value
+end
+
+"""
+    checkpointed_gradient(x, config, obs, waveform, eps_bg, medium, sigma_bg, mask,
+                          kind=:eps_inf; block_size=ceil(Int, sqrt(config.nt)))
+
+Checkpointed compiler AD for any positive number of Debye poles. Every
+boundary includes all polarization fields and all CPML memories. The public
+return fields and parameter packing match the single-pole overload. Gradients
+are with respect to `:eps_inf`, `:sigma` or interleaved `:both` while the pole
+strengths and times remain fixed.
+"""
+function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matrix{Float64},
+                               waveform::Vector{Float64}, eps_bg::Matrix{Float64},
+                               medium::MultiPoleDebyeMedium, sigma_bg::Matrix{Float64},
+                               mask::BitMatrix, kind::Symbol=:eps_inf;
+                               block_size::Int=ceil(Int, sqrt(config.nt)))
+    _validate_objective_inputs(x, config, obs, waveform, eps_bg, @view(medium.deps[:,:,1]),
+                               @view(medium.tau[:,:,1]), sigma_bg, mask, kind)
+    nx, ny = config.nx, config.ny
+    npoles = size(medium.deps, 3)
+    schedule = checkpoint_schedule(config; block_size, npoles)
+    eps_inf, sigma = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind)
+    _validate_material_cfl(config, minimum(@view eps_inf[2:nx-1, 2:ny-1]))
+    dc = init_multipole_coeffs(eps_inf, medium, sigma, config.dt, nx, ny)
+    state, profiles = _wave_workspace(config, (nx, ny, npoles))
+    material = (; dc.ca, dc.cb, dc.cp)
+    polarization = _multipole_polarization(dc)
+    blocks = _checkpoint_blocks(_multipole_step!, state, material, polarization, profiles,
+                                config, waveform, obs, schedule)
+    gradient = zeros(length(x))
+    Enzyme.autodiff(Enzyme.Reverse, _multipole_material_pairing, Enzyme.Active,
+                    Enzyme.Duplicated(x, gradient), Enzyme.Const(eps_bg), Enzyme.Const(medium),
+                    Enzyme.Const(sigma_bg), Enzyme.Const(mask), Enzyme.Const(kind),
+                    Enzyme.Const(config.dt), Enzyme.Const(blocks.dmaterial))
+    return (; blocks.misfit, gradient, schedule, blocks.stats)
+end
+
+"""
+    run_fwi_multipole(configs, observations, waveforms, eps_init, medium, sigma, mask;
+                      lower_bound=1.0, upper_bound=25.0, lambda=0.0,
+                      max_iter=30, verbose=true, callback=nothing,
+                      backend=nothing, precision=Float64, gradient_backend, block_size=nothing)
+
+Estimate one high-frequency relative permittivity per selected cell from all
+shots in a multi-pole Debye survey. Each shot can use its own source, receivers,
+sampling interval and duration on the common spatial grid. Pole strengths,
+relaxation times and conductivity remain fixed. The objective is the summed
+half-squared waveform residual plus `lambda` times the squared differences
+between adjacent selected cells. The bounded L-BFGS update uses a compiler-
+generated reverse derivative of the full multi-pole forward model per shot.
+The default Float64 CPU path uses block checkpointing; `gradient_backend=:enzyme`
+selects a direct store-all reference. With a device `backend`, the default is
+its explicit adjoint at the requested precision.
+
+The named tuple contains `eps_inf_est`, the fixed `medium` and `sigma`, the
+accepted physical parameter vector `x`, `n_iter`, and the same iteration
+histories as `run_fwi_multisource`. Neither the initial map nor the acquisition
+is modified. Shots run sequentially and their reverse tapes have disjoint
+lifetimes.
+"""
+function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
+                           observations::AbstractVector{Matrix{Float64}},
+                           waveforms::AbstractVector{Vector{Float64}},
+                           eps_init::Matrix{Float64}, medium::MultiPoleDebyeMedium,
+                           sigma::Matrix{Float64}, mask::BitMatrix;
+                           lower_bound::Float64=1.0, upper_bound::Float64=25.0,
+                           lambda::Float64=0.0, max_iter::Int=30,
+                           verbose::Bool=true, callback=nothing,
+                           backend=nothing, precision::Type=Float64,
+                           gradient_backend::Symbol=isnothing(backend) ? :checkpointed : :adjoint,
+                           block_size::Union{Nothing,Int}=nothing)
+    isempty(configs) && throw(ArgumentError("at least one source is required"))
+    length(observations) == length(waveforms) == length(configs) ||
+        throw(DimensionMismatch("each source needs one observed gather and one waveform"))
+    isfinite(lambda) && lambda >= 0 || throw(ArgumentError("lambda must be finite and nonnegative"))
+    isfinite(lower_bound) && isfinite(upper_bound) && 0 < lower_bound <= upper_bound ||
+        throw(ArgumentError("permittivity bounds must be finite, positive and ordered"))
+    max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
+    if backend === nothing && precision !== Float64
+        throw(ArgumentError("the compiler AD path requires Float64"))
+    end
+    if backend === nothing
+        gradient_backend in (:enzyme, :checkpointed) ||
+            throw(ArgumentError("choose :enzyme or :checkpointed on the CPU"))
+    else
+        gradient_backend === :adjoint ||
+            throw(ArgumentError("device inversion requires the device adjoint"))
+    end
+    isnothing(block_size) || (gradient_backend === :checkpointed && block_size > 0) ||
+        throw(ArgumentError("a positive block_size applies only to :checkpointed AD"))
+    first_config = first(configs)
+    _validate_param_mask(mask, first_config)
+    for (config, data, source) in zip(configs, observations, waveforms)
+        (config.nx, config.ny, config.dx, config.dy) ==
+            (first_config.nx, first_config.ny, first_config.dx, first_config.dy) ||
+            throw(DimensionMismatch("all sources must share the same spatial grid"))
+        _validate_forward_inputs(config, eps_init, @view(medium.deps[:, :, 1]),
+                                 @view(medium.tau[:, :, 1]), sigma, source)
+        size(data) == (config.nt, length(config.rx_ix)) ||
+            throw(DimensionMismatch("observed gather must have one column per receiver and one row per step"))
+        all(isfinite, data) || throw(ArgumentError("observations must be finite"))
+    end
+
+    x0 = eps_init[mask]
+    all(v -> lower_bound <= v <= upper_bound, x0) ||
+        throw(DomainError(x0, "initial parameters must lie within the requested bounds"))
+    idx_map = _build_idx_map(mask)
+    function terms(x)
+        data = 0.0
+        if backend === nothing
+            for k in eachindex(configs)
+                data += multipole_forward_misfit_eps(x, configs[k], observations[k],
+                                                     waveforms[k], eps_init, medium, sigma, mask)
+            end
+        else
+            model = copy(eps_init)
+            model[mask] = x
+            for k in eachindex(configs)
+                predicted = run_forward_multipole!(backend, configs[k], model, medium, sigma,
+                                                   waveforms[k]; precision)
+                data += compute_misfit(predicted, observations[k])
+            end
+        end
+        reg = iszero(lambda) ? 0.0 : lambda * tikhonov_penalty(x, idx_map, mask)
+        return (total=data + reg, data=data, reg_eps=reg, reg_sigma=0.0)
+    end
+    function gradient(x)
+        g = zeros(length(x))
+        for k in eachindex(configs)
+            if gradient_backend === :checkpointed
+                config = configs[k]
+                steps = isnothing(block_size) ? ceil(Int, sqrt(config.nt)) : block_size
+                g .+= checkpointed_gradient(x, config, observations[k], waveforms[k],
+                                            eps_init, medium, sigma, mask; block_size=steps).gradient
+            elseif gradient_backend === :enzyme
+                Enzyme.autodiff(Enzyme.Reverse, multipole_forward_misfit_eps, Enzyme.Active,
+                                Enzyme.Duplicated(x, g), Enzyme.Const(configs[k]),
+                                Enzyme.Const(observations[k]), Enzyme.Const(waveforms[k]),
+                                Enzyme.Const(eps_init), Enzyme.Const(medium),
+                                Enzyme.Const(sigma), Enzyme.Const(mask))
+            else
+                g .+= device_gradient(backend, x, configs[k], observations[k], waveforms[k],
+                                      eps_init, medium, sigma, mask, :eps_inf; precision).gradient
+            end
+        end
+        if !iszero(lambda)
+            g .+= lambda .* tikhonov_gradient(x, idx_map, mask)
+        end
+        return g
+    end
+    result = _projected_lbfgs(terms, gradient, x0, fill(lower_bound, length(x0)),
+                              fill(upper_bound, length(x0)); max_iter, verbose, callback)
+    estimate = copy(eps_init)
+    estimate[mask] = result.x
+    return (; result..., eps_inf_est=estimate, medium, sigma,
+            n_iter=length(result.loss_history) - 1)
+end

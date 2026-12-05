@@ -1,0 +1,43 @@
+@testset "Multi-shot objective and physical optimizer coordinates" begin
+    c = create_config(nx=17,ny=15,dx=0.01,fc=800e6,npml=3,src_ix=6,src_iy=7,
+                      rx_iy=7,rx_ix_list=[6,9,12],nt=68)
+    c2 = create_config(nx=17,ny=15,dx=0.01,fc=600e6,npml=3,src_ix=10,src_iy=6,
+                       rx_iy=6,rx_ix_list=[5,8,13],nt=79)
+    configs = [c,c2]
+    w = create_source.(configs)
+    e = fill(4.,c.nx,c.ny)
+    s,d,t = fill(.004,size(e)), fill(1.2,size(e)), fill(.35e-9,size(e))
+    mask = falses(size(e))
+    mask[6,7] = mask[9,7] = true
+    truth = copy(e)
+    truth[mask] .= [4.8,5.4]
+    obs = [run_forward!(cfg,truth,d,t,s,wave) for (cfg,wave) in zip(configs,w)]
+    args = (configs,obs,w,e,d,t,s,mask)
+    objective(x) = sum(forward_misfit(x,cfg,data,wave,e,d,t,s,mask,:eps_inf)
+                       for (cfg,data,wave) in zip(configs,obs,w))
+    ref_g = fd_gradient(objective,e[mask])
+    for method in (:finite_difference,:enzyme,:checkpointed,:adjoint)
+        fit = run_fwi_multisource(args...; max_iter=2,gradient_backend=method,verbose=false)
+        @test fit.n_iter == 2
+        @test first(fit.grad_norm_history) ≈ norm(ref_g) rtol=1e-8
+        @test last(fit.loss_history) ≈ objective(fit.eps_inf_est[mask]) rtol=1e-12
+        @test all(diff(fit.loss_history) .< 0)
+    end
+    @test_throws ArgumentError run_fwi_multisource(args...;gradient_backend=:unknown)
+    @test_throws ArgumentError run_fwi_multisource(args...;gradient_backend=:adjoint,block_size=1)
+    @test_throws ArgumentError run_fwi_multisource(args...;eps_scale=0.)
+
+    # The unconstrained minimizer lies above the upper bound of the first coordinate.
+    f(x) = (x[1]-3)^2 + (1000x[2]-2)^2
+    terms(x) = (total=f(x),data=f(x),reg_eps=0.,reg_sigma=0.)
+    g(x) = [2(x[1]-3),2000(1000x[2]-2)]
+    history = NamedTuple[]
+    result = GPRADFWI._projected_lbfgs(terms,g,[1.,.001],[0.,0.],[2.,.01];
+        max_iter=10,verbose=false,scale=[1.,.001],callback=r->push!(history,r))
+    @test result.x ≈ [2.,.002] rtol=5e-12
+    @test last(history).params == result.x
+    @test last(history).loss_total == 1.0
+    pg = GPRADFWI._projected_gradient_norm
+    @test pg([0.,0.,0.],[3e200,4e200,1e300],[-1.,-1.,0.],[1.,1.,1.]) ≈ 5e200
+    @test pg([0.],[1e-200],[-1.],[1.]) == 1e-200
+end
