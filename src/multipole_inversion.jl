@@ -51,7 +51,7 @@ end
     run_fwi_multipole(configs, observations, waveforms, eps_init, medium, sigma, mask;
                       lower_bound=1.0, upper_bound=25.0, lambda=0.0,
                       max_iter=30, verbose=true, callback=nothing,
-                      backend=nothing, precision=Float64, gradient_backend,
+                      backend=nothing, precision, gradient_backend,
                       block_size=nothing, batch_size=1)
 
 Estimate one high-frequency relative permittivity per selected cell from all
@@ -79,7 +79,7 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
                            lower_bound::Float64=1.0, upper_bound::Float64=25.0,
                            lambda::Float64=0.0, max_iter::Int=30,
                            verbose::Bool=true, callback=nothing,
-                           backend=nothing, precision::Type=Float64, batch_size::Int=1,
+                           backend=nothing, precision::Type=_field_precision(backend), batch_size::Int=1,
                            gradient_backend::Symbol=isnothing(backend) ? :checkpointed : :adjoint,
                            block_size::Union{Nothing,Int}=nothing)
     isempty(configs) && throw(ArgumentError("at least one source is required"))

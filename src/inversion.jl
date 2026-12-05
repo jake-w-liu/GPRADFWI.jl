@@ -276,7 +276,8 @@ peak memory at single-source level.
   `:adjoint`, or `:finite_difference`. The
   optional `block_size` selects time steps per replayed Enzyme block.
 - `backend`: KernelAbstractions backend for device propagation and the discrete adjoint.
-  `precision=Float32` supports devices without Float64. Objectives and parameters use Float64.
+  Fields default to Float64 on backends with double precision and Float32 on other devices.
+  Objectives and parameters use Float64.
 - `batch_size`: maximum concurrently propagated shots on the device. One reuses
   the workspace across compatible shots with the smallest trajectory footprint.
 - `eps_scale, sigma_scale`: positive physical increments per unit optimizer coordinate.
@@ -315,7 +316,7 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                               lambda_damp_sigma::Float64 = -1.0,
                               backend = nothing,
                               batch_size::Int = 1,
-                              precision::Type = Float64,
+                              precision::Type = _field_precision(backend),
                               gradient_backend::Symbol = backend !== nothing ? :adjoint :
                                   (use_ad ? :checkpointed : :finite_difference),
                               block_size::Union{Nothing,Int} = nothing,

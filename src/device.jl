@@ -3,6 +3,9 @@
 import KernelAbstractions as KA
 using KernelAbstractions: @kernel, @index
 
+_field_precision(::Nothing) = Float64
+_field_precision(backend::KA.Backend) = KA.supports_float64(backend) ? Float64 : Float32
+
 @inline _estrip(i,n,p) = i <= p ? i : (i > n-p ? i-n+2p : 0)
 @inline _hstrip(i,n,p) = i <= p ? i : (i >= n-p ? i-n+2p+1 : 0)
 
@@ -235,6 +238,8 @@ _zero_device_fields!(fields) = foreach(a -> fill!(a, zero(eltype(a))), fields)
 function _device_group(backend, configs, observations, waveforms, ids, dc_host, mask,
                        kind, batch_size, ::Type{T}, gathers=nothing) where T
     T in (Float64,Float32) || throw(ArgumentError("choose Float64 or Float32 for device fields"))
+    T === Float64 && !KA.supports_float64(backend) &&
+        throw(ArgumentError("this backend supports Float32 fields only"))
     c = configs[first(ids)]
     nx, ny, nt = c.nx, c.ny, c.nt
     nc = isnothing(mask) ? 0 : count(mask)
@@ -340,8 +345,8 @@ function _device_coefficients(config, eps_inf, medium::MultiPoleDebyeMedium, sig
 end
 
 """
-    run_forward!(backend, config, eps_inf, deps, tau, sigma, waveform; precision=Float64)
-    run_forward_multipole!(backend, config, eps_inf, medium, sigma, waveform; precision=Float64)
+    run_forward!(backend, config, eps_inf, deps, tau, sigma, waveform; precision)
+    run_forward_multipole!(backend, config, eps_inf, medium, sigma, waveform; precision)
 
 Run spatially parallel Yee updates on a KernelAbstractions backend. Fields and
 compact CPML strips stay on the device throughout the shot. Supply host material
@@ -349,27 +354,27 @@ maps and obtain an `nt × nreceiver` Float64 matrix. Choose Float32 explicitly o
 devices without double precision.
 """
 function run_forward!(backend::KA.Backend, config::FDTDConfig, eps_inf, deps, tau, sigma,
-                      src; precision::Type=Float64)
+                      src; precision::Type=_field_precision(backend))
     dc = _device_coefficients(config,eps_inf,deps,tau,sigma,src)
     return _device_trace(backend,config,dc,src,nothing,nothing,:eps_inf,precision)
 end
 
 function run_forward_multipole!(backend::KA.Backend, config::FDTDConfig, eps_inf,
-                                medium::MultiPoleDebyeMedium, sigma, src; precision::Type=Float64)
+                                medium::MultiPoleDebyeMedium, sigma, src; precision::Type=_field_precision(backend))
     dc = _device_coefficients(config,eps_inf,medium,sigma,src)
     return _device_trace(backend,config,dc,src,nothing,nothing,:eps_inf,precision)
 end
 
 """
-    device_gradient(backend, x, config, observed, waveform, eps_bg, deps, tau, sigma_bg, mask, kind; precision=Float64)
-    device_gradient(backend, x, config, observed, waveform, eps_bg, medium, sigma_bg, mask, kind; precision=Float64)
+    device_gradient(backend, x, config, observed, waveform, eps_bg, deps, tau, sigma_bg, mask, kind; precision)
+    device_gradient(backend, x, config, observed, waveform, eps_bg, medium, sigma_bg, mask, kind; precision)
 
 Compute the data misfit and matched discrete adjoint for `:eps_inf`, `:sigma` or
 interleaved `:both`. The retained trajectory contains only selected electric
 nodes. The return value reports this array's payload in bytes.
 """
 function device_gradient(backend::KA.Backend, x, config, obs, src, eps_bg, deps,
-                         tau, sigma_bg, mask, kind::Symbol; precision::Type=Float64)
+                         tau, sigma_bg, mask, kind::Symbol; precision::Type=_field_precision(backend))
     _validate_objective_inputs(x,config,obs,src,eps_bg,deps,tau,sigma_bg,mask,kind)
     ei, sg = _unpack_material_maps(x,eps_bg,sigma_bg,mask,kind)
     dc = _device_coefficients(config,ei,deps,tau,sg,src)
@@ -378,7 +383,7 @@ end
 
 function device_gradient(backend::KA.Backend, x, config, obs, src, eps_bg,
                          medium::MultiPoleDebyeMedium, sigma_bg, mask, kind::Symbol;
-                         precision::Type=Float64)
+                         precision::Type=_field_precision(backend))
     _validate_objective_inputs(x,config,obs,src,eps_bg,view(medium.deps,:,:,1),
                                view(medium.tau,:,:,1),sigma_bg,mask,kind)
     ei, sg = _unpack_material_maps(x,eps_bg,sigma_bg,mask,kind)
@@ -388,9 +393,9 @@ end
 
 """
     device_survey(backend, x, configs, observations, waveforms, eps_bg, deps, tau,
-                  sigma_bg, mask, kind; batch_size=1, precision=Float64, gradient=true)
+                  sigma_bg, mask, kind; batch_size=1, precision, gradient=true)
     device_survey(backend, x, configs, observations, waveforms, eps_bg, medium,
-                  sigma_bg, mask, kind; batch_size=1, precision=Float64, gradient=true)
+                  sigma_bg, mask, kind; batch_size=1, precision, gradient=true)
 
 Sum the full-waveform misfit over sources and, by default, its discrete adjoint.
 At most `batch_size` shots with identical mesh, time sampling and CPML share a
@@ -404,14 +409,14 @@ result has `gradient=nothing` and `trajectory_bytes=0`.
 """
 function device_survey(backend::KA.Backend, x, configs, observations, waveforms, eps_bg,
                        deps, tau, sigma_bg, mask, kind::Symbol; batch_size::Int=1,
-                       precision::Type=Float64, gradient::Bool=true)
+                       precision::Type=_field_precision(backend), gradient::Bool=true)
     return _device_survey(backend, x, configs, observations, waveforms, eps_bg,
                           (deps,tau), deps, tau, sigma_bg, mask, kind, batch_size, precision, gradient)
 end
 
 function device_survey(backend::KA.Backend, x, configs, observations, waveforms, eps_bg,
                        medium::MultiPoleDebyeMedium, sigma_bg, mask, kind::Symbol;
-                       batch_size::Int=1, precision::Type=Float64, gradient::Bool=true)
+                       batch_size::Int=1, precision::Type=_field_precision(backend), gradient::Bool=true)
     return _device_survey(backend, x, configs, observations, waveforms, eps_bg,
                           (medium,), view(medium.deps,:,:,1), view(medium.tau,:,:,1),
                           sigma_bg, mask, kind, batch_size, precision, gradient)
@@ -434,7 +439,7 @@ end
 
 """
     run_forward_survey(configs, waveforms, eps_inf, deps, tau, sigma;
-                       backend=nothing, precision=Float64, batch_size=1)
+                       backend=nothing, precision, batch_size=1)
     run_forward_survey(configs, waveforms, eps_inf, medium::MultiPoleDebyeMedium, sigma; ...)
 
 Predict a vector of receiver gathers in input shot order. Each gather has
@@ -442,16 +447,17 @@ one row per time step and one column per receiver, including repeated channels.
 With a kernel backend, compatible shots share uploaded coefficients and
 workspaces and at most `batch_size` fields are live together. The native
 CPU method propagates shots sequentially in Float64. Device fields may be
-Float32 or Float64. Returned host gathers use Float64 for either precision.
+Float32 or Float64. The default uses Float64 when the backend supports it,
+and Float32 otherwise. Returned host gathers use Float64 for either precision.
 """
 function run_forward_survey(configs, waveforms, eps_inf, deps, tau, sigma;
-                            backend=nothing, precision::Type=Float64, batch_size::Int=1)
+                            backend=nothing, precision::Type=_field_precision(backend), batch_size::Int=1)
     return _forward_survey(configs, waveforms, eps_inf, (deps,tau), sigma, run_forward!,
                            deps, tau, backend, precision, batch_size)
 end
 
 function run_forward_survey(configs, waveforms, eps_inf, medium::MultiPoleDebyeMedium, sigma;
-                            backend=nothing, precision::Type=Float64, batch_size::Int=1)
+                            backend=nothing, precision::Type=_field_precision(backend), batch_size::Int=1)
     return _forward_survey(configs, waveforms, eps_inf, (medium,), sigma, run_forward_multipole!,
                            view(medium.deps,:,:,1), view(medium.tau,:,:,1), backend, precision, batch_size)
 end

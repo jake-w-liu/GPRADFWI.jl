@@ -88,23 +88,35 @@ function test_device_survey(backend; precisions=(Float64, Float32))
             data_loss(z) = sum(forward_misfit(z,cs[j],ds[j],ws[j],eps_bg,physics...,
                                                sigma,mask,:eps_inf) for j in eachindex(cs))
             gradient_fd = fd_gradient(z -> data_loss(z) + penalty(z), initial; h=2e-6)
-            fit(B) = if length(physics)==1
+            default_type = KA.supports_float64(backend) ? Float64 : Float32
+            if !KA.supports_float64(backend)
+                @test_throws ArgumentError run_forward_survey(cs,ws,eps_bg,physics...,sigma;
+                                                              backend,precision=Float64)
+            end
+            fit(B; kwargs...) = if length(physics)==1
                 run_fwi_multipole(cs,ds,ws,eps_bg,medium,sigma,mask;
-                                  backend, batch_size=B, max_iter=2, lambda, verbose=false)
+                                  backend, batch_size=B, max_iter=2, lambda, verbose=false,kwargs...)
             else
                 run_fwi_multisource(cs,ds,ws,eps_bg,deps,tau,sigma,mask;
-                                    backend, batch_size=B, max_iter=2, lambda, verbose=false)
+                                    backend, batch_size=B, max_iter=2, lambda, verbose=false,kwargs...)
             end
-            serial, batched = fit(1), fit(2)
-            @test batched.n_iter == 2
-            @test all(diff(batched.loss_history) .< 0)
-            @test first(batched.grad_norm_history) ≈ norm(gradient_fd) rtol=3e-8
-            @test first(batched.loss_reg_eps_history) ≈ penalty(initial) rtol=1e-13
-            final = batched.eps_inf_est[mask]
-            @test last(batched.loss_reg_eps_history) ≈ penalty(final) rtol=1e-13
-            @test last(batched.loss_data_history) ≈ data_loss(final) rtol=1e-12
-            @test batched.loss_history ≈ serial.loss_history rtol=1e-12
-            @test batched.eps_inf_est ≈ serial.eps_inf_est rtol=1e-12
+            default_fit = fit(1)
+            for T in precisions
+                serial = T === default_type ? default_fit : fit(1;precision=T)
+                batched = fit(2;precision=T)
+                @test batched.n_iter == 2
+                @test all(diff(batched.loss_history) .< 0)
+                # The FD and fresh data-loss oracles both propagate in Float64.
+                grad_tol = T === Float64 ? 3e-8 : 32eps(Float32)
+                loss_tol = T === Float64 ? 1e-12 : 64eps(Float32)
+                @test first(batched.grad_norm_history) ≈ norm(gradient_fd) rtol=grad_tol
+                @test first(batched.loss_reg_eps_history) ≈ penalty(initial) rtol=1e-13
+                final = batched.eps_inf_est[mask]
+                @test last(batched.loss_reg_eps_history) ≈ penalty(final) rtol=1e-13
+                @test last(batched.loss_data_history) ≈ data_loss(final) rtol=loss_tol
+                @test batched.loss_history ≈ serial.loss_history rtol=1e-12
+                @test batched.eps_inf_est ≈ serial.eps_inf_est rtol=1e-12
+            end
         end
     end
 end
