@@ -1,6 +1,7 @@
 """
     estimate_3d_resources((nx,ny,nz), nt; poles, npml, block_size, shots, receivers,
-                          active_shots, parameters, partitions=(1,1,1), word_bytes=8)
+                          active_shots, parameters, partitions=(1,1,1), word_bytes=8,
+                          record_bytes_per_step=nothing, segment_size=nothing)
 
 Analytical payloads in bytes for a padded 3D Yee grid. Every field component
 uses a full grid-sized array. Each isotropic Debye pole has three polarization
@@ -8,11 +9,17 @@ components. Each CPML face stores four tangential curl histories (two electric
 and two magnetic derivatives), compact in the face-normal direction. At edges
 and corners the histories for the different derivative directions are distinct.
 
-The block projection stores nonzero restart states and one block of explicit
-time-boundary states. As in the 2D block adjoint, the last block starts its
-reverse immediately, so only preceding blocks replay. An AD compiler can
-retain additional temporaries. Coefficients, allocator overhead,
-padding for ghost cells and optimizer state are outside the trajectory count.
+The block projection stores nonzero restart states and one block of the
+reverse-sweep record. As in the 2D block adjoint, the last block starts its
+reverse immediately, so only preceding blocks replay. With `segment_size`, a
+multiple of `block_size`, the schedule has the two levels of `ad_gradient3d`:
+one state is kept per segment, and the block starts of one segment at a time
+are recomputed from it. `record_bytes_per_step` is what the reverse sweep
+keeps for one time step. Its default is one state, the count of an adjoint
+that stores every state. The record of the reverse-mode gradient is several
+states per step and is measured by `benchmark_ad3d.jl`. Coefficients,
+allocator overhead, padding for ghost cells and optimizer state are outside
+the trajectory count.
 
 Halo traffic assumes a symmetric, one-layer tangential E and H exchange on
 each internal partition face, counting sent bytes once across the domain.
@@ -25,11 +32,17 @@ across the shot groups. The count excludes redistribution and broadcasts.
 function estimate_3d_resources(dims::NTuple{3,Int}, nt::Int; poles::Int, npml::Int,
                                block_size::Int, shots::Int, receivers::Int,
                                active_shots::Int, parameters::Int,
-                               partitions::NTuple{3,Int}=(1,1,1), word_bytes::Int=8)
+                               partitions::NTuple{3,Int}=(1,1,1), word_bytes::Int=8,
+                               record_bytes_per_step::Union{Nothing,Integer}=nothing,
+                               segment_size::Union{Nothing,Integer}=nothing)
     all(>(0), dims) && nt > 0 || throw(ArgumentError("grid dimensions and nt must be positive"))
     0 <= npml <= (minimum(dims)-1) ÷ 2 || throw(ArgumentError("invalid CPML width"))
     all(1 .<= partitions .<= dims) || throw(ArgumentError("invalid domain partition"))
     poles >= 0 && block_size > 0 && word_bytes > 0 || throw(ArgumentError("invalid state layout"))
+    isnothing(record_bytes_per_step) || record_bytes_per_step > 0 ||
+        throw(ArgumentError("the record of a step must be positive"))
+    isnothing(segment_size) || (segment_size > 0 && segment_size % block_size == 0) ||
+        throw(ArgumentError("segment_size must be a positive multiple of block_size"))
     1 <= active_shots <= shots && receivers > 0 && parameters > 0 ||
         throw(ArgumentError("invalid survey dimensions"))
     # The estimator itself must also work when the requested simulation exceeds
@@ -41,11 +54,18 @@ function estimate_3d_resources(dims::NTuple{3,Int}, nt::Int; poles::Int, npml::I
     polarization_bytes = 3 * cells * poles * word_bytes
     cpml_bytes = 8 * (ny*nz + nx*nz + nx*ny) * npml * word_bytes
     state_bytes = field_bytes + polarization_bytes + cpml_bytes
-    store_all_bytes = state_bytes * (big(nt) + 1)
-    blocks = cld(nt, block_size)
-    replayed = big(blocks - 1) * block_size
-    restart_bytes = state_bytes * (blocks - 1)
-    block_bytes = state_bytes * (big(min(nt, block_size)) + 1)
+    record_bytes = isnothing(record_bytes_per_step) ? state_bytes : big(record_bytes_per_step)
+    store_all_bytes = state_bytes + record_bytes * nt
+    # Blocks, blocks per segment and segments, as in `ad_gradient3d`. One
+    # level is one segment that holds every block.
+    span = min(block_size, nt)
+    blocks = cld(nt, span)
+    per = isnothing(segment_size) ? blocks : min(Int(segment_size) ÷ span, blocks)
+    segments = cld(blocks, per)
+    restart_states = (segments - 1) + (per - 1)
+    replayed = big((segments - 1) * per + blocks - segments) * span
+    restart_bytes = state_bytes * restart_states
+    block_bytes = state_bytes + record_bytes * span
     interface_area = (px-1)*ny*nz + (py-1)*nx*nz + (pz-1)*nx*ny
     halo_sent_per_step = 8 * interface_area * word_bytes
     neighbor_pairs = (px-1)*py*pz + px*(py-1)*pz + px*py*(pz-1)
@@ -53,8 +73,10 @@ function estimate_3d_resources(dims::NTuple{3,Int}, nt::Int; poles::Int, npml::I
     passes = (2*big(nt)+replayed)*shots
     gradient_bytes = big(parameters) * word_bytes
     return (; field_bytes, polarization_bytes, cpml_bytes, state_bytes,
+            record_bytes_per_step=record_bytes,
             per_shot_store_all_bytes=store_all_bytes,
             simultaneous_store_all_bytes=active_shots*store_all_bytes,
+            per_shot_restart_states=restart_states,
             per_shot_restart_bytes=restart_bytes, per_shot_block_bytes=block_bytes,
             simultaneous_block_trajectory_bytes=active_shots*(restart_bytes + block_bytes),
             survey_receiver_bytes=big(shots)*nt*receivers*word_bytes,
@@ -75,16 +97,19 @@ if abspath(PROGRAM_FILE) == @__FILE__
     # with an isotropic cubic grid and the same fraction of the vacuum CFL.
     # Project 17 lines of 44 receivers and two unknowns per cell on a
     # 51 × 41 × 41 inversion region, distributed over a 2 × 2 × 2 partition.
+    # One level of blocks of about sqrt(nt) steps, and the two-level default
+    # of `ad_gradient3d` for this record length.
     nt = ceil(Int, 1028 * sqrt(3/2))
-    println("nx,ny,nz,nt,poles,active_shots,shots,receivers,parameters,npml,block_size,px,py,pz,word_bytes,metric,estimate")
-    for npoles in (1, 2), active in (1, 5)
-        block = ceil(Int, sqrt(nt))
+    short = max(1, round(Int, cbrt(nt/13)))
+    schedules = ((ceil(Int, sqrt(nt)), nothing), (short, short * max(1, round(Int, sqrt(cld(nt, short))))))
+    println("nx,ny,nz,nt,poles,active_shots,shots,receivers,parameters,npml,block_size,segment_size,px,py,pz,word_bytes,metric,estimate")
+    for npoles in (1, 2), active in (1, 5), (block, segment) in schedules
         values = estimate_3d_resources((200,170,170), nt; poles=npoles, npml=10,
-            block_size=block, shots=5, receivers=44*17, active_shots=active,
+            block_size=block, segment_size=segment, shots=5, receivers=44*17, active_shots=active,
             parameters=2*51*41*41, partitions=(2,2,2))
         for (metric, count) in pairs(values)
             println(join((200,170,170,nt,npoles,active,5,44*17,2*51*41*41,10,
-                          block,2,2,2,8,metric,count), ','))
+                          block,something(segment, nt),2,2,2,8,metric,count), ','))
         end
     end
 end

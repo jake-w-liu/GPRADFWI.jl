@@ -1,72 +1,288 @@
-using GPRADFWI, LinearAlgebra, Statistics
+# Cost of the 3D reverse-mode gradient relative to a forward solve and to the
+# hand-derived adjoint: time, peak memory, the growth of the reverse-mode
+# record with the block length, and the effect of the loop structure.
+#   julia --project=. examples/benchmark_ad3d.jl [output.csv] [small|medium|large|cylinder|cylinder_blocks|extruded|extruded_short ...]
+# Each row is measured in a fresh process with one computing thread. The model
+# differs from voxel to voxel, as an inversion iterate does, so every method
+# reads full coefficient arrays. A process compiles on a grid of a few cells
+# with the same types, so the rise of its resident memory during the first
+# full call is the memory of that call (see peak_memory.jl). The environment
+# variable GPR_BENCH_REPEATS sets the number of timed calls (default 3). On
+# the extruded grid and in the sweep of block lengths (cylinder_blocks) that
+# first full call is the only one and is also timed.
+# Every process also times the forward solve and the hand-derived adjoint of
+# its problem (own_forward_seconds, hand_adjoint_seconds), so that the ratios
+# of a row do not compare two processes. GPR_BENCH_CPUS=<n,...> binds the
+# computing thread of each process to one of the listed logical processors.
+using GPRADFWI, Enzyme, LinearAlgebra, Random, Statistics
+include(joinpath(@__DIR__, "peak_memory.jl"))
+include(joinpath(@__DIR__, "scenes3d.jl"))
 
-function ad3d_trial(method)
-    g = YeeGrid3D(27,23,19;spacing=(.012,.010,.011),npml=3)
-    medium(e) = DebyeModel3D(e,.006;strengths=2.1,relaxation_times=.27e-9)
-    m = medium(4.2)
-    src = YeePoint3D(10,10,7,:Ey)
-    rx = [YeePoint3D(i,12,8,c) for i in 7:3:22 for c in (:Ex,:Ey,:Ez,:Hx,:Hy,:Hz)]
-    mask = falses(size(g))
-    mask[8:19,9:16,9:14] .= true
-    truth = fill(4.2,size(g))
+const AD3D_SCALES = (small=((27,23,19),112,3), medium=((60,50,40),200,3),
+                     large=((100,80,64),300,8))
+# `block_N` is the reverse sweep in blocks of N steps with one level of saved
+# states, `checkpointed` the same with blocks of ceil(sqrt(nt)) steps,
+# `one_block` a single sweep and `two_level_N_M` blocks of N steps inside
+# segments of M steps; `two_level` is the default schedule of the package. The
+# `_poles` methods also return the gradients of the pole strengths and
+# relaxation times.
+const AD3D_METHODS = (small=("forward","forward_cell_tests","hand_adjoint","one_block",
+                             "checkpointed","one_block_cell_tests"),
+                      medium=("forward","hand_adjoint","checkpointed","block_4","block_8",
+                              "block_30","block_60","block_100","one_block",
+                              "hand_adjoint_poles","checkpointed_poles"),
+                      large=("forward","hand_adjoint","checkpointed","hand_adjoint_poles",
+                             "checkpointed_poles"),
+                      cylinder=("forward","hand_adjoint","checkpointed","two_level",
+                                "hand_adjoint_poles","two_level_poles",
+                                "forward_x5","hand_adjoint_x5","two_level_x5"),
+                      cylinder_blocks=("block_4","block_8","block_13","block_24","block_48","block_96",
+                                       "two_level_2_34","two_level_8_64","two_level_13_91"),
+                      extruded=("forward","hand_adjoint","two_level"),
+                      extruded_short=("block_4","block_8","block_12"))
+const AD3D_REPEATS = parse(Int,get(ENV,"GPR_BENCH_REPEATS","3"))
+
+# `cylinder` and `cylinder_blocks` are the centre shot of the 3D inversion problem of the manuscript
+# and `extruded` the centre shot of the 2D primary problem extended to 3D
+# (scenes3d.jl); `extruded_short` is the first 24 steps of the latter, on which
+# the record of one step is measured. The other scales use the random voxel
+# model below. A method with the suffix `_xK` runs K processes of the method at
+# the same time, as K shots on K cores do, and reports the median of their times.
+const AD3D_SHORT_STEPS = 24
+
+function ad3d_problem(scale)
+    if scale in (:cylinder,:cylinder_blocks,:extruded,:extruded_short)
+        cylinder = scale in (:cylinder,:cylinder_blocks)
+        s = cylinder ? cylinder3d_scene() : extruded3d_scene()
+        src = s.sources[cld(length(s.sources),2) + (cylinder ? 2 : 0)]
+        w = scale == :extruded_short ? s.wave[1:AD3D_SHORT_STEPS] : s.wave
+        data = forward3d(s.grid,s.truth,src,s.receivers,w)
+        return (; g=s.grid,m=s.host,src,rx=s.receivers,mask=s.window,w,data)
+    end
+    dims,nt,npml = AD3D_SCALES[scale]
+    g = YeeGrid3D(dims...;spacing=(.012,.010,.011),npml)
+    rng = MersenneTwister(2026)
+    base = 4.2 .+ .2 .* rand(rng,dims...)
+    sigma = .006 .* (1 .+ .2 .* rand(rng,dims...))
+    medium(e) = DebyeModel3D(e,sigma;strengths=2.1,relaxation_times=.27e-9)
+    c = dims .÷ 2
+    src = YeePoint3D(c[1]-3,c[2]-1,c[3]-2,:Ey)
+    rx = [YeePoint3D(i,c[2]+1,c[3]-1,k) for i in (npml+4):3:(dims[1]-npml-3)
+          for k in (:Ex,:Ey,:Ez,:Hx,:Hy,:Hz)]
+    mask = falses(dims)
+    mask[(c[1]-5):(c[1]+6),(c[2]-3):(c[2]+4),c[3]:(c[3]+5)] .= true
+    truth = copy(base)
     truth[mask] .+= .8
-    t = (1:112) .- 18
+    t = (1:nt) .- 18
     w = 1e-6 .* exp.(-(t ./ 6).^2) .* cos.(.2 .* t)
     data = forward3d(g,medium(truth),src,rx,w)
-    ref = gradient3d(g,m,src,rx,w,data;mask)
-    block = method=="one_block" ? length(w) : ceil(Int,sqrt(length(w)))
-    function evaluate(wave,observed)
-        method=="compact_adjoint" && return gradient3d(g,m,src,rx,wave,observed;mask)
-        return ad_gradient3d(g,m,src,rx,wave,observed;mask,block_size=block)
+    return (; g,m=medium(base),src,rx,mask,w,data)
+end
+
+# A problem of a few cells with the types and field components of `p`.
+function compile_problem(p)
+    npml = p.g.npml
+    dims = 2 .* npml .+ 10
+    g = YeeGrid3D(dims...;spacing=p.g.spacing,npml)
+    shrink(a::AbstractArray) = fill(first(a),dims)
+    shrink(a::Tuple) = map(shrink,a)
+    shrink(a) = a
+    m = DebyeModel3D(shrink(p.m.eps_inf),shrink(p.m.sigma);strengths=shrink(p.m.strengths),
+                     relaxation_times=shrink(p.m.relaxation_times))
+    c = dims .÷ 2
+    src = YeePoint3D(c[1]-1,c[2],c[3],p.src.component)
+    rx = [YeePoint3D(c[1]+1,c[2]+1,c[3],k) for k in unique(r.component for r in p.rx)]
+    mask = falses(dims)
+    mask[c[1]:c[1]+1,c[2]:c[2]+1,c[3]:c[3]+1] .= true
+    w = p.w[1:6]
+    return (; g,m,src,rx,mask,w,data=forward3d(g,m,src,rx,w))
+end
+
+# The update of the region loops with the CPML strip, the fixed boundary and
+# the source decided at every edge. The device kernels use this form. The two
+# steps produce identical fields, so a difference in the cost of their
+# reverse passes is caused by the loop structure alone.
+function cell_test_step!(s,dc,profiles,g,source,amplitude)
+    for k in 1:g.n[3], j in 1:g.n[2], i in 1:g.n[1]
+        GPRADFWI._yee3_hnode!(s,profiles,g,i,j,k)
     end
-    # Compile each method on a shorter time window before measuring the full shot.
-    evaluate(w[1:6],data[1:6,:])
+    for k in 1:g.n[3], j in 1:g.n[2], i in 1:g.n[1]
+        GPRADFWI._yee3_enode!(s,dc,profiles,g,source,amplitude,i,j,k)
+    end
+    return nothing
+end
+
+function cell_test_loss!(state,amp,pol,profiles,g,source,receivers,current,observations)
+    dc = merge(amp,pol)
+    loss = 0.0
+    @inbounds for n in eachindex(current)
+        cell_test_step!(state,dc,profiles,g,source,current[n])
+        for r in eachindex(receivers)
+            residual = GPRADFWI._yee3_read(state,receivers[r]...) - observations[n,r]
+            loss += .5*residual*residual
+        end
+    end
+    return loss
+end
+
+function cell_test_setup(p,nt)
+    G = GPRADFWI
+    w,data = p.w[1:nt],p.data[1:nt,:]
+    src,points = G._r3_inputs(p.g,p.src,p.rx,w,data)
+    ctx = G._yee3_prepare(p.g,p.m,nothing,Float64)
+    amp = (; ctx.dc.ca,ctx.dc.cb,ctx.dc.cp)
+    pol = (; ctx.dc.c1,ctx.dc.c0,ctx.dc.c2)
+    state = G._yee3_state(ctx.backend,ctx.g,length(p.m.strengths),Float64)
+    current = G._yee3_density(w,prod(p.g.spacing),Float64)
+    return (; ctx,amp,pol,state,src,points,current,observed=Matrix{Float64}(data))
+end
+
+function cell_test_forward(p,nt=length(p.w))
+    s = cell_test_setup(p,nt)
+    return cell_test_loss!(s.state,s.amp,s.pol,s.ctx.profiles,s.ctx.g,s.src,s.points,
+                           s.current,s.observed)
+end
+
+# One reverse sweep over the whole time loop, with the same active and
+# constant arguments as the region-loop gradient.
+function cell_test_gradient(p,nt=length(p.w))
+    G = GPRADFWI
+    s = cell_test_setup(p,nt)
+    state_bar = map(group -> map(zero,group),s.state)
+    amp_bar = map(zero,s.amp)
+    _,misfit = Enzyme.autodiff(Enzyme.ReverseWithPrimal,cell_test_loss!,Enzyme.Active,
+        Enzyme.Duplicated(s.state,state_bar),Enzyme.Duplicated(s.amp,amp_bar),
+        Enzyme.Const(s.pol),Enzyme.Const(s.ctx.profiles),Enzyme.Const(s.ctx.g),
+        Enzyme.Const(s.src),Enzyme.Const(s.points),Enzyme.Const(s.current),
+        Enzyme.Const(s.observed))
+    bars = (; amp_bar...,map(zero,s.pol)...)
+    gradient = G._ad3_material_gradient(p.m,bars,G._r3_mask_cells(p.g,p.mask),p.g.dt,Val(false))
+    return (; misfit,gradient,stats=(; checkpoint_bytes=0,checkpoints=0,replayed_steps=0))
+end
+
+function ad3d_trial(scale,method)
+    bind_processor()
+    p = ad3d_problem(scale)
+    nt = length(p.w)
+    poles = endswith(method,"_poles")
+    hand = startswith(method,"hand_adjoint")
+    name = poles ? method[1:end-6] : method
+    levels = match(r"^two_level_([1-9][0-9]*)_([1-9][0-9]*)$",name)
+    # Blocks of `block` steps inside segments of `segment` steps; without a segment, one level.
+    block,segment = name == "two_level" ? GPRADFWI._ad3_schedule(nt,nothing,nothing) :
+                    !isnothing(levels) ? (parse(Int,levels[1]),parse(Int,levels[2])) :
+                    name == "checkpointed" ? (ceil(Int,sqrt(nt)),nothing) :
+                    startswith(name,"block_") ? (parse(Int,name[7:end]),nothing) : (nt,nothing)
+    # One full call, timed together with its memory, where a call takes many minutes.
+    single = scale in (:cylinder_blocks,:extruded,:extruded_short)
+    function evaluate(q,steps,span,part=segment)
+        w,data = q.w[1:steps],q.data[1:steps,:]
+        method=="forward" && return forward3d(q.g,q.m,q.src,q.rx,w)
+        method=="forward_cell_tests" && return cell_test_forward(q,steps)
+        hand && return gradient3d(q.g,q.m,q.src,q.rx,w,data;q.mask,pole_gradients=poles)
+        method=="one_block_cell_tests" && return cell_test_gradient(q,steps)
+        return ad_gradient3d(q.g,q.m,q.src,q.rx,w,data;q.mask,block_size=min(span,steps),
+                             segment_size=part,pole_gradients=poles)
+    end
+    # The references of the row: the forward solve with the loops of the method and the hand-derived adjoint.
+    own_forward(q) = endswith(method,"_cell_tests") ? cell_test_forward(q) : forward3d(q.g,q.m,q.src,q.rx,q.w)
+    reference(q) = gradient3d(q.g,q.m,q.src,q.rx,q.w,q.data;q.mask,pole_gradients=poles)
+    small = compile_problem(p)
+    for _ in 1:2
+        isnothing(segment) ? evaluate(small,6,block>=nt ? 6 : min(block,3)) : evaluate(small,6,2,4)
+        own_forward(small)
+        reference(small)
+    end
+    GC.gc()
+    first_call = @timed with_peak_memory(() -> evaluate(p,nt,block))
+    result,rise = first_call.value
     times,allocs = Float64[],Int[]
-    result = ref
-    for _ in 1:3
+    if single
+        push!(times,first_call.time)
+        push!(allocs,first_call.bytes)
+    end
+    for _ in 1:(single ? 0 : AD3D_REPEATS)
         GC.gc()
-        run = @timed evaluate(w,data)
+        run = @timed evaluate(p,nt,block)
         result = run.value
         push!(times,run.time)
         push!(allocs,run.bytes)
     end
-    peak_rss = Int(Sys.maxrss())
-    err(a,b) = norm(a-b)/norm(b)
-    de = err(result.gradient.eps_inf,ref.gradient.eps_inf)
-    ds = err(result.gradient.sigma,ref.gradient.sigma)
-    de < 5e-11 && ds < 5e-11 && result.misfit ≈ ref.misfit || error("3D gradient mismatch")
-    if method=="compact_adjoint"
-        saved = result.stats.electric_tape_bytes+result.stats.polarization_tape_bytes
-        checkpoints,replayed = 0,0
-    else
-        saved = result.stats.checkpoint_bytes
-        checkpoints,replayed = result.stats.checkpoints,result.stats.replayed_steps
+    samples = single ? 1 : AD3D_REPEATS
+    forward_times = startswith(method,"forward") ? times : [(GC.gc(); @elapsed own_forward(p)) for _ in 1:samples]
+    hand_times = hand ? times : Float64[]
+    state = restart = history = checkpoints = replayed = 0
+    de = ds = dp = dt = ""
+    if !startswith(method,"forward")
+        ref = result
+        for _ in 1:(hand ? 0 : samples)
+            GC.gc()
+            push!(hand_times,@elapsed(ref = reference(p)))
+        end
+        err(a,b) = norm(a-b)/norm(b)
+        de = err(result.gradient.eps_inf,ref.gradient.eps_inf)
+        ds = err(result.gradient.sigma,ref.gradient.sigma)
+        de < 5e-11 && ds < 5e-11 && result.misfit ≈ ref.misfit || error("3D gradient mismatch")
+        if poles
+            dp = err(reduce(vcat,result.gradient.strengths),reduce(vcat,ref.gradient.strengths))
+            dt = err(reduce(vcat,result.gradient.relaxation_times),reduce(vcat,ref.gradient.relaxation_times))
+            dp < 5e-11 && dt < 5e-11 || error("3D pole gradient mismatch")
+        end
+        if hand
+            history = result.stats.electric_tape_bytes+result.stats.polarization_tape_bytes
+        elseif method != "one_block_cell_tests"
+            state,restart = result.stats.state_bytes,result.stats.checkpoint_bytes
+            checkpoints,replayed = result.stats.checkpoints,result.stats.replayed_steps
+        end
     end
-    println(join((method,size(g)...,length(w),count(mask),Threads.nthreads(),3,
-                  median(times),minimum(times),Int(median(allocs)),peak_rss,saved,
-                  checkpoints,replayed,de,ds),','))
+    println(join((scale,method,size(p.g)...,nt,count(p.mask),Threads.nthreads(:default),length(times),
+                  startswith(method,"forward") || hand ? 0 : block,
+                  median(times),minimum(times),Int(median(allocs)),rise,Int(Sys.maxrss()),
+                  state,restart,history,checkpoints,replayed,de,ds,dp,dt,something(segment,0),
+                  median(forward_times),isempty(hand_times) ? "" : median(hand_times)),','))
 end
 
-function compare_ad3d(io)
-    println(io,"# Independent processes; warm single-thread Julia $VERSION, Enzyme $(Base.pkgversion(GPRADFWI.Enzyme)), $(Sys.cpu_info()[1].model), $(Sys.KERNEL).")
-    println(io,"# RSS is the whole-process high-water mark including compilation. Explicit persistent history excludes Enzyme's temporary tape.")
-    println(io,"method,nx,ny,nz,nt,mask_voxels,threads,repeats,median_seconds,minimum_seconds,host_alloc_bytes,peak_rss_bytes,explicit_persistent_history_bytes,checkpoints,replayed_steps,eps_gradient_relative_l2,sigma_gradient_relative_l2")
-    for method in ("compact_adjoint","one_block","checkpointed")
-        project = dirname(Base.active_project())
-        worker = `$(Base.julia_cmd()) --startup-file=no --threads=1 --project=$project $(@__FILE__) --trial $method`
-        write(io,read(worker,String))
+function compare_ad3d(io,scales=keys(AD3D_METHODS))
+    bound = haskey(ENV,"GPR_BENCH_CPUS") ? " bound to one of the logical processors $(ENV["GPR_BENCH_CPUS"])" : ""
+    println(io,"# One shot per row, fresh processes with one computing thread$bound; Julia $VERSION, Enzyme $(Base.pkgversion(GPRADFWI.Enzyme)), $(Sys.cpu_info()[1].model), $(Sys.KERNEL).")
+    println(io,"# own_forward_seconds and hand_adjoint_seconds are the forward solve and the hand-derived adjoint timed in the process of the row.")
+    println(io,"# peak_memory_rise_bytes is the rise of the resident memory during the first full call; hand_history_bytes is the forward history kept by the hand-derived adjoint.")
+    println(io,"scale,method,nx,ny,nz,nt,mask_voxels,threads,repeats,block_size,median_seconds,minimum_seconds,julia_allocated_bytes,peak_memory_rise_bytes,process_high_water_bytes,state_bytes,restart_bytes,hand_history_bytes,restart_states,replayed_steps,eps_gradient_relative_l2,sigma_gradient_relative_l2,strength_gradient_relative_l2,relaxation_gradient_relative_l2,segment_size,own_forward_seconds,hand_adjoint_seconds")
+    project = dirname(Base.active_project())
+    for scale in scales, method in AD3D_METHODS[scale]
+        together = match(r"^(.*)_x([1-9][0-9]*)$",method)
+        base,copies = isnothing(together) ? (method,1) : (together[1],parse(Int,together[2]))
+        worker = `$(Base.julia_cmd()) --startup-file=no --threads=1,1 --project=$project $(@__FILE__) --trial $scale $base`
+        if copies == 1
+            write(io,read(setenv(worker,processor_environment()),String))
+        else
+            tasks = [Threads.@spawn read(setenv(worker,processor_environment(k)),String) for k in 1:copies]
+            rows = [split(strip(fetch(t)),',') for t in tasks]
+            row = copy(first(rows))
+            row[2] = method
+            # The references of these processes do not run together and are left out.
+            row[end-1] = row[end] = ""
+            # Columns 11 to 15: median and minimum time, Julia allocation, memory rise and high-water mark.
+            for k in 11:15
+                row[k] = string(median(parse.(Float64,getindex.(rows,k))))
+            end
+            println(io,join(row,','))
+        end
         flush(io)
     end
 end
 
 if abspath(PROGRAM_FILE)==@__FILE__
-    if length(ARGS)==2 && ARGS[1]=="--trial" && ARGS[2] in ("compact_adjoint","one_block","checkpointed")
-        ad3d_trial(ARGS[2])
+    if length(ARGS)==3 && ARGS[1]=="--trial"
+        scale = Symbol(ARGS[2])
+        haskey(AD3D_METHODS,scale) && (ARGS[3] in AD3D_METHODS[scale] ||
+            occursin(r"^(block_[1-9][0-9]*|two_level(_[1-9][0-9]*_[1-9][0-9]*)?)(_poles)?$",ARGS[3])) || error("unknown scale or method")
+        ad3d_trial(scale,ARGS[3])
     elseif isempty(ARGS)
         compare_ad3d(stdout)
-    elseif length(ARGS)==1
-        open(compare_ad3d,only(ARGS),"w")
     else
-        error("usage: benchmark_ad3d.jl [output.csv]")
+        scales = length(ARGS)==1 ? keys(AD3D_METHODS) : Symbol.(ARGS[2:end])
+        all(scale -> haskey(AD3D_METHODS,scale),scales) || error("usage: benchmark_ad3d.jl [output.csv] [small|medium|large|cylinder|cylinder_blocks|extruded|extruded_short ...]")
+        open(io -> compare_ad3d(io,scales),first(ARGS),"w")
     end
 end

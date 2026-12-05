@@ -12,6 +12,9 @@
 #   fwi_large_reconstruction_2d_estimated.csv
 #   fwi_large_reconstruction_1d.csv
 
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("large-domain FWI requires Julia 1.12; found Julia $(VERSION)")
+
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))
 Pkg.instantiate()
@@ -78,7 +81,7 @@ deps_true    = zeros(nx, ny)
 tau_true     = zeros(nx, ny)
 sigma_true   = zeros(nx, ny)
 
-surface_j = npml + 15   # ~ 0.075m + 0.075m = 0.125m from top
+surface_j = npml + 15   # 15 cells below the lower PML edge
 
 # Layer 1: sandy soil (0 to 0.6m depth)
 layer1_top = surface_j

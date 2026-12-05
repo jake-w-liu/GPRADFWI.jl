@@ -1,0 +1,275 @@
+# Cost of one gradient of the 2D Maxwell–Debye–CPML time loop for one shot:
+# time and peak memory of the hand-derived adjoint and of the reverse-mode
+# gradient with two loop structures and two reverse sweeps.
+#   julia --project=. examples/benchmark_loop_structure.jl primary loops.csv 3
+# Scales: medium (80 x 64 cells), primary (200 x 170) and fine, the primary
+# model on cells of a quarter of the size (800 x 680), whose arrays no longer
+# fit in the processor cache.
+# The package advances each field over rectangular regions, so no loop body
+# tests where a cell lies. `cell_test_step!` applies the same arithmetic in
+# one loop per field and decides the CPML strip at every cell. Both steps
+# produce identical fields. Each row is measured in a fresh process with one
+# computing thread. The process compiles on a small grid, so the rise of its
+# resident memory during the first full gradient is the memory of that
+# gradient (see peak_memory.jl). Every process also times the forward solve of
+# its loop structure and the hand-derived adjoint, in alternation with the
+# measured call, and the two time ratios of a row refer to these. With
+# GPR_BENCH_CPUS=<n> the computing thread is bound to logical processor n.
+using GPRADFWI, Enzyme, LinearAlgebra, Serialization, Statistics
+include(joinpath(@__DIR__, "peak_memory.jl"))
+
+module LoopPrimary
+include("full_domain_problem.jl")
+end
+module LoopMedium
+include("revision_reduced_common.jl")
+end
+
+@inline function _strip_h(h, delta, scale, kappa, b, c, memory, i, j)
+    @inbounds begin
+        base = h + scale * (delta / kappa)
+        value = b * memory[i, j] + c * delta
+        memory[i, j] = value
+        return base + scale * value
+    end
+end
+
+@inline function _strip_e(b, c, memory, i, j, d)
+    @inbounds begin
+        value = b * memory[i, j] + c * d
+        memory[i, j] = value
+        return value
+    end
+end
+
+function cell_test_step!(state, dc, cp, config, source_value, polarization=dc)
+    nx, ny, dx, dy, dt = config.nx, config.ny, config.dx, config.dy, config.dt
+    ax, ay = dt / (GPRADFWI.mu0 * dx), dt / (GPRADFWI.mu0 * dy)
+    Ez, Hx, Hy, Pz = state.Ez, state.Hx, state.Hy, state.Pz
+    p = size(state.psi_ezx_x1, 1)
+    @inbounds for j in 1:(ny-1), i in 1:nx
+        delta = Ez[i, j+1] - Ez[i, j]
+        if j <= p
+            Hx[i, j] = _strip_h(Hx[i, j], delta, -ay, cp.kappa_hy[j], cp.bh_y[j], cp.ch_y[j],
+                                state.psi_hxy_y1, i, j)
+        elseif j >= ny - p
+            Hx[i, j] = _strip_h(Hx[i, j], delta, -ay, cp.kappa_hy[j], cp.bh_y[j], cp.ch_y[j],
+                                state.psi_hxy_y2, i, j - (ny - p - 1))
+        else
+            Hx[i, j] += -ay * delta
+        end
+    end
+    @inbounds for j in 1:ny, i in 1:(nx-1)
+        delta = Ez[i+1, j] - Ez[i, j]
+        if i <= p
+            Hy[i, j] = _strip_h(Hy[i, j], delta, ax, cp.kappa_hx[i], cp.bh_x[i], cp.ch_x[i],
+                                state.psi_hyx_x1, i, j)
+        elseif i >= nx - p
+            Hy[i, j] = _strip_h(Hy[i, j], delta, ax, cp.kappa_hx[i], cp.bh_x[i], cp.ch_x[i],
+                                state.psi_hyx_x2, i - (nx - p - 1), j)
+        else
+            Hy[i, j] += ax * delta
+        end
+    end
+    @inbounds for j in 2:(ny-1), i in 2:(nx-1)
+        dHy = Hy[i, j] - Hy[i-1, j]
+        dHx = Hx[i, j] - Hx[i, j-1]
+        xlow, xhigh = i <= p, i >= nx - p + 1
+        ylow, yhigh = j <= p, j >= ny - p + 1
+        dx_eff = xlow || xhigh ? cp.kappa_ex[i] * dx : dx
+        dy_eff = ylow || yhigh ? cp.kappa_ey[j] * dy : dy
+        curl = dHy / dx_eff - dHx / dy_eff
+        correction = 0.0
+        if xlow
+            correction += _strip_e(cp.be_x[i], cp.ce_x[i], state.psi_ezx_x1, i, j, dHy) / dx
+        elseif xhigh
+            correction += _strip_e(cp.be_x[i], cp.ce_x[i], state.psi_ezx_x2, i - (nx - p), j, dHy) / dx
+        end
+        if ylow
+            correction -= _strip_e(cp.be_y[j], cp.ce_y[j], state.psi_ezy_y1, i, j, dHx) / dy
+        elseif yhigh
+            correction -= _strip_e(cp.be_y[j], cp.ce_y[j], state.psi_ezy_y2, i, j - (ny - p), dHx) / dy
+        end
+        GPRADFWI._debye_cell!(Ez, Pz, dc, polarization, i, j, curl + correction)
+    end
+    GPRADFWI._inject_source_debye!(Ez, Pz, dc, config.source.ix, config.source.iy,
+                                   source_value, dx * dy, polarization)
+    return nothing
+end
+
+function loop_problem(scale, steps=nothing)
+    scale in ("medium", "primary", "fine") || throw(ArgumentError("scale must be medium, primary or fine"))
+    module_ = scale == "medium" ? LoopMedium : LoopPrimary
+    ctx = scale == "medium" ? module_.build_reduced_multisource_context() :
+          module_.build_full_domain_context()
+    e, d, t, s = module_.build_initial_model(ctx)
+    shot = cld(length(ctx.configs), 2)
+    cfg, obs, wave = ctx.configs[shot], ctx.obs_datas_clean[shot], ctx.src_waveforms[shot]
+    p = (; cfg, obs, wave, e, d, t, s, mask=ctx.param_mask, x=e[ctx.param_mask])
+    return scale == "fine" ? refined_problem(p, 4) : p
+end
+
+# The model of `p` with every cell divided into k x k cells, for the same
+# section, CPML thickness and record length. The observed traces are zero, so
+# the residual is the simulated field; the cost of a gradient does not depend
+# on them.
+function refined_problem(p, k)
+    c = p.cfg
+    refine(a) = repeat(a; inner=(k, k))
+    cfg = create_config(nx=k * c.nx, ny=k * c.ny, dx=c.dx / k, fc=c.source.fc, npml=k * c.cpml.npml,
+                        src_ix=k * c.source.ix, src_iy=k * c.source.iy, rx_iy=k * first(c.rx_iy),
+                        rx_ix_list=k .* c.rx_ix, nt=k * c.nt)
+    e, mask = refine(p.e), refine(p.mask)
+    return (; cfg, obs=zeros(cfg.nt, length(cfg.rx_ix)), wave=create_source(cfg), e, d=refine(p.d), t=refine(p.t),
+            s=refine(p.s), mask, x=e[mask])
+end
+
+# The block-checkpointed reverse sweep of the package with a chosen step.
+function gradient_with(step!, p, block_size)
+    G = GPRADFWI
+    schedule = checkpoint_schedule(p.cfg; block_size)
+    eps_inf, sigma = G._unpack_material_maps(p.x, p.e, p.s, p.mask, :eps_inf)
+    dc = G._forward_coefficients(p.cfg, eps_inf, p.d, p.t, sigma)
+    material, polarization = (; dc.ca, dc.cb, dc.cp), (; dc.c1, dc.c2)
+    state, profiles = G._wave_workspace(p.cfg)
+    reverse = G._checkpoint_blocks(step!, state, material, polarization, profiles, p.cfg,
+                                   p.wave, p.obs, schedule)
+    gradient = zeros(length(p.x))
+    Enzyme.autodiff(Enzyme.Reverse, G._material_pairing, Enzyme.Active,
+                    Enzyme.Duplicated(p.x, gradient), Enzyme.Const(p.e), Enzyme.Const(p.d),
+                    Enzyme.Const(p.t), Enzyme.Const(p.s), Enzyme.Const(p.mask),
+                    Enzyme.Const(:eps_inf), Enzyme.Const(p.cfg.dt), Enzyme.Const(reverse.dmaterial))
+    return (; reverse.misfit, gradient)
+end
+
+function forward_with(step!, p)
+    G = GPRADFWI
+    eps_inf, sigma = G._unpack_material_maps(p.x, p.e, p.s, p.mask, :eps_inf)
+    dc = G._forward_coefficients(p.cfg, eps_inf, p.d, p.t, sigma)
+    state, profiles = G._wave_workspace(p.cfg)
+    for n in 1:p.cfg.nt
+        step!(state, dc, profiles, p.cfg, p.wave[n], dc)
+    end
+    return state
+end
+
+# A problem of the same types on the smallest grid that holds the CPML.
+function compile_problem(p)
+    npml = p.cfg.cpml.npml
+    n, steps = 2 * npml + 12, 12
+    cfg = create_config(nx=n, ny=n, dx=p.cfg.dx, npml=npml, fc=p.cfg.source.fc, src_ix=n ÷ 2,
+                        src_iy=npml + 3, rx_iy=npml + 3, rx_ix_list=[n ÷ 2 - 2, n ÷ 2 + 2], nt=steps)
+    constant(a) = fill!(similar(a, n, n), first(a))
+    mask = fill!(similar(p.mask, n, n), false)
+    mask[(n÷2-2):(n÷2+2), (n÷2-2):(n÷2+2)] .= true
+    e = constant(p.e)
+    return (; cfg, obs=fill!(similar(p.obs, steps, 2), 0), wave=p.wave[1:steps], e, d=constant(p.d),
+            t=constant(p.t), s=constant(p.s), mask, x=e[mask])
+end
+
+# mode: forward, hand (hand-derived adjoint) or ad (reverse mode with blocks
+# of `block` steps; block = nt is a single reverse sweep).
+function loop_worker(scale, loops, mode, block, reps, path)
+    processor = bind_processor()
+    p = loop_problem(scale)
+    step! = loops == "regions" ? GPRADFWI._wave_step! : cell_test_step!
+    nt = p.cfg.nt
+    span(n) = block == "auto" ? ceil(Int, sqrt(n)) : block == "nt" ? n : min(parse(Int, block), n)
+    forward(q) = forward_with(step!, q)
+    hand(q) = hand_adjoint_gradient(q.x, q.cfg, q.obs, q.wave, q.e, q.d, q.t, q.s, q.mask; return_value=true)
+    work(q) = mode == "forward" ? forward(q) : mode == "hand" ? hand(q) : gradient_with(step!, q, span(q.cfg.nt))
+    # Compile on a small grid with the same types, so that the memory it leaves
+    # resident is negligible against the gradient measured next.
+    small = compile_problem(p)
+    for f in (work, forward, hand), _ in 1:2
+        f(small)
+    end
+    GC.gc()
+    first_result, peak_rise = with_peak_memory(() -> work(p))
+    forward_seconds, hand_seconds = Float64[], Float64[]
+    rows = map(1:reps) do _
+        GC.gc()
+        push!(forward_seconds, @elapsed forward(p))
+        GC.gc()
+        push!(hand_seconds, @elapsed hand(p))
+        GC.gc()
+        before = Base.gc_num()
+        trial = @timed work(p)
+        counted = Base.GC_Diff(Base.gc_num(), before)
+        (; seconds=trial.time, bytes=trial.bytes, value=trial.value, collector=trial.gctime,
+           large_arrays=counted.bigalloc)
+    end
+    result = last(rows).value
+    schedule = mode == "ad" ? checkpoint_schedule(p.cfg; block_size=span(nt)) : nothing
+    state_bytes = sum(sizeof, first(GPRADFWI._wave_workspace(p.cfg)))
+    serialize(path, (; seconds=[r.seconds for r in rows], forward_seconds, hand_seconds, processor,
+                     bytes=[r.bytes for r in rows],
+                     collector=[r.collector for r in rows], large_arrays=[r.large_arrays for r in rows],
+                     fields=mode == "forward" ? (result.Ez, result.Hx, result.Hy, result.Pz) : nothing,
+                     gradient=mode == "forward" ? nothing : result.gradient,
+                     misfit=mode == "forward" ? nothing : result.misfit,
+                     nx=p.cfg.nx, ny=p.cfg.ny, nt, parameters=length(p.x),
+                     block=mode == "ad" ? span(nt) : 0,
+                     restart_states=mode == "ad" ? schedule.checkpoints : 0, state_bytes,
+                     peak_rise, rss=Int(Sys.maxrss())))
+end
+
+# `collector_seconds` is the time in the garbage collector within `median_seconds`, and
+# `large_arrays_per_step` the number of large arrays taken from the Julia heap per time step.
+const LOOP_HEADER = "scale,loops,mode,nx,ny,nt,parameters,repetitions,block_size,restart_states,state_bytes,median_seconds," *
+                    "minimum_seconds,time_over_own_forward,time_over_hand_adjoint,collector_seconds," *
+                    "julia_allocated_bytes,large_arrays_per_step,peak_memory_rise_bytes,process_high_water_bytes," *
+                    "gradient_relative_l2,own_forward_seconds,hand_adjoint_seconds"
+
+"Measure the cases `(loops, mode, block)` in fresh processes and write one row for each."
+function loop_report(scale, path, reps, cases)
+    project = dirname(Base.active_project())
+    mktempdir() do tmp
+        function measure(loops, mode, block)
+            raw = joinpath(tmp, "$(loops)_$(mode)_$(block)")
+            worker = `$(Base.julia_cmd()) --startup-file=no --project=$project --threads=1,1 $(@__FILE__) --worker $scale $loops $mode $block $reps $raw`
+            run(setenv(worker, processor_environment()))
+            return deserialize(raw)
+        end
+        forward = Dict(loops => measure(loops, "forward", "nt") for loops in unique(first.(cases)))
+        if length(forward) == 2
+            forward["cell_tests"].fields == forward["regions"].fields || error("the two loop structures produce different fields")
+        end
+        hand = measure("regions", "hand", "nt")
+        bound = isnothing(hand.processor) ? "" : " bound to logical processor $(hand.processor)"
+        open(path, "w") do io
+            println(io, "# One shot per row, fresh processes with one computing thread$bound; Julia $VERSION, Enzyme $(pkgversion(Enzyme)), ",
+                    "$(Sys.cpu_info()[1].model), $(Sys.KERNEL). The final fields of the two loop structures are bitwise identical.")
+            println(io, "# The two time ratios of a row refer to the forward solve and the hand-derived adjoint timed in the process of the row.")
+            println(io, LOOP_HEADER)
+            function line(loops, mode, out)
+                own, t_hand = median(out.forward_seconds), median(out.hand_seconds)
+                difference = isnothing(out.gradient) ? "" : norm(out.gradient - hand.gradient) / norm(hand.gradient)
+                difference == "" || difference < 1e-10 || error("gradient of $loops $mode differs from the hand adjoint")
+                println(io, join((scale, loops, mode, out.nx, out.ny, out.nt, out.parameters, length(out.seconds), out.block, out.restart_states,
+                                  out.state_bytes, median(out.seconds), minimum(out.seconds), median(out.seconds) / own,
+                                  median(out.seconds) / t_hand, median(out.collector), Int(median(out.bytes)),
+                                  median(out.large_arrays) / out.nt, out.peak_rise, out.rss, difference, own, t_hand), ','))
+                flush(io)
+            end
+            foreach(loops -> line(loops, "forward", forward[loops]), sort(collect(keys(forward)); rev=true))
+            line("regions", "hand", hand)
+            for (loops, mode, block) in cases
+                line(loops, mode, measure(loops, mode, block))
+            end
+        end
+    end
+    return path
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    if !isempty(ARGS) && first(ARGS) == "--worker"
+        loop_worker(ARGS[2], ARGS[3], ARGS[4], ARGS[5], parse(Int, ARGS[6]), ARGS[7])
+    else
+        scale = get(ARGS, 1, "medium")
+        # A single sweep and the cell-test loops are too large on the fine grid.
+        cases = scale == "fine" ? [("regions", "ad", "auto")] :
+                [(loops, "ad", block) for loops in ("regions", "cell_tests") for block in ("auto", "nt")]
+        loop_report(scale, get(ARGS, 2, "loop_structure_$scale.csv"), parse(Int, get(ARGS, 3, "3")), cases)
+    end
+end

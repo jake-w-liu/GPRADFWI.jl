@@ -87,33 +87,13 @@ function survey_evaluation(method, ctx, x, block_size)
     return (; value, gradient, kept_bytes, replay_steps)
 end
 
-function current_rss()
-    rss = Ref{Csize_t}(0)
-    status = ccall(:uv_resident_set_memory, Cint, (Ref{Csize_t},), rss)
-    status == 0 || error("libuv failed to obtain process resident memory (status $status)")
-    return Int(rss[])
-end
+include(joinpath(@__DIR__, "peak_memory.jl"))
 
+# Resident memory before the call and its sampled peak during the call.
 function sample_memory(f)
-    ready = Channel{Int}(1)
-    done = Threads.Atomic{Bool}(false)
-    monitor = Threads.@spawn :interactive begin
-        peak = current_rss()
-        put!(ready, peak)
-        while !done[]
-            peak = max(peak, current_rss())
-            sleep(0.005)
-        end
-        max(peak, current_rss())
-    end
-    bind(ready, monitor)  # Propagate a sampler startup failure to the waiting solver.
-    baseline = take!(ready)
-    result = try
-        f()
-    finally
-        done[] = true
-    end
-    return result, baseline, fetch(monitor)
+    baseline = resident_bytes()
+    result, rise = with_peak_memory(f; interval=0.005)
+    return result, baseline, baseline + rise
 end
 
 function solver_fingerprint()

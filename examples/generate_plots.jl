@@ -8,6 +8,9 @@
 #   2. heuristic_gradient_comparison.pdf — AD vs FD gradients (sanity check)
 #   3. heuristic_convergence.pdf — FWI convergence (stability check)
 
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("heuristic figure generation requires Julia 1.12; found Julia $(VERSION)")
+
 using PlotlySupply
 import PlotlySupply: savefig
 using DelimitedFiles

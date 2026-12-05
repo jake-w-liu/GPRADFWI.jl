@@ -19,13 +19,14 @@ Checkpointed compiler AD for any positive number of Debye poles. Every
 boundary includes all polarization fields and all CPML memories. The public
 return fields and parameter packing match the single-pole overload. Gradients
 are with respect to `:eps_inf`, `:sigma` or interleaved `:both` while the pole
-strengths and times remain fixed.
+strengths and times remain fixed. `scratch` keeps restart and shadow arrays
+for the next call as in the single-pole method.
 """
 function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matrix{Float64},
                                waveform::Vector{Float64}, eps_bg::Matrix{Float64},
                                medium::MultiPoleDebyeMedium, sigma_bg::Matrix{Float64},
                                mask::BitMatrix, kind::Symbol=:eps_inf;
-                               block_size::Int=ceil(Int, sqrt(config.nt)))
+                               block_size::Int=ceil(Int, sqrt(config.nt)), scratch=nothing)
     _validate_objective_inputs(x, config, obs, waveform, eps_bg, @view(medium.deps[:,:,1]),
                                @view(medium.tau[:,:,1]), sigma_bg, mask, kind)
     nx, ny = config.nx, config.ny
@@ -38,7 +39,7 @@ function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matr
     material = (; dc.ca, dc.cb, dc.cp)
     polarization = _multipole_polarization(dc)
     blocks = _checkpoint_blocks(_multipole_step!, state, material, polarization, profiles,
-                                config, waveform, obs, schedule)
+                                config, waveform, obs, schedule, scratch)
     gradient = zeros(length(x))
     Enzyme.autodiff(Enzyme.Reverse, _multipole_material_pairing, Enzyme.Active,
                     Enzyme.Duplicated(x, gradient), Enzyme.Const(eps_bg), Enzyme.Const(medium),
@@ -136,6 +137,7 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
         reg = iszero(lambda) ? 0.0 : lambda * tikhonov_penalty(x, idx_map, mask)
         return (total=data + reg, data=data, reg_eps=reg, reg_sigma=0.0)
     end
+    scratch = Any[]  # block boundaries and shadows shared by all shots
     function data_gradient(x)
         backend === nothing || return survey(x, true).gradient
         g = zeros(length(x))
@@ -144,7 +146,7 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
                 config = configs[k]
                 steps = isnothing(block_size) ? ceil(Int, sqrt(config.nt)) : block_size
                 g .+= checkpointed_gradient(x, config, observations[k], waveforms[k],
-                                            eps_init, medium, sigma, mask; block_size=steps).gradient
+                                            eps_init, medium, sigma, mask; block_size=steps, scratch).gradient
             else
                 Enzyme.autodiff(Enzyme.Reverse, multipole_forward_misfit_eps, Enzyme.Active,
                                 Enzyme.Duplicated(x, g), Enzyme.Const(configs[k]),

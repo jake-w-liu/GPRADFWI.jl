@@ -7,6 +7,9 @@
 #   paper/data/fwi_joint_mitigation_damped_convergence.csv
 #   paper/data/fwi_joint_mitigation_reconstruction_1d.csv
 
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("joint-mitigation evidence requires Julia 1.12; found Julia $(VERSION)")
+
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))
 Pkg.instantiate()

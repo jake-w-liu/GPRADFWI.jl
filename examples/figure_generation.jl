@@ -23,6 +23,9 @@
 #   fig_results_fwi_reconstruction_2d_initial.pdf
 #   fig_results_fwi_reconstruction_2d_estimated.pdf
 
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("publication figure generation requires Julia 1.12; found Julia $(VERSION)")
+
 using PlotlySupply
 import PlotlySupply: savefig
 using DelimitedFiles

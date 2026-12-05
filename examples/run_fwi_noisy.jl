@@ -11,6 +11,9 @@
 #   fwi_noisy_snrXXdb_reconstruction_1d.csv
 #   fwi_noisy_summary.csv
 
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("noise-robustness evidence requires Julia 1.12; found Julia $(VERSION)")
+
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))
 Pkg.instantiate()

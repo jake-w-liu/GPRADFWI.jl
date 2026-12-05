@@ -80,13 +80,15 @@ the payload of the allocated restart arrays and the number of augmented-forward
 steps repeated during the reverse sweep. The default block length is
 `ceil(Int, sqrt(config.nt))`; larger values reduce boundary storage and increase
 the longest local tape. See [`checkpoint_schedule`](@ref) for the byte counts.
+An initially empty `scratch::Vector{Any}` keeps the restart and shadow arrays
+for the next call. The inversion drivers share one between the shots of a survey.
 """
 function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
                                obs::Matrix{Float64}, waveform::Vector{Float64},
                                eps_bg::Matrix{Float64}, deps::Matrix{Float64},
                                tau::Matrix{Float64}, sigma_bg::Matrix{Float64},
                                mask::BitMatrix, param_type::Symbol=:eps_inf;
-                               block_size::Int=ceil(Int, sqrt(config.nt)))
+                               block_size::Int=ceil(Int, sqrt(config.nt)), scratch=nothing)
     _validate_objective_inputs(params_flat, config, obs, waveform, eps_bg,
                                deps, tau, sigma_bg, mask, param_type)
     schedule = checkpoint_schedule(config; block_size)
@@ -96,7 +98,7 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
     polarization = (; dc.c1, dc.c2)
     state, profiles = _wave_workspace(config)
     reverse_result = _checkpoint_blocks(_wave_step!, state, material, polarization, profiles,
-                                        config, waveform, obs, schedule)
+                                        config, waveform, obs, schedule, scratch)
     gradient = zeros(length(params_flat))
     Enzyme.autodiff(Enzyme.Reverse, _material_pairing, Enzyme.Active,
                     Enzyme.Duplicated(params_flat, gradient), Enzyme.Const(eps_bg),
@@ -106,19 +108,53 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
     return (; reverse_result.misfit, gradient=_checked_material_gradient(gradient), schedule, reverse_result.stats)
 end
 
+# Entry `k` of the storage that an inversion driver keeps between the
+# checkpointed gradients of its shots: the two shadows, then the block
+# boundaries. An entry is replaced when a shot has other array shapes. Without
+# a scratch every call allocates. The contents are unspecified.
+function _reuse!(scratch, k, like)
+    isnothing(scratch) && return map(similar, like)
+    k > length(scratch) && push!(scratch, nothing)
+    kept = scratch[k]
+    if !(kept isa typeof(like) && _same_sizes(values(kept), values(like)))
+        kept = scratch[k] = map(similar, like)
+    end
+    return kept::typeof(like)
+end
+
+# Tuple recursion keeps mixed array types inferred, so neither the size test
+# nor the copy of a block boundary allocates. Groups of arrays may be nested.
+_same_sizes(::Tuple{}, ::Tuple{}) = true
+_same_sizes(a::Tuple, b::Tuple) = size(first(a)) == size(first(b)) && _same_sizes(Base.tail(a), Base.tail(b))
+_copy_arrays!(dst::AbstractArray, src::AbstractArray) = (copyto!(dst, src); nothing)
+_copy_arrays!(dst::NamedTuple, src::NamedTuple) = _copy_arrays!(values(dst), values(src))
+_copy_arrays!(::Tuple{}, ::Tuple{}) = nothing
+function _copy_arrays!(dst::Tuple, src::Tuple)
+    _copy_arrays!(first(dst), first(src))
+    return _copy_arrays!(Base.tail(dst), Base.tail(src))
+end
+
+# The returned `dmaterial` is valid until the next call with the same scratch.
 function _checkpoint_blocks(step!, state, material, polarization, profiles, config,
-                            waveform, obs, schedule)
+                            waveform, obs, schedule, scratch=nothing)
+    dstate = _reuse!(scratch, 1, state)
+    dmaterial = _reuse!(scratch, 2, material)
+    foreach(a -> fill!(a, 0.0), dstate)
+    foreach(a -> fill!(a, 0.0), dmaterial)
     checkpoints = Vector{typeof(state)}(undef, schedule.checkpoints)
     for b in eachindex(checkpoints)
         for n in ((b - 1) * schedule.block_size + 1):(b * schedule.block_size)
             step!(state, material, profiles, config, waveform[n], polarization)
         end
-        # The last boundary can take ownership of the forward workspace.
-        checkpoints[b] = b == length(checkpoints) ? state : map(copy, state)
+        if b == length(checkpoints)
+            # The last boundary can take ownership of the forward workspace.
+            checkpoints[b] = state
+        else
+            checkpoints[b] = _reuse!(scratch, b + 2, state)
+            _copy_arrays!(checkpoints[b], state)
+        end
     end
 
-    dstate = map(zero, state)
-    dmaterial = map(zero, material)
     checkpoint_bytes = sum(boundary -> sum(sizeof, boundary), checkpoints; init=0)
     replayed_steps = 0
     loss_parts = (0.0, 0.0)

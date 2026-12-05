@@ -1,6 +1,7 @@
 module TraceFit
 
 using LinearAlgebra
+using ..GPRADFWI: _fd_points
 
 function _check_domain(x, scales, lower, upper)
     isempty(x) && throw(ArgumentError("at least one parameter is required"))
@@ -25,24 +26,29 @@ end
 function trace_jacobian(predict, x, scales, lower, upper; h=2e-4)
     _check_domain(x, scales, lower, upper)
     isfinite(h) && h > 0 || throw(ArgumentError("h must be finite and positive"))
-    prediction = _check_trace(predict(x))
+    x = collect(Float64,x)
+    prediction = _check_trace(collect(Float64,_check_trace(predict(x))))
     checked(z) = _check_trace(predict(z), length(prediction))
     J = Matrix{Float64}(undef, length(prediction), length(x))
+    probe = copy(x)
     for k in eachindex(x)
         step = min(h * scales[k], (upper[k] - lower[k]) / 4)
-        a, b = copy(x), copy(x)
-        if x[k] - step >= lower[k] && x[k] + step <= upper[k]
-            a[k] += step
-            b[k] -= step
-            derivative = (checked(a) .- checked(b)) ./ (2step)
-        else
-            # A second-order, one-sided stencil keeps all probes admissible.
-            s = x[k] + 2step <= upper[k] ? step : -step
-            a[k] += s
-            b[k] += 2s
-            derivative = (4 .* checked(a) .- checked(b) .- 3 .* prediction) ./ (2s)
+        a,b = _fd_points(x[k],step,lower[k],upper[k])
+        da,db = a-x[k],b-x[k]
+        probe[k] = a
+        column = view(J,:,k)
+        # Consume each probe before the next call, including when predict reuses storage.
+        column .= (checked(probe) .- prediction) ./ da
+        if a != b
+            probe[k] = b
+            extent = max(abs(da),abs(db))
+            wa = (db/extent)/(db/extent-da/extent)
+            wb = -(da/extent)/(db/extent-da/extent)
+            column .= wa .* column .+ wb .* ((checked(probe) .- prediction) ./ db)
         end
-        J[:, k] .= scales[k] .* derivative
+        column .*= scales[k]
+        all(isfinite,column) || throw(DomainError(k,"trace derivative exceeds Float64 range"))
+        probe[k] = x[k]
     end
     return prediction, J
 end
@@ -50,17 +56,24 @@ end
 function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, ridge=1e-3, h=2e-4)
     max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
     isfinite(ridge) && ridge > 0 || throw(ArgumentError("ridge must be finite and positive"))
-    x = copy(x0)
+    x = collect(Float64,x0)
     _check_domain(x, scales, lower, upper)
-    _check_trace(observed)
-    loss(x) = 0.5 * sum(abs2, _check_trace(predict(x), length(observed)) .- observed)
-    history = [loss(x)]
-    exact_fit = (16eps(Float64))^2 * sum(abs2,observed)
+    data = collect(Float64,_check_trace(observed))
+    first_trace = _check_trace(predict(x),length(data))
+    amplitude = max(maximum(abs,data),maximum(abs,first_trace))
+    # Extreme trace units are scaled before forming normal-equation products.
+    # Retain physical half-squared residuals in the reported history.
+    unit = (amplitude==0 || 0x1p-200<=amplitude<=0x1p200) ? 1.0 : amplitude
+    residual(z) = (_check_trace(predict(z),length(data)) .- data) ./ unit
+    residual_norm = norm((first_trace .- data) ./ unit)
+    halfsquare(n) = (0.5*n)*n
+    history = [halfsquare(residual_norm*unit)]
+    isfinite(first(history)) || throw(DomainError(first(history),"initial trace loss exceeds Float64 range"))
+    exact_fit = (sqrt(2.)*16eps(Float64))*norm(data ./ unit)
     for _ in 1:max_iter
-        last(history) <= exact_fit && break
-        predicted, J = trace_jacobian(predict, x, scales, lower, upper;h)
-        residual = predicted .- observed
-        g = J' * residual
+        residual_norm <= exact_fit && break
+        differences, J = trace_jacobian(residual, x, scales, lower, upper;h)
+        g = J' * differences
         free = [i for i in eachindex(x) if !((x[i] == lower[i] && g[i] >= 0) ||
                                               (x[i] == upper[i] && g[i] <= 0))]
         isempty(free) && break
@@ -70,16 +83,21 @@ function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, rid
         U, s, V = svd(F.R)
         first(s) > 0 || break
         step = zeros(length(x))
-        rhs = F.Q' * residual
-        step[free] = -(V * ((s ./ (s.^2 .+ (ridge * first(s))^2)) .* (U' * view(rhs,1:length(s)))))
+        rhs = F.Q' * differences
+        relative = s ./ first(s)
+        damped = hypot.(relative,ridge)
+        step[free] = -(V * ((relative ./ damped ./ damped) .* ((U' * view(rhs,1:length(s))) ./ first(s))))
         accepted = false
+        current_loss = halfsquare(residual_norm)
         for _ in 0:20
             trial = clamp.(x .+ scales .* step, lower, upper)
-            f = loss(trial)
+            next_norm = norm(residual(trial))
+            f = halfsquare(next_norm)
             slope = dot(g, (trial .- x) ./ scales)
-            if slope < 0 && f < history[end] && f <= history[end] + 1e-4 * slope
+            if slope < 0 && f < current_loss && f <= current_loss + 1e-4 * slope
                 x = trial
-                push!(history, f)
+                residual_norm = next_norm
+                push!(history, halfsquare(next_norm*unit))
                 accepted = true
                 break
             end

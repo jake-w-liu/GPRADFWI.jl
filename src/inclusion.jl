@@ -114,7 +114,8 @@ with one sine and cosine coefficient each) describe an initial
 star-shaped contour. Smooth-to-sharp continuation fits its nine geometry
 coordinates and the four material values to all selected full-wave traces.
 The bounded Gauss–Newton fit uses scaled finite differences of the receiver
-traces and a damped singular-value decomposition of their QR factor.
+traces and a damped singular-value decomposition of their QR factor. `ridge`
+is the damping relative to the largest singular value.
 The final binary update can move individual boundary cells using the four
 compiler-generated material gradients. Exterior properties remain fixed.
 
@@ -139,7 +140,8 @@ Return material maps, the inferred support, training histories, and singular
 values of the scaled material Jacobian conditional on the final support. The
 `sigma_independent_fraction` is the fraction of the conductivity derivative
 orthogonal to the other active material derivatives. The optional `backend`
-accelerates forward gathers in groups of up to `batch_size` shots. The four-field boundary derivatives are
+accelerates forward gathers in groups of up to `batch_size` shots at field
+`precision`, `Float32` or `Float64`. The four-field boundary derivatives are
 checkpointed Float64 Enzyme evaluations. The shared-material prior suits a
 single compact target and must be assessed for each survey.
 """
@@ -196,7 +198,10 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     weighted(gathers) = reduce(vcat,[shot_weights[k] .* vec(gathers[k] .- base[k]) for k in 1:n])
     observed = weighted(observations)
     traces(m) = weighted(forward(m))
-    loss(m) = 0.5*sum(abs2,traces(m) .- observed)
+    function loss(m)
+        residual_norm=norm(traces(m) .- observed)
+        return (0.5*residual_norm)*residual_norm
+    end
     active = fit_poles ? [1,2,3,4] : [1,4]
     material = Float64[median(m[mask]) for m in bg]
     pscale = Float64[scales...]
@@ -257,7 +262,7 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     material,hist = fit_properties(support,material)
     record!(:binary,0.,hist)
     for _ in 1:(isnothing(fixed_support) ? refinement_steps : 0)
-        last(hist) <= 1e-20*sum(abs2,observed) && break
+        last(hist) <= (1e-10*norm(observed))^2 && break
         m = model(support,material)
         # Apply the chain rule from the four physical maps to the occupancy
         # of every search cell. Candidate flips are accepted on actual traces.

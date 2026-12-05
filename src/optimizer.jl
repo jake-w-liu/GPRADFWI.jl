@@ -52,7 +52,9 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
                loss_reg_eps_history=Float64[], loss_reg_sigma_history=Float64[],
                grad_norm_history=Float64[], step_alpha_history=Float64[],
                line_search_backtracks=Int[])
-    function record(iteration, alpha, backtracks)
+    # The iterate is passed in: capturing the reassigned `x`, `f` and `g`
+    # would box them and leave every later vector operation untyped.
+    function record(x, f, g, iteration, alpha, backtracks)
         gnorm = norm(g)
         push!(history.loss_history, f.total)
         push!(history.loss_data_history, f.data)
@@ -68,7 +70,7 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
             flush(stdout)
         end
     end
-    record(0, NaN, 0)
+    record(x, f, g, 0, NaN, 0)
     # Build curvature only on the currently free coordinates. Gradients in
     # the diagnostics retain every physical component, including active bounds.
     active = falses(length(x))
@@ -182,7 +184,7 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
         active, next_active = next_active, active
         x, trial = trial, x
         g, f = new_g, new_terms
-        record(iter, alpha, backtracks)
+        record(x, f, g, iter, alpha, backtracks)
     end
     return (; x, history...)
 end

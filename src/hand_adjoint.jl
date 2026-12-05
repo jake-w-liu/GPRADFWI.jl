@@ -201,132 +201,499 @@ end
 # D*dEnew/dε∞ = ε₀*(Eold-Enew), D*dEnew/dσ = -dt/2*(Eold+Enew),
 # with D=dt/cb. Enew includes the soft source. Neither derivative needs
 # a history of the magnetic fields, polarizations, or CPML memories.
-function _hand_forward_traces(config, dc, source, cells)
+#
+# The selected cells are kept as runs of consecutive cells of one grid row
+# (fixed second index), so that the trajectory and the gradient sums use
+# contiguous memory. Column `r` of the returned matrix holds the first trace
+# row, the first cell (as a linear index) and the length of run `r`. The trace
+# rows follow the order of `findall(vec(mask))`.
+function _hand_cell_runs(mask::AbstractMatrix{Bool})
+    nx = size(mask, 1)
+    runs = Int[]
+    ncells = 0
+    for j in axes(mask, 2)
+        previous = -1
+        for i in axes(mask, 1)
+            mask[i, j] || continue
+            ncells += 1
+            if i == previous + 1
+                runs[end] += 1
+            else
+                push!(runs, ncells, (j - 1) * nx + i, 1)
+            end
+            previous = i
+        end
+    end
+    return reshape(runs, 3, :), ncells
+end
+
+function _hand_forward_traces(config, dc, source, runs, ncells)
     state, profiles = _wave_workspace(config)
-    traces = Matrix{Float64}(undef, length(cells), config.nt + 1)
+    traces = Matrix{Float64}(undef, ncells, config.nt + 1)
     fill!(view(traces, :, 1), 0.0)
     synthetic = Matrix{Float64}(undef, config.nt, length(config.rx_ix))
+    Ez = state.Ez
     @inbounds for n in 1:config.nt
         _wave_step!(state, dc, profiles, config, source[n])
-        for k in eachindex(cells)
-            traces[k, n + 1] = state.Ez[cells[k]]
+        for r in axes(runs, 2)
+            row, cell = runs[1, r], runs[2, r]
+            @simd ivdep for s in 0:runs[3, r]-1
+                traces[row + s, n + 1] = Ez[cell + s]
+            end
         end
         for r in eachindex(config.rx_ix)
-            synthetic[n, r] = state.Ez[config.rx_ix[r], config.rx_iy[r]]
+            synthetic[n, r] = Ez[config.rx_ix[r], config.rx_iy[r]]
         end
     end
-    return _checked_wavefield(synthetic), traces
+    return _checked_wavefield(synthetic), traces, state, profiles
 end
 
-# Transpose the constitutive, curl, and CPML updates in place. Each CPML
-# recurrence is local, and the identity term in Hnew carries its own adjoint.
-function _hand_reverse_step!(a, dc, cpml, config, inverse_spacings)
+# ── Reverse sweep ──────────────────────────────────────────────────────
+#
+# One reverse step transposes one forward step. With λ the adjoint of the
+# state after step n, the transposed electric update is local to a cell,
+#     le = λE + c2 λP,   λE ← ca le,   λP ← c1 λP + cp le,   W = cb le,
+# and W, the adjoint of the discrete curl, is all that the magnetic adjoints
+# and the material gradient need. The transposed curl and the transposed
+# magnetic update are written in gather form. Every loop writes its arrays at
+# (i, j) only and reads neighbours of other arrays:
+#     λHy[i,j] ← λHy[i,j] - G[i+1,j] + G[i,j],   G =  W/(κx dx) + ce_x Qx,
+#     λHx[i,j] ← λHx[i,j] - F[i,j+1] + F[i,j],   F = -W/(κy dy) + ce_y Qy,
+#     λE[i,j]  ← ca le - Dy[i,j] + Dy[i-1,j] - Dx[i,j] + Dx[i,j-1],
+#     Dy = ax λHy/κx + ch_x Rx,   Dx = -ay λHx/κy + ch_y Ry.
+# The last line is the transposed magnetic update of step n. It is evaluated
+# at the start of step n-1, fused with the local electric transpose, so that a
+# step is one pass over the electric rows and one over the magnetic rows.
+#
+# Q and R are the adjoints of the CPML memories before their multiplication
+# by the decay factor: Q = λψ_E ± W/dx and R = λψ_H ± a λH, with λψ ← b Q.
+# The transposed recurrences Q ← be Q ± W/dx and R ← bh R ± a λH then have the
+# shape of the forward ones, and a gather needs only current values.
+#
+# Each strip has one line of padding: line p+1 of a low strip and line 1 of a
+# high strip belong to the first cell outside the layer, where the CPML
+# coefficients vanish and κ = 1. A loop over a strip can then include the cell
+# at its inner edge, whose two neighbours lie on either side of the edge. The
+# terms this adds are exact zeros. Outer electric nodes keep W = 0 and Q = 0,
+# which removes the absent neighbour of the outermost magnetic cells the same
+# way. Low strips index a cell by its own index. A high strip along an axis
+# with n nodes stores magnetic cell c at line c-(n-p-2) and electric cell c at
+# line c-(n-p-1).
+#
+# The bulk arrays of `state` become the adjoint fields. The region sweep keeps
+# two rows of W (see `_hand_reverse_rows!`), the cell-by-cell sweep all of it.
+function _hand_reverse_workspace(config, state, regions)
     nx, ny, p = config.nx, config.ny, config.cpml.npml
-    idx, idy, ex, ey, hx, hy = inverse_spacings
-    ax = config.dt / (mu0 * config.dx)
-    ay = config.dt / (mu0 * config.dy)
-    @inbounds for j in ny-1:-1:2, i in nx-1:-1:2
-        lp = a.Pz[i, j]
-        le = a.Ez[i, j] + dc.c2[i, j] * lp
-        a.Ez[i, j] = dc.ca[i, j] * le
-        a.Pz[i, j] = dc.c1[i, j] * lp + dc.cp[i, j] * le
-        lc = dc.cb[i, j] * le
-        dHy = lc * ex[i]
-        dHx = -lc * ey[j]
-
-        jj = j - (ny - p)
-        if jj >= 1
-            lq = a.psi_ezy_y2[i, jj] - lc * idy
-            a.psi_ezy_y2[i, jj] = cpml.be_y[j] * lq
-            dHx += cpml.ce_y[j] * lq
-        end
-        if j <= p
-            lq = a.psi_ezy_y1[i, j] - lc * idy
-            a.psi_ezy_y1[i, j] = cpml.be_y[j] * lq
-            dHx += cpml.ce_y[j] * lq
-        end
-        ii = i - (nx - p)
-        if ii >= 1
-            lq = a.psi_ezx_x2[ii, j] + lc * idx
-            a.psi_ezx_x2[ii, j] = cpml.be_x[i] * lq
-            dHy += cpml.ce_x[i] * lq
-        end
-        if i <= p
-            lq = a.psi_ezx_x1[i, j] + lc * idx
-            a.psi_ezx_x1[i, j] = cpml.be_x[i] * lq
-            dHy += cpml.ce_x[i] * lq
-        end
-        a.Hy[i, j] += dHy
-        a.Hy[i - 1, j] -= dHy
-        a.Hx[i, j] += dHx
-        a.Hx[i, j - 1] -= dHx
-    end
-
-    @inbounds for j in ny:-1:1, i in nx-1:-1:1
-        lam = a.Hy[i, j]
-        dE = hx[i] * lam
-        ii = i - (nx - p) + 1
-        if ii >= 1
-            lq = a.psi_hyx_x2[ii, j] + ax * lam
-            a.psi_hyx_x2[ii, j] = cpml.bh_x[i] * lq
-            dE += cpml.ch_x[i] * lq
-        end
-        if i <= p
-            lq = a.psi_hyx_x1[i, j] + ax * lam
-            a.psi_hyx_x1[i, j] = cpml.bh_x[i] * lq
-            dE += cpml.ch_x[i] * lq
-        end
-        a.Ez[i + 1, j] += dE
-        a.Ez[i, j] -= dE
-    end
-
-    @inbounds for j in ny-1:-1:1, i in nx:-1:1
-        lam = a.Hx[i, j]
-        dE = -hy[j] * lam
-        jj = j - (ny - p) + 1
-        if jj >= 1
-            lq = a.psi_hxy_y2[i, jj] - ay * lam
-            a.psi_hxy_y2[i, jj] = cpml.bh_y[j] * lq
-            dE += cpml.ch_y[j] * lq
-        end
-        if j <= p
-            lq = a.psi_hxy_y1[i, j] - ay * lam
-            a.psi_hxy_y1[i, j] = cpml.bh_y[j] * lq
-            dE += cpml.ch_y[j] * lq
-        end
-        a.Ez[i, j + 1] += dE
-        a.Ez[i, j] -= dE
-    end
+    foreach(a -> fill!(a, 0.0), (state.Ez, state.Pz, state.Hx, state.Hy))
+    return (; aE=state.Ez, aP=state.Pz, aHx=state.Hx, aHy=state.Hy, W=zeros(nx, regions ? 2 : ny),
+              qx1=zeros(p + 1, ny), qx2=zeros(p + 1, ny), rx1=zeros(p + 1, ny), rx2=zeros(p + 1, ny),
+              qy1=zeros(nx, p + 1), qy2=zeros(nx, p + 1), ry1=zeros(nx, p + 1), ry2=zeros(nx, p + 1))
 end
 
-function _hand_pullback(config, dc, residual, traces, cells, param_type)
-    adjoint, cp = _wave_workspace(config)
+function _hand_reverse_coefficients(config, cp)
     ax = config.dt / (mu0 * config.dx)
     ay = config.dt / (mu0 * config.dy)
-    inverse_spacings = (inv(config.dx), inv(config.dy),
-                        1.0 ./ (config.dx .* cp.kappa_ex), 1.0 ./ (config.dy .* cp.kappa_ey),
-                        ax ./ cp.kappa_hx, ay ./ cp.kappa_hy)
-    stride = _parameter_stride(param_type)
-    gradient = zeros(stride, length(cells))
-    eps_scale = eps0 / config.dt
-    @inbounds for n in config.nt:-1:1
-        for r in eachindex(config.rx_ix)
-            adjoint.Ez[config.rx_ix[r], config.rx_iy[r]] += residual[n, r]
+    return (; idx=inv(config.dx), idy=inv(config.dy), ax, ay,
+              ex=1.0 ./ (config.dx .* cp.kappa_ex), ey=1.0 ./ (config.dy .* cp.kappa_ey),
+              hx=ax ./ cp.kappa_hx, hy=ay ./ cp.kappa_hy,
+              cp.be_x, cp.ce_x, cp.bh_x, cp.ch_x, cp.be_y, cp.ce_y, cp.bh_y, cp.ch_y)
+end
+
+# Receiver channels ordered by row, column and channel. Channels on the same
+# cell form one group, and their residuals are added in channel order.
+function _hand_receiver_groups(config)
+    order = sort!(collect(eachindex(config.rx_ix)); by=r -> (config.rx_iy[r], config.rx_ix[r], r))
+    gi, gj, first_channel = Int[], Int[], Int[]
+    for (q, r) in enumerate(order)
+        i, j = config.rx_ix[r], config.rx_iy[r]
+        if isempty(gi) || gi[end] != i || gj[end] != j
+            push!(gi, i)
+            push!(gj, j)
+            push!(first_channel, q)
         end
-        for k in eachindex(cells)
-            i = cells[k]
-            Eold, Enew = traces[k, n], traces[k, n + 1]
-            weight = (adjoint.Ez[i] + dc.c2[i] * adjoint.Pz[i]) * dc.cb[i]
-            if param_type !== :sigma
-                gradient[1, k] += weight * eps_scale * (Eold - Enew)
-            end
-            if param_type !== :eps_inf
-                gradient[stride, k] -= 0.5 * weight * (Eold + Enew)
-            end
-        end
-        _hand_reverse_step!(adjoint, dc, cp, config, inverse_spacings)
     end
-    return _checked_material_gradient(gradient)
+    push!(first_channel, length(order) + 1)
+    return (; order, gi, gj, first=first_channel, saved=zeros(4, length(gi)))
+end
+
+# Electric transpose of one cell. `xs` and `ys` describe the x- and y-strip
+# that holds the cell and its two magnetic neighbours along that axis, or are
+# `nothing` away from the strips, which removes the CPML terms at compile time.
+@inline function _adj_e_cell!(f, dc, k, i, j, jw, xs, ys)
+    @inbounds begin
+        lam = f.aHy[i, j]
+        dyc = isnothing(xs) ? k.ax * lam : k.hx[i] * lam + k.ch_x[i] * xs.r[i - xs.ro, j]
+        lam = f.aHy[i - 1, j]
+        dym = isnothing(xs) ? k.ax * lam : k.hx[i - 1] * lam + k.ch_x[i - 1] * xs.r[i - 1 - xs.ro, j]
+        lam = f.aHx[i, j]
+        dxc = isnothing(ys) ? -k.ay * lam : -ys.hc * lam + ys.cc * ys.r[i, ys.jc]
+        lam = f.aHx[i, j - 1]
+        dxm = isnothing(ys) ? -k.ay * lam : -ys.hm * lam + ys.cm * ys.r[i, ys.jm]
+        lp = f.aP[i, j]
+        le = ((((f.aE[i, j] - dyc) + dym) - dxc) + dxm) + dc.c2[i, j] * lp
+        f.aE[i, j] = dc.ca[i, j] * le
+        f.aP[i, j] = dc.c1[i, j] * lp + dc.cp[i, j] * le
+        lc = dc.cb[i, j] * le
+        f.W[i, jw] = lc
+        if !isnothing(ys)
+            ys.q[i, ys.jq] = ys.be * ys.q[i, ys.jq] - lc * k.idy
+        end
+        if !isnothing(xs)
+            xs.q[i - xs.qo, j] = k.be_x[i] * xs.q[i - xs.qo, j] + lc * k.idx
+        end
+    end
+    return nothing
+end
+
+@inline function _adj_e_row!(f, dc, k, g, j, jw, ystrip)
+    nx, p = g.nx, g.p
+    ys = isnothing(ystrip) ? nothing :
+         @inbounds (r=ystrip.r, jc=j - ystrip.ro, jm=j - 1 - ystrip.ro, q=ystrip.q, jq=j - ystrip.qo,
+                    hc=k.hy[j], hm=k.hy[j-1], cc=k.ch_y[j], cm=k.ch_y[j-1], be=k.be_y[j])
+    xlo = (r=f.rx1, ro=0, q=f.qx1, qo=0)
+    xhi = (r=f.rx2, ro=nx - p - 2, q=f.qx2, qo=nx - p - 1)
+    @inbounds @simd ivdep for i in 2:p+1
+        _adj_e_cell!(f, dc, k, i, j, jw, xlo, ys)
+    end
+    @inbounds @simd ivdep for i in p+2:nx-p-1
+        _adj_e_cell!(f, dc, k, i, j, jw, nothing, ys)
+    end
+    @inbounds @simd ivdep for i in nx-p:nx-1
+        _adj_e_cell!(f, dc, k, i, j, jw, xhi, ys)
+    end
+    return nothing
+end
+
+# Transposed x-difference of the electric update and the memory of Hy.
+@inline function _adj_hy_row!(f, k, g, j, jw)
+    nx, p = g.nx, g.p
+    aHy, W = f.aHy, f.W
+    q, r = f.qx1, f.rx1
+    @inbounds @simd ivdep for i in 1:p
+        v = aHy[i, j] - (W[i+1, jw] * k.ex[i+1] + k.ce_x[i+1] * q[i+1, j])
+        v += W[i, jw] * k.ex[i] + k.ce_x[i] * q[i, j]
+        aHy[i, j] = v
+        r[i, j] = k.bh_x[i] * r[i, j] + k.ax * v
+    end
+    @inbounds @simd ivdep for i in p+1:nx-p-1
+        aHy[i, j] = (aHy[i, j] - W[i+1, jw] * k.idx) + W[i, jw] * k.idx
+    end
+    q, r = f.qx2, f.rx2
+    qo, ro = nx - p - 1, nx - p - 2
+    @inbounds @simd ivdep for i in nx-p:nx-1
+        v = aHy[i, j] - (W[i+1, jw] * k.ex[i+1] + k.ce_x[i+1] * q[i + 1 - qo, j])
+        v += W[i, jw] * k.ex[i] + k.ce_x[i] * q[i - qo, j]
+        aHy[i, j] = v
+        r[i - ro, j] = k.bh_x[i] * r[i - ro, j] + k.ax * v
+    end
+    return nothing
+end
+
+# Transposed y-difference of the electric update and the memory of Hx.
+@inline function _adj_hx_row!(f, k, g, j, jw, ystrip)
+    nx = g.nx
+    aHx, W = f.aHx, f.W
+    jn = 3 - jw
+    if isnothing(ystrip)
+        @inbounds @simd ivdep for i in 2:nx-1
+            aHx[i, j] = (aHx[i, j] - -W[i, jn] * k.idy) + -W[i, jw] * k.idy
+        end
+    else
+        q, r = ystrip.q, ystrip.r
+        jq, jr = j - ystrip.qo, j - ystrip.ro
+        eyc, eyp, cec, cep, bh = @inbounds k.ey[j], k.ey[j+1], k.ce_y[j], k.ce_y[j+1], k.bh_y[j]
+        @inbounds @simd ivdep for i in 2:nx-1
+            v = aHx[i, j] - (-W[i, jn] * eyp + cep * q[i, jq+1])
+            v += -W[i, jw] * eyc + cec * q[i, jq]
+            aHx[i, j] = v
+            r[i, jr] = bh * r[i, jr] - k.ay * v
+        end
+    end
+    return nothing
+end
+
+# One reverse step as region loops. Row j of the electric pass reads rows j
+# and j-1 of the magnetic adjoints of the later step, so the magnetic rows
+# follow one row behind and every row is visited once while it is in cache.
+# Only rows j and j-1 of W are then live: row j is kept in column 1+(j&1) of
+# a two-column buffer, and the gradient sums of a row are taken before the row
+# is overwritten.
+function _hand_reverse_rows!(acc, f, dc, k, g, rx, residual, n)
+    nx, ny, p = g.nx, g.ny, g.p
+    ylo = (r=f.ry1, ro=0, q=f.qy1, qo=0)
+    yhi = (r=f.ry2, ro=ny - p - 2, q=f.qy2, qo=ny - p - 1)
+    W, runs = f.W, acc.runs
+    t, ngroups = 1, length(rx.gi)
+    run, nruns = 1, size(runs, 2)
+    @inbounds while run <= nruns && runs[2, run] <= nx
+        run += 1                           # row 1: outer nodes, no weight
+    end
+    @inbounds for i in 1:nx
+        W[i, 2] = 0.0                      # row 1 of W
+    end
+    @inbounds for j in 2:ny-1
+        jw = 1 + (j & 1)
+        receivers = t <= ngroups && rx.gj[t] == j
+        receivers && _hand_save_receiver_cells!(rx, f, g, t, j)
+        if j <= p + 1
+            _adj_e_row!(f, dc, k, g, j, jw, ylo)
+        elseif j >= ny - p
+            _adj_e_row!(f, dc, k, g, j, jw, yhi)
+        else
+            _adj_e_row!(f, dc, k, g, j, jw, nothing)
+        end
+        if receivers
+            t = _hand_redo_receiver_cells!(rx, f, dc, k, g, t, j, jw, residual, n)
+        end
+        if run <= nruns && runs[2, run] <= j * nx
+            run = _hand_accumulate!(acc, W, (j - jw) * nx, run, j * nx, n)
+        end
+        _adj_hy_row!(f, k, g, j, jw)
+        if j - 1 <= p
+            _adj_hx_row!(f, k, g, j - 1, 3 - jw, ylo)
+        elseif j - 1 >= ny - p
+            _adj_hx_row!(f, k, g, j - 1, 3 - jw, yhi)
+        else
+            _adj_hx_row!(f, k, g, j - 1, 3 - jw, nothing)
+        end
+    end
+    jw = 1 + ((ny - 1) & 1)
+    @inbounds for i in 1:nx
+        W[i, 3 - jw] = 0.0                 # row ny of W
+    end
+    if p > 0
+        _adj_hx_row!(f, k, g, ny - 1, jw, yhi)
+    else
+        _adj_hx_row!(f, k, g, ny - 1, jw, nothing)
+    end
+    return nothing
+end
+
+# A receiver adds its residual to the complete λE of its cell, between the
+# gather and the local transpose. The row loops run without it. The cells of a
+# receiver row are therefore saved before the row and evaluated again with
+# the residuals, while the magnetic adjoints that they read are unchanged.
+@noinline function _hand_save_receiver_cells!(rx, f, g, t, j)
+    nx, ny, p = g.nx, g.ny, g.p
+    @inbounds while t <= length(rx.gi) && rx.gj[t] == j
+        i = rx.gi[t]
+        rx.saved[1, t] = f.aE[i, j]
+        rx.saved[2, t] = f.aP[i, j]
+        if i <= p + 1
+            rx.saved[3, t] = f.qx1[i, j]
+        elseif i >= nx - p
+            rx.saved[3, t] = f.qx2[i - (nx - p - 1), j]
+        end
+        if j <= p + 1
+            rx.saved[4, t] = f.qy1[i, j]
+        elseif j >= ny - p
+            rx.saved[4, t] = f.qy2[i, j - (ny - p - 1)]
+        end
+        t += 1
+    end
+    return nothing
+end
+
+@noinline function _hand_redo_receiver_cells!(rx, f, dc, k, g, t, j, jw, residual, n)
+    nx, ny, p = g.nx, g.ny, g.p
+    @inbounds while t <= length(rx.gi) && rx.gj[t] == j
+        i = rx.gi[t]
+        f.aE[i, j] = rx.saved[1, t]
+        f.aP[i, j] = rx.saved[2, t]
+        if i <= p + 1
+            f.qx1[i, j] = rx.saved[3, t]
+        elseif i >= nx - p
+            f.qx2[i - (nx - p - 1), j] = rx.saved[3, t]
+        end
+        if j <= p + 1
+            f.qy1[i, j] = rx.saved[4, t]
+        elseif j >= ny - p
+            f.qy2[i, j - (ny - p - 1)] = rx.saved[4, t]
+        end
+        _adj_e_point!(f, dc, k, g, i, j, jw, residual, n, rx.order, rx.first[t], rx.first[t+1] - 1)
+        t += 1
+    end
+    return t
+end
+
+# The same step cell by cell, with the strip of every cell decided where it is
+# used. It serves the receiver cells above and grids on which the two layers
+# along an axis touch (n = 2p+1), where the cell between them has a magnetic
+# neighbour in each layer.
+@inline function _adj_dy(f, k, g, i, j)
+    @inbounds begin
+        d = k.hx[i] * f.aHy[i, j]
+        if i <= g.p
+            d += k.ch_x[i] * f.rx1[i, j]
+        elseif i >= g.nx - g.p
+            d += k.ch_x[i] * f.rx2[i - (g.nx - g.p - 2), j]
+        end
+    end
+    return d
+end
+
+@inline function _adj_dx(f, k, g, i, j)
+    @inbounds begin
+        d = -k.hy[j] * f.aHx[i, j]
+        if j <= g.p
+            d += k.ch_y[j] * f.ry1[i, j]
+        elseif j >= g.ny - g.p
+            d += k.ch_y[j] * f.ry2[i, j - (g.ny - g.p - 2)]
+        end
+    end
+    return d
+end
+
+@inline function _adj_g(f, k, g, i, j)
+    @inbounds begin
+        d = f.W[i, j] * k.ex[i]
+        if i <= g.p
+            d += k.ce_x[i] * f.qx1[i, j]
+        elseif i >= g.nx - g.p + 1
+            d += k.ce_x[i] * f.qx2[i - (g.nx - g.p - 1), j]
+        end
+    end
+    return d
+end
+
+@inline function _adj_f(f, k, g, i, j)
+    @inbounds begin
+        d = -f.W[i, j] * k.ey[j]
+        if j <= g.p
+            d += k.ce_y[j] * f.qy1[i, j]
+        elseif j >= g.ny - g.p + 1
+            d += k.ce_y[j] * f.qy2[i, j - (g.ny - g.p - 1)]
+        end
+    end
+    return d
+end
+
+function _adj_e_point!(f, dc, k, g, i, j, jw, residual, n, order, lo, hi)
+    nx, ny, p = g.nx, g.ny, g.p
+    @inbounds begin
+        le = (((f.aE[i, j] - _adj_dy(f, k, g, i, j)) + _adj_dy(f, k, g, i - 1, j)) -
+              _adj_dx(f, k, g, i, j)) + _adj_dx(f, k, g, i, j - 1)
+        for q in lo:hi
+            le += residual[n, order[q]]
+        end
+        lp = f.aP[i, j]
+        le += dc.c2[i, j] * lp
+        f.aE[i, j] = dc.ca[i, j] * le
+        f.aP[i, j] = dc.c1[i, j] * lp + dc.cp[i, j] * le
+        lc = dc.cb[i, j] * le
+        f.W[i, jw] = lc
+        if j <= p
+            f.qy1[i, j] = k.be_y[j] * f.qy1[i, j] - lc * k.idy
+        elseif j >= ny - p + 1
+            jj = j - (ny - p - 1)
+            f.qy2[i, jj] = k.be_y[j] * f.qy2[i, jj] - lc * k.idy
+        end
+        if i <= p
+            f.qx1[i, j] = k.be_x[i] * f.qx1[i, j] + lc * k.idx
+        elseif i >= nx - p + 1
+            ii = i - (nx - p - 1)
+            f.qx2[ii, j] = k.be_x[i] * f.qx2[ii, j] + lc * k.idx
+        end
+    end
+    return nothing
+end
+
+function _hand_reverse_cells!(f, dc, k, g, rx, residual, n)
+    nx, ny, p = g.nx, g.ny, g.p
+    t, ngroups = 1, length(rx.gi)
+    @inbounds for j in 2:ny-1, i in 2:nx-1
+        lo, hi = 1, 0
+        if t <= ngroups && rx.gj[t] == j && rx.gi[t] == i
+            lo, hi = rx.first[t], rx.first[t+1] - 1
+            t += 1
+        end
+        _adj_e_point!(f, dc, k, g, i, j, j, residual, n, rx.order, lo, hi)
+    end
+    @inbounds for j in 2:ny-1, i in 1:nx-1
+        v = f.aHy[i, j]
+        i <= nx - 2 && (v -= _adj_g(f, k, g, i + 1, j))
+        i >= 2 && (v += _adj_g(f, k, g, i, j))
+        f.aHy[i, j] = v
+        if i <= p
+            f.rx1[i, j] = k.bh_x[i] * f.rx1[i, j] + k.ax * v
+        elseif i >= nx - p
+            ii = i - (nx - p - 2)
+            f.rx2[ii, j] = k.bh_x[i] * f.rx2[ii, j] + k.ax * v
+        end
+    end
+    @inbounds for j in 1:ny-1, i in 2:nx-1
+        v = f.aHx[i, j]
+        j <= ny - 2 && (v -= _adj_f(f, k, g, i, j + 1))
+        j >= 2 && (v += _adj_f(f, k, g, i, j))
+        f.aHx[i, j] = v
+        if j <= p
+            f.ry1[i, j] = k.bh_y[j] * f.ry1[i, j] - k.ay * v
+        elseif j >= ny - p
+            jj = j - (ny - p - 2)
+            f.ry2[i, jj] = k.bh_y[j] * f.ry2[i, jj] - k.ay * v
+        end
+    end
+    return nothing
+end
+
+# Gradient sums of one reverse step over the runs from `run` on whose cells do
+# not exceed `last_cell`. `W[cell - shift]` is the weight of both material
+# derivatives at a cell. Returns the first run after them.
+@noinline function _hand_accumulate!(acc, W, shift, run, last_cell, n)
+    geps, gsig, traces, runs, eps_scale = acc.geps, acc.gsig, acc.traces, acc.runs, acc.eps_scale
+    @inbounds while run <= size(runs, 2) && runs[2, run] <= last_cell
+        row, cell, last = runs[1, run], runs[2, run] - shift, runs[3, run] - 1
+        if !isempty(geps)
+            @simd ivdep for s in 0:last
+                geps[row + s] += W[cell + s] * eps_scale * (traces[row + s, n] - traces[row + s, n + 1])
+            end
+        end
+        if !isempty(gsig)
+            @simd ivdep for s in 0:last
+                gsig[row + s] -= 0.5 * W[cell + s] * (traces[row + s, n] + traces[row + s, n + 1])
+            end
+        end
+        run += 1
+    end
+    return run
+end
+
+function _hand_reverse_sweep!(acc, f, dc, k, g, rx, residual, nt)
+    for n in nt:-1:1
+        if g.regions
+            _hand_reverse_rows!(acc, f, dc, k, g, rx, residual, n)
+        else
+            _hand_reverse_cells!(f, dc, k, g, rx, residual, n)
+            _hand_accumulate!(acc, f.W, 0, 1, g.nx * g.ny, n)
+        end
+    end
+    return nothing
+end
+
+# `state` is a wave workspace whose bulk arrays become the adjoint fields.
+# Returns the permittivity and conductivity sums over the selected cells. The
+# vector of a parameter that is not requested is empty.
+function _hand_pullback(config, dc, state, profiles, residual, traces, runs, ncells, param_type)
+    nx, ny, p = config.nx, config.ny, config.cpml.npml
+    g = (; nx, ny, p, regions=p == 0 || min(nx, ny) >= 2p + 2)
+    f = _hand_reverse_workspace(config, state, g.regions)
+    k = _hand_reverse_coefficients(config, profiles)
+    rx = _hand_receiver_groups(config)
+    acc = (; geps=zeros(param_type === :sigma ? 0 : ncells),
+             gsig=zeros(param_type === :eps_inf ? 0 : ncells), traces, runs, eps_scale=eps0 / config.dt)
+    _hand_reverse_sweep!(acc, f, dc, k, g, rx, residual, config.nt)
+    return acc.geps, acc.gsig
+end
+
+function _hand_pack(geps, gsig)
+    isempty(gsig) && return geps
+    isempty(geps) && return gsig
+    gradient = Vector{Float64}(undef, 2 * length(geps))
+    @inbounds for k in eachindex(geps)
+        gradient[2k-1] = geps[k]
+        gradient[2k] = gsig[k]
+    end
+    return gradient
 end
 
 """
@@ -356,22 +723,28 @@ function hand_adjoint_gradient(config::FDTDConfig, obs::Matrix{Float64},
         throw(DimensionMismatch("observed data must match the time steps and receivers"))
     all(isfinite, obs) || throw(ArgumentError("observed data must be finite"))
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
-    selected = findall(vec(mask))
     if diagnostics
         synthetic, tape = run_forward_hand_tape(config, eps_inf, deps, tau, sigma, wave)
         traces = reshape(tape.Ez, :, config.nt + 1)
-        gradient = _hand_pullback(config, dc, synthetic .- obs, traces, axes(traces, 1), param_type)
+        every_cell = _hand_cell_runs(trues(config.nx, config.ny))[1]
+        state, profiles = _wave_workspace(config)
+        sums = _hand_pullback(config, dc, state, profiles, synthetic .- obs, traces,
+                              every_cell, size(traces, 1), param_type)
+        gradient = reshape(_checked_material_gradient(_hand_pack(sums...)), stride, :)
         field(k) = reshape(gradient[k, :], config.nx, config.ny)
         gradient_map = stride == 1 ? field(1) : (eps_inf=field(1), sigma=field(2))
+        selected = findall(vec(mask))
         diagnostics_result = (; gradient=vec(gradient[:, selected]), gradient_map,
                                 synthetic, tape, store_all_bytes=hand_adjoint_store_all_bytes(config))
         return return_value ? (; diagnostics_result..., misfit=_checked_waveform_loss(compute_misfit(synthetic, obs))) :
                               diagnostics_result
     end
-    synthetic, traces = _hand_forward_traces(config, dc, wave, selected)
+    runs, ncells = _hand_cell_runs(mask)
+    synthetic, traces, state, profiles = _hand_forward_traces(config, dc, wave, runs, ncells)
     misfit = return_value ? _checked_waveform_loss(compute_misfit(synthetic, obs)) : 0.0
     synthetic .-= obs
-    gradient = vec(_hand_pullback(config, dc, synthetic, traces, selected, param_type))
+    sums = _hand_pullback(config, dc, state, profiles, synthetic, traces, runs, ncells, param_type)
+    gradient = _checked_material_gradient(_hand_pack(sums...))
     return return_value ? (; misfit, gradient) : gradient
 end
 

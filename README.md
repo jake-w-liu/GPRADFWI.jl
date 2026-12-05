@@ -53,7 +53,7 @@ fit.eps_inf_est[mask]  # fitted relative permittivity
 fit.loss_history       # initial loss and each accepted update
 ```
 
-Use `:both` to fit permittivity and conductivity together. In 3D, `param_type=:material` also fits each pole's strength and relaxation time. The CPU checkpointed Enzyme gradient recomputes blocks of time steps during the reverse pass to reduce stored wavefield history. For direct 3D gradient evaluation, use `gradient3d` for the discrete adjoint or `ad_gradient3d` for Enzyme.
+Use `:both` to fit permittivity and conductivity together. In 3D, `param_type=:material` also fits each pole's strength and relaxation time. The CPU checkpointed Enzyme gradient recomputes blocks of time steps during the reverse pass to reduce stored wavefield history, in 3D with two levels of blocks by default. For direct 3D gradient evaluation, use `gradient3d` for the discrete adjoint or `ad_gradient3d` for Enzyme.
 
 ## Simulate a 3D shot
 
@@ -78,7 +78,7 @@ In row `n`, the electric sample is at `n * grid.dt` in V/m and the magnetic samp
 
 ## CPU and GPU execution
 
-The CPU solver runs on Windows, Linux, and macOS. Start Julia with `julia --threads=auto` to enable CPU threading for larger 3D grids. For GPU execution, add the device package to your Julia environment and load it before choosing the backend.
+The CPU solver runs on Windows, Linux, and macOS. Start Julia with `julia --threads=auto` to enable CPU threading: larger 3D grids are stepped on several threads, and the shots of a 2D objective evaluation or discrete-adjoint gradient run concurrently. For Enzyme gradients, start Julia with `julia --threads=1,N` instead. Enzyme generates slower code when Julia has more than one default thread, and the shots of a 3D Enzyme gradient then run concurrently on the `N` interactive threads. For GPU execution, add the device package to your Julia environment and load it before choosing the backend.
 
 | Device | Load | Backend |
 |---|---|---|

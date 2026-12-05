@@ -15,6 +15,9 @@
 #   fig_results_joint_reconstruction_2d_sigma_initial.pdf
 #   fig_results_joint_reconstruction_2d_sigma_estimated.pdf
 
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("revision figure generation requires Julia 1.12; found Julia $(VERSION)")
+
 using PlotlySupply
 import PlotlySupply: savefig
 using DelimitedFiles
@@ -130,7 +133,7 @@ println("Generating fig_results_joint_convergence.pdf ...")
 conv_joint = joinpath(datadir, "fwi_joint_convergence.csv")
 conv_single = joinpath(datadir, "fwi_large_convergence.csv")
 
-if isfile(conv_joint)
+if isfile(conv_joint) && isfile(conv_single)
     raw_j = read_csv(conv_joint)
     iter_j = Float64.(raw_j[:, 1])
     loss_j = Float64.(raw_j[:, 2])
@@ -142,15 +145,12 @@ if isfile(conv_joint)
         yscale="log")
     _log_ticks!(fig_conv; y=true)
 
-    # Overlay single-parameter convergence if available
-    if isfile(conv_single)
-        raw_s = read_csv(conv_single)
-        iter_s = Float64.(raw_s[:, 1])
-        loss_s = Float64.(raw_s[:, 2])
-        plot_scatter!(fig_conv, iter_s, loss_s;
-            color=COLORS[1], dash=DASHES[1], mode="lines+markers",
-            legend=raw"Single ($\varepsilon_\infty$ only)", linewidth=2, marker_size=3)
-    end
+    raw_s = read_csv(conv_single)
+    iter_s = Float64.(raw_s[:, 1])
+    loss_s = Float64.(raw_s[:, 2])
+    plot_scatter!(fig_conv, iter_s, loss_s;
+        color=COLORS[1], dash=DASHES[1], mode="lines+markers",
+        legend=raw"Single ($\varepsilon_\infty$ only)", linewidth=2, marker_size=3)
 
     # Legend: topright is least obstructive because the convergence traces fall away from that corner.
     set_legend!(fig_conv; position=:topright)

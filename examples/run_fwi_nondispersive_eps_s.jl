@@ -14,6 +14,9 @@
 #   fwi_nondispersive_eps_s_convergence.csv
 #   fwi_nondispersive_eps_s_reconstruction_1d.csv
 
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("static-permittivity FWI evidence requires Julia 1.12; found Julia $(VERSION)")
+
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))
 Pkg.instantiate()

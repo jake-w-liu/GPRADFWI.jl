@@ -1,0 +1,17 @@
+# With several Julia threads, run_fwi3d runs the Enzyme shots of one gradient
+# concurrently. A garbage collection during concurrently running Enzyme code
+# crashed the process, so a child process with three threads runs a small
+# inversion and compares the result with the hand adjoint. With three default
+# threads Enzyme generates atomic updates; with one default and three
+# interactive threads it does not, and the shots run on the interactive pool.
+@testset "3D Enzyme shots on several threads ($threads)" for (threads, pool) in (("3", "default"), ("1,3", "interactive"))
+    child = joinpath(@__DIR__, "enzyme_shot_threads3d_child.jl")
+    command = `$(Base.julia_cmd()) --startup-file=no --threads=$threads --project=$(Base.active_project()) $child`
+    output = read(command, String)   # throws when the child crashes
+    @test occursin("shot pool $pool", output)
+    value(name) = parse(Float64, only(match(Regex(name * raw" (\S+)"), output).captures))
+    @test value("misfit reduction") < 0.9
+    # The two gradients are equal to rounding. Three L-BFGS steps amplify that
+    # difference to about 1e-12 of a permittivity near 4.
+    @test value("model difference") < 1e-9
+end

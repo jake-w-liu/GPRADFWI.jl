@@ -3,9 +3,12 @@
 # New figures for C1 (dispersive vs. non-dispersive) and M1 (noise robustness):
 #   1. (dispersive-vs-non-dispersive convergence: see figure_generation_m1_m3.jl)
 #   2. fig_results_dispersive_comparison_1d.pdf           — 1D reconstruction overlay
-#   3. fig_results_dispersive_comparison_2d.pdf           — 2D reconstruction (non-dispersive)
+#   3. fig_results_reconstruction_2d_nondispersive.pdf    — 2D reconstruction (non-dispersive)
 #   4. fig_results_noise_robustness_1d.pdf                — 1D reconstruction at 3 SNR levels
 #   5. fig_results_noise_robustness_convergence.pdf       — Convergence at 3 SNR levels
+
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("revision figure generation requires Julia 1.12; found Julia $(VERSION)")
 
 using PlotlySupply
 import PlotlySupply: savefig
@@ -50,7 +53,12 @@ function read_csv(filepath)
 end
 
 function integer_cell(value)
-    parsed = tryparse(Int, string(value))
+    if value isa Real
+        isfinite(value) && isinteger(value) ||
+            error("non-integer cell in multi-seed noise data")
+        return Int(value)
+    end
+    parsed = tryparse(Int, strip(string(value)))
     parsed === nothing && error("non-integer cell in multi-seed noise data")
     return parsed
 end
@@ -241,11 +249,11 @@ if has_multiseed_noise
         legend="True", linewidth=2)
 
     plot_scatter!(fig_nr, depth, eps_clean;
-        color="#555555", dash="solid", mode="lines",
+        color="#555555", dash="longdash", mode="lines",
         legend="Clean", linewidth=1)
 
     plot_scatter!(fig_nr, depth, eps_init;
-        color=COLORS[3], dash=DASHES[3], mode="lines",
+        color="#000000", dash="longdashdot", mode="lines",
         legend="Initial", linewidth=1)
 
     for (k, fpath) in enumerate(multiseed_recon_files)
@@ -256,11 +264,11 @@ if has_multiseed_noise
             legend=snr_labels[k], linewidth=2, marker_size=3)
     end
 
-    # Keep the six-entry legend outside the data region; every inside position
-    # intersects either the true plateau or a reconstructed profile.
-    set_legend!(fig_nr; position=:outside_top)
-    relayout!(fig_nr, legend_orientation="h",
-              margin=attr(l=72, r=42, t=165, b=62))
+    # Legend :topleft: the centered anomaly hump fills both top corners, but the
+    # eight-position inside sweep shows :topleft grazes only the flat True-plateau
+    # corner while leaving the peak overshoot, the low-depth 20 dB separation, and
+    # the full descending limb unobstructed. :topright covered the peak.
+    set_legend!(fig_nr; position=:topleft)
     savefig(fig_nr, joinpath(figdir, "fig_results_noise_robustness_1d.pdf");
             width=IEEE_SINGLE_COL_W, height=480)
     println("  Saved fig_results_noise_robustness_1d.pdf (multi-seed means)")
@@ -277,7 +285,7 @@ elseif isfile(recon_clean) && any_noisy
     # Clean FWI (no noise, from existing results)
     eps_clean = Float64.(raw_c[:, 4])
     plot_scatter!(fig_nr, depth, eps_clean;
-        color="#555555", dash="solid", mode="lines",
+        color="#555555", dash="longdash", mode="lines",
         legend="Clean", linewidth=1)
 
     for (k, snr) in enumerate(snr_levels)
@@ -291,11 +299,9 @@ elseif isfile(recon_clean) && any_noisy
         end
     end
 
-    # Keep the legend outside the data region; every inside position intersects
-    # either the true plateau or a reconstructed profile.
-    set_legend!(fig_nr; position=:outside_top)
-    relayout!(fig_nr, legend_orientation="h",
-              margin=attr(l=72, r=42, t=165, b=62))
+    # Legend :topleft: least-obstructive inside position from the eight-position
+    # sweep; keeps the peak overshoot and descending limb clear.
+    set_legend!(fig_nr; position=:topleft)
     savefig(fig_nr, joinpath(figdir, "fig_results_noise_robustness_1d.pdf");
             width=IEEE_SINGLE_COL_W, height=480)
     println("  Saved fig_results_noise_robustness_1d.pdf")

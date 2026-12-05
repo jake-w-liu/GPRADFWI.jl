@@ -70,6 +70,33 @@ include(joinpath(@__DIR__, "..", "examples", "estimate_3d_resources.jl"))
     @test x.replay_steps_per_survey == 6*5
     @test x.checkpointed_survey_halo_sent_bytes == (2*7+6)*5*30*8*8
     @test x.checkpointed_survey_halo_messages == (2*7+6)*5*4
+    # The record of a step may differ from one state, as in reverse-mode AD.
+    @test x.record_bytes_per_step == x.state_bytes == 16256
+    @test x.per_shot_restart_states == 2 && x.per_shot_block_bytes == 4 * x.state_bytes
+    r = estimate_3d_resources((4,5,6), 7; args..., record_bytes_per_step=1000)
+    @test r.record_bytes_per_step == 1000
+    @test r.per_shot_store_all_bytes == 16256 + 7*1000
+    @test r.per_shot_block_bytes == 16256 + 3*1000
+    @test r.per_shot_restart_bytes == x.per_shot_restart_bytes
+    @test r.simultaneous_block_trajectory_bytes == 2 * (2*16256 + 16256 + 3*1000)
+    @test_throws ArgumentError estimate_3d_resources((4,5,6), 7; args..., record_bytes_per_step=0)
+    # Two levels: 37 steps in 13 blocks of 3 and 4 segments of 4 blocks hold
+    # 3 segment states and 3 block states and replay 3*12 + (13-4)*3 steps,
+    # the counts that test_ad3d.jl finds for `ad_gradient3d`.
+    two = estimate_3d_resources((4,5,6), 37; args..., segment_size=12)
+    @test two.per_shot_restart_states == 6 && two.per_shot_restart_bytes == 6 * 16256
+    @test two.replay_steps_per_survey == 5 * 63
+    @test two.per_shot_block_bytes == x.per_shot_block_bytes
+    @test two.checkpointed_survey_halo_messages == (2*37+63)*5*4
+    level = estimate_3d_resources((4,5,6), 37; args...)
+    @test level.per_shot_restart_states == 12 && level.replay_steps_per_survey == 5 * 36
+    whole = estimate_3d_resources((4,5,6), 37; args..., segment_size=39)
+    @test whole.per_shot_restart_states == 12 && whole.replay_steps_per_survey == 5 * 36
+    long = estimate_3d_resources((4,5,6), 7; args..., block_size=9, segment_size=18)
+    @test long.per_shot_restart_states == 0 && iszero(long.replay_steps_per_survey)
+    @test long.per_shot_block_bytes == 8 * 16256
+    @test_throws ArgumentError estimate_3d_resources((4,5,6), 37; args..., segment_size=7)
+    @test_throws ArgumentError estimate_3d_resources((4,5,6), 37; args..., segment_size=0)
     one = estimate_3d_resources((4,5,6), 1; args..., npml=0, poles=0, partitions=(1,1,1))
     @test iszero(one.cpml_bytes + one.polarization_bytes + one.per_shot_restart_bytes)
     @test iszero(one.halo_sent_bytes_per_step_per_shot)

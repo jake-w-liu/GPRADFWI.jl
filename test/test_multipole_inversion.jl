@@ -121,3 +121,26 @@ import GPRADFWI: TraceFit
     @test_throws DimensionMismatch TraceFit.fit_traces(predict, [0.0], x, scales, lower, upper; max_iter=0)
     @test_throws ArgumentError TraceFit.fit_traces(predict, predict(x), x, [-1., 1.], lower, upper; max_iter=0)
 end
+
+@testset "Reusable trace buffers, finite probe spacing and trace units" begin
+    buffer=zeros(2)
+    function response(x)
+        buffer[1],buffer[2]=x[1],2x[1]
+        return buffer
+    end
+    for z in (0.,1.,2.)
+        value,J=TraceFit.trace_jacobian(response,[z],[1.],[0.],[2.])
+        @test value==[z,2z]
+        @test J[:,1] ≈ [1.,2.] rtol=2e-12
+    end
+    integer_fit,_=TraceFit.fit_traces(response,response([1.5]),[1],[1.],[0.],[2.])
+    @test only(integer_fit) ≈ 1.5 rtol=1e-12
+    _,narrow=TraceFit.trace_jacobian(x->[x[1]-1],[1.],[1.],[1.],[nextfloat(1.)])
+    @test only(narrow)==1.0
+    for a in (1e-162,1.0,1e154)
+        x,h=TraceFit.fit_traces(p->[a*p[1]],[1.5*a],[1.],[1.],[0.],[2.])
+        @test only(x) ≈ 1.5 rtol=5e-12
+        @test all(isfinite,h)
+        @test first(h) ≈ Float64(big(1.5a-a)^2/2) rtol=5eps()
+    end
+end

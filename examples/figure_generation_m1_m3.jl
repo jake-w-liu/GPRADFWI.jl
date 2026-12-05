@@ -12,6 +12,9 @@
 #   fig_results_two_anomaly_2d_initial.pdf
 #   fig_results_two_anomaly_2d_estimated.pdf
 
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("revision figure generation requires Julia 1.12; found Julia $(VERSION)")
+
 using PlotlySupply
 import PlotlySupply: savefig
 using DelimitedFiles

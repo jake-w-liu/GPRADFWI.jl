@@ -233,7 +233,32 @@ function _r3_workspace(grid,backend,np,T,nc,np_grad,nt,trace_length)
     return (;state,tape,qtape,transpose,trace,host_trace,residual)
 end
 
-function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspace=nothing) where T
+# Split a survey weight around each waveform residual using an exact binary
+# scale. This keeps a weighted loss representable even when r² alone is not.
+@inline function _r3_scaled_residual(predicted,observed,shift)
+    r=Float64(predicted)-observed
+    if isfinite(r) || shift>=0
+        return ldexp(r,shift)
+    end
+    return ldexp(Float64(predicted),shift)-ldexp(observed,shift)
+end
+
+function _r3_rescale_gradient!(gradient,weight,seed_shift)
+    if weight!=1 || seed_shift!=0
+        mantissa,power=frexp(weight)
+        function scaled(x)
+            fraction,exponent_x=frexp(x)
+            return ldexp(mantissa*fraction,power-seed_shift+exponent_x)
+        end
+        for field in (gradient.eps_inf,gradient.sigma,gradient.strengths...,gradient.relaxation_times...)
+            field .= scaled.(field)
+        end
+    end
+    return gradient
+end
+
+function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspace=nothing,
+                  weight::Float64=1.,saved_seed=nothing) where T
     bk,g,dc=prepared.backend,prepared.g,prepared.dc
     np=length(_yee3_poles(dc.cp))
     nc=reverse ? length(domain.cells) : 0
@@ -263,13 +288,26 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
     bk isa KA.CPU || copyto!(buffers.host_trace,1,buffers.trace,1,samples)
     recorded=reshape(view(buffers.host_trace,1:samples),nt,nr)
     residual=T===Float64 ? recorded : reshape(view(buffers.residual,1:samples),nt,nr)
-    residual .= Float64.(recorded) .- plan.observed
+    shift=fld(exponent(weight),2)
+    if iszero(shift)
+        residual .= Float64.(recorded) .- plan.observed
+    else
+        residual .= _r3_scaled_residual.(recorded,plan.observed,shift)
+    end
     all(isfinite,residual) || throw(DomainError(extrema(residual),"nonfinite 3D waveform residual"))
-    misfit=sum(abs2,residual)/2
+    residual_norm=norm(residual)*sqrt(ldexp(weight,-2shift))
+    misfit=(0.5*residual_norm)*residual_norm
     isfinite(misfit) || throw(DomainError(misfit,"3D waveform loss exceeds Float64 range"))
-    reverse || return (;misfit)
+    isnothing(saved_seed) || copyto!(saved_seed,residual)
+    reverse || return (;misfit,residual_norm)
     if T!==Float64
-        recorded .= residual
+        peak=maximum(abs,residual)
+        extra=weight!=1 && peak>floatmax(T) ? exponent(floatmax(T))-exponent(peak)-1 : 0
+        if weight!=1 && 0<peak<floatmin(T)
+            extra=-exponent(peak)
+        end
+        recorded .= ldexp.(residual,extra)
+        shift+=extra
         all(isfinite,recorded) || throw(DomainError(extrema(residual),"receiver residual exceeds the adjoint precision"))
     end
     bk isa KA.CPU || copyto!(buffers.trace,1,buffers.host_trace,1,samples)
@@ -293,11 +331,12 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
     de,tau=Float64.(Array(grad.de)),Float64.(Array(grad.tau))
     gradient=(eps_inf=Float64.(Array(grad.e)),sigma=Float64.(Array(grad.s)),
               strengths=ntuple(p->de[:,p],np_grad),relaxation_times=ntuple(p->tau[:,p],np_grad))
-    all(a -> all(isfinite,a),(gradient.eps_inf,gradient.sigma,de,tau)) ||
+    _r3_rescale_gradient!(gradient,weight,shift)
+    all(a -> all(isfinite,a),(gradient.eps_inf,gradient.sigma,gradient.strengths...,gradient.relaxation_times...)) ||
         throw(DomainError(misfit,"nonfinite 3D material gradient"))
     stats=(;masked_voxels=nc,time_steps=nt,field_precision=T,
             electric_tape_bytes=sizeof(T)*3nc*(nt+1),polarization_tape_bytes=sizeof(T)*3nc*(nt+1)*np_grad)
-    return (;misfit,gradient,stats)
+    return (;misfit,gradient,stats,residual_norm)
 end
 
 """
@@ -327,7 +366,8 @@ function gradient3d(grid::YeeGrid3D,model::DebyeModel3D,source::YeePoint3D,recei
     domain=_r3_domain(grid,mask,bk)
     plan=_r3_plan(grid,source,receivers,waveform,observed,bk,precision)
     sens=_r3_pole_sens(grid,model,domain.cells,bk,precision,pole_gradients)
-    return _r3_shot(grid,prepared,plan,domain,sens,precision)
+    result=_r3_shot(grid,prepared,plan,domain,sens,precision)
+    return (;result.misfit,result.gradient,result.stats)
 end
 
 function _r3_edges(grid,mask,cells)
@@ -394,12 +434,25 @@ value. A zero median strength uses the largest selected strength, or one if all 
 `lambda_strength` and `lambda_tau` weight the same physical spatial-gradient
 penalty per pole. These scales and weights may also be scalars or per-pole lists.
 The default adjoint runs all field updates on `backend`. The optional
-`:enzyme` gradient uses the CPU Float64 implementation.
+`:enzyme` gradient uses the CPU Float64 implementation. With more than one
+Julia thread it runs the shots of one gradient concurrently, as many as fit
+in half of the free memory, and pauses garbage collection while they run.
 
 Return `model`, `eps_inf_est`, `sigma_est`, `x`, `n_iter`, and the
 objective, gradient and line-search histories of the accepted iterates.
 The material mode also returns the final packed physical `gradient` and
 `loss_reg_strength_history` and `loss_reg_tau_history`, each a tuple per iterate.
+
+With `gradient_backend=:enzyme`, `block_size` and `segment_size` set the
+schedule of the reverse sweep as in [`ad_gradient3d`](@ref). By default each
+shot uses the two-level schedule of least memory for its own `nt`. The shots
+of one gradient run concurrently when Julia has several threads. Start Julia
+with `--threads=1,N` for this: with more than one default thread, Enzyme
+generates atomic updates that about double the time of every shot.
+`max_iter` limits the accepted updates and `verbose` prints each iterate.
+`callback` is called as in [`run_fwi_multisource`](@ref). The material mode
+adds `loss_reg_strength` and `loss_reg_tau` to its named tuple. `precision`
+selects `Float32` or `Float64` fields for the objective and the adjoint.
 """
 function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,waveforms,observations,mask;
                    param_type::Symbol=:eps_inf, max_iter::Int=30,
@@ -410,7 +463,8 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
                    strength_scales=nothing,tau_scales=nothing,lambda_strength=nothing,lambda_tau=nothing,
                    shot_weights=ones(length(sources)),backend=nothing,
                    precision::Type=_field_precision(backend),gradient_backend::Symbol=:adjoint,
-                   callback=nothing,verbose::Bool=true)
+                   block_size::Union{Nothing,Integer}=nothing,
+                   segment_size::Union{Nothing,Integer}=nothing,callback=nothing,verbose::Bool=true)
     param_type in (:eps_inf,:sigma,:both,:material) || throw(ArgumentError("unknown 3D parameter type: $param_type"))
     fit_material = param_type === :material
     pole_options = (strength_bounds,tau_bounds,strength_scales,tau_scales,lambda_strength,lambda_tau)
@@ -419,12 +473,16 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     ns>0 && !isempty(receivers) || throw(ArgumentError("a 3D survey requires sources and receivers"))
     length(waveforms)==length(observations)==length(shot_weights)==ns ||
         throw(DimensionMismatch("one waveform, observation and weight are required per shot"))
-    all(w->isfinite(w) && w>=0,shot_weights) && any(>(0),shot_weights) ||
+    all(w->isfinite(Float64(w)) && (w==0 || Float64(w)>0),shot_weights) && any(>(0),shot_weights) ||
         throw(ArgumentError("shot weights must be finite and nonnegative with positive total"))
     precision in (Float32,Float64) || throw(ArgumentError("field precision must be Float32 or Float64"))
     gradient_backend in (:adjoint,:enzyme) || throw(ArgumentError("gradient_backend must be :adjoint or :enzyme"))
     (!isnothing(backend) && !(backend isa KA.CPU) || precision!==Float64) && gradient_backend===:enzyme &&
         throw(ArgumentError("the 3D Enzyme gradient requires CPU Float64"))
+    isnothing(block_size) || (block_size>0 && gradient_backend===:enzyme) ||
+        throw(ArgumentError("block_size is a positive step count for the :enzyme gradient"))
+    isnothing(segment_size) || (!isnothing(block_size) && segment_size>0 && segment_size%block_size==0) ||
+        throw(ArgumentError("segment_size is a positive multiple of an explicit block_size"))
     all(isfinite,(lower_bound,upper_bound,lower_bound_sigma,upper_bound_sigma)) &&
         0<lower_bound<=upper_bound && 0<=lower_bound_sigma<=upper_bound_sigma ||
         throw(ArgumentError("invalid 3D material bounds"))
@@ -458,6 +516,11 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     penalties = _r3_channels(lambda,lambda_sigma,ds.weight,ts.weight)
     x0 = [fields[field][cell] for cell in cells for field in selected]
     plans=[_r3_plan(grid,sources[k],rx[k],waveforms[k],observations[k],bk,precision) for k in 1:ns]
+    # The line search evaluates the accepted objective before its gradient.
+    # A weighted Enzyme shot reuses this residual as the linear receiver seed.
+    seed_cache=[gradient_backend===:enzyme && shot_weights[k]>0 && shot_weights[k]!=1 ?
+                similar(plans[k].observed) : nothing for k in 1:ns]
+    shot_norms=zeros(ns)
     fixed_sens=_r3_pole_sens(grid,initial,cells,bk,precision,false)
     fit_poles = !isempty(strengths)
     adjoint_cells = gradient_backend === :adjoint ? length(cells) : 0
@@ -470,6 +533,9 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     working = DebyeModel3D(fields[1],fields[2];strengths=fit_material ? strengths : initial.strengths,
                            relaxation_times=fit_material ? times : initial.relaxation_times)
     working_fields = _r3_channels(working.eps_inf,working.sigma,working.strengths,working.relaxation_times)
+    # Enzyme shots borrow the most recently returned workspace or build one,
+    # so their number equals the most shots ever differentiated at one time.
+    ad_free,ad_lock = Any[],ReentrantLock()
     function material(x)
         for (slot,field) in pairs(selected)
             view(working_fields[field],cells) .= view(x,slot:stride:length(x))
@@ -479,31 +545,55 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     edges = any(f -> !iszero(penalties[f]),selected) ? _r3_edges(grid,mask,cells) : Tuple{Int,Int,Float64}[]
     zero_poles = map(_ -> 0.0,strengths)
     current = Ref((gradient=Float64[],strengths=zero_poles,times=zero_poles))
+    shot_bytes = Ref(0)
     strength_history, tau_history = typeof(zero_poles)[], typeof(zero_poles)[]
     function evaluate(x,reverse)
         m=material(x)
         use_enzyme = reverse && gradient_backend === :enzyme
-        prepared = use_enzyme ? nothing : _yee3_prepare(grid,m,backend,precision;compact=true)
+        # Every Enzyme shot of one gradient reads the same voxel coefficients.
+        prepared = use_enzyme ? _yee3_prepare(grid,m,nothing,Float64) :
+                                _yee3_prepare(grid,m,backend,precision;compact=true)
         sens = fit_poles && reverse && !use_enzyme ? _r3_pole_sens(grid,m,cells,bk,precision,true) : fixed_sens
-        total=0.0
+        loss_parts=(0.0,0.0)
         g=reverse ? zeros(length(x)) : nothing
+        # Enzyme shots share only read-only inputs, so they can run on separate threads.
+        function enzyme_shot(k)
+            weight=Float64(shot_weights[k])
+            iszero(weight) && return nothing
+            # A shot of unit weight has no stored seeds and forms its own residuals.
+            seeds=seed_cache[k]
+            steps,segment=_ad3_schedule(length(waveforms[k]),block_size,segment_size)
+            borrowed=@lock ad_lock (isempty(ad_free) ? nothing : pop!(ad_free))
+            isnothing(borrowed) && (borrowed=_ad3_workspace(prepared,length(m.strengths)))
+            try
+                return _ad3_gradient(grid,m,sources[k],rx[k],waveforms[k],observations[k],mask,fit_poles,steps,
+                                     seeds,isnothing(seeds) ? 1. : weight,
+                                     isnothing(seeds) ? 0. : _half_square(shot_norms[k]);
+                                     segment_size=segment,workspace=borrowed,prepared)
+            finally
+                @lock ad_lock push!(ad_free,borrowed)
+            end
+        end
+        enzyme_out = use_enzyme ? _concurrent_enzyme_shots(enzyme_shot,findall(!iszero,shot_weights),ns,shot_bytes) : nothing
         for k in 1:ns
-            weight=shot_weights[k]
+            weight=Float64(shot_weights[k])
             iszero(weight) && continue
             out=if use_enzyme
-                ad_gradient3d(grid,m,sources[k],rx[k],waveforms[k],observations[k];mask,pole_gradients=fit_poles)
+                enzyme_out[k]
             else
-                _r3_shot(grid,prepared,plans[k],domain,sens,precision;reverse,workspace)
+                _r3_shot(grid,prepared,plans[k],domain,sens,precision;reverse,workspace,weight,saved_seed=seed_cache[k])
             end
-            total+=weight*out.misfit
+            use_enzyme || (shot_norms[k]=out.residual_norm)
+            loss_parts=_add_receiver_loss(loss_parts,shot_norms[k])
             if reverse
                 shot = out.gradient
                 components = _r3_channels(shot.eps_inf,shot.sigma,shot.strengths,shot.relaxation_times)
                 for (slot,field) in pairs(selected)
-                    view(g,slot:stride:length(x)) .+= weight .* components[field]
+                    view(g,slot:stride:length(x)) .+= components[field]
                 end
             end
         end
+        total=_receiver_loss(loss_parts)
         reg = zeros(length(fields))
         for (slot,field) in pairs(selected)
             reg[field] = _r3_penalty!(g,x,edges,penalties[field],stride,slot)

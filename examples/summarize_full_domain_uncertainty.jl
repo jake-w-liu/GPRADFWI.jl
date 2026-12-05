@@ -1,6 +1,9 @@
 # summarize_full_domain_uncertainty.jl
 # Build a full-domain imperfect-prior summary table from archived convergence CSVs.
 
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("uncertainty summary generation requires Julia 1.12; found Julia $(VERSION)")
+
 using DelimitedFiles
 using Printf
 

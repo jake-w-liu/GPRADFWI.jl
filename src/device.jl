@@ -370,6 +370,12 @@ function run_forward!(backend::KA.Backend, config::FDTDConfig, eps_inf, deps, ta
     return _device_trace(backend,config,dc,src,nothing,nothing,:eps_inf,precision)
 end
 
+"""
+    run_forward_multipole!(backend, config, eps_inf, medium, sigma, waveform; precision)
+
+Multi-pole counterpart of the backend method of [`run_forward!`](@ref), with
+the same device storage, host inputs, returned matrix and `precision` default.
+"""
 function run_forward_multipole!(backend::KA.Backend, config::FDTDConfig, eps_inf,
                                 medium::MultiPoleDebyeMedium, sigma, src; precision::Type=_field_precision(backend))
     dc = _device_coefficients(config,eps_inf,medium,sigma,src)

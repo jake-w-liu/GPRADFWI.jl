@@ -1,16 +1,32 @@
 # Reverse a block of the native spatial loops. At entry the duplicated state
 # carries the terminal cotangent from the following block. The scalar block
 # objective adds the electric and magnetic receiver residuals at their own times.
-function _ad3_block!(state, dc, profiles, g, source, receivers, current, observations, lo, hi)
-    loss = 0.0
+# `amp` and `pol` are the Ampère and pole-recurrence coefficients of the step.
+function _ad3_block!(state, amp, pol, profiles, g, source, receivers, current, observations, lo, hi, loss_parts, seeds)
+    ordinary = tiny = raw_tiny = 0.0
     @inbounds for n in lo:hi
-        _yee3_native_step!(state, dc, profiles, g, source, current[n])
+        _yee3_native_step!(state, amp, pol, profiles, g, source, current[n])
         for r in eachindex(receivers)
-            residual = _yee3_read(state, receivers[r]...) - observations[n,r]
-            loss += residual * residual
+            sample = _yee3_read(state, receivers[r]...)
+            if !isnothing(seeds)
+                ordinary += sample*seeds[n,r]
+                continue
+            end
+            residual = sample - observations[n,r]
+            half = _half_square(residual)
+            if _tiny_residual(residual)
+                # Recover the sum of terms smaller than Float64's subnormal spacing.
+                scaled = residual*0x1p64
+                tiny += _half_square(scaled)
+                raw_tiny += half
+            else
+                ordinary += half
+            end
         end
     end
-    return 0.5 * loss
+    loss_parts[1],loss_parts[2] = ordinary,tiny
+    # The scalar's cotangent is the physical residual, including at subnormal values.
+    return ordinary + raw_tiny
 end
 
 # Contract the local material coefficients with the cotangents accumulated
@@ -46,15 +62,26 @@ function _ad3_material_gradient(model,bars,cells,dt,::Val{Poles}) where Poles
             k = i+(p-1)*n
             (bars.cp[k],bars.c1[k],bars.c0[k],bars.c2[k])
         end
+        magnitude=maximum(abs,ampbars)
+        for b in polebars
+            magnitude=max(magnitude,maximum(abs,b))
+        end
+        # A constitutive cotangent can be subnormal even when dividing by
+        # the material denominator produces a representable physical gradient.
+        shift=0<magnitude<sqrt(floatmin(Float64)) ? exponent(magnitude) : 0
+        if shift!=0
+            ampbars=map(b->ldexp(b,-shift),ampbars)
+            polebars=map(bs->map(b->ldexp(b,-shift),bs),polebars)
+        end
         active = Poles && !isempty(ds)
         derivs, = Enzyme.autodiff(Enzyme.Reverse,_ad3_local_pair,Enzyme.Active,
             Enzyme.Active(_yee3_sample(model.eps_inf,i)),Enzyme.Active(_yee3_sample(model.sigma,i)),
             active ? Enzyme.Active(ds) : Enzyme.Const(ds), active ? Enzyme.Active(ts) : Enzyme.Const(ts),
             Enzyme.Const(dt),Enzyme.Const(ampbars),Enzyme.Const(polebars))
-        ge[j],gs[j] = derivs[1],derivs[2]
+        ge[j],gs[j] = ldexp(derivs[1],shift),ldexp(derivs[2],shift)
         if active
             for p in eachindex(ds)
-                gd[p][j],gt[p][j] = derivs[3][p],derivs[4][p]
+                gd[p][j],gt[p][j] = ldexp(derivs[3][p],shift),ldexp(derivs[4][p],shift)
             end
         end
     end
@@ -63,7 +90,8 @@ end
 
 """
     ad_gradient3d(grid, model, source, receivers, waveform, observations;
-                  mask=trues(size(grid)), pole_gradients=false, block_size)
+                  mask=trues(size(grid)), pole_gradients=false,
+                  block_size=nothing, segment_size=nothing)
 
 Differentiate the complete native Float64 3D Maxwell–Debye time step and
 material coefficient calculation with Enzyme. The objective is half the
@@ -74,20 +102,80 @@ vector for each pole. The latter derivatives are per second. This option
 requires positive relaxation times at selected voxels. A zero-strength pole has
 a one-sided strength derivative and zero relaxation-time derivative.
 
-The forward pass saves block-boundary electric, magnetic, polarization and
-CPML states. The reverse pass replays each preceding block once. The default
-block length is `ceil(Int,sqrt(length(waveform)))`. `stats.checkpoint_bytes`
-counts the persistent saved arrays, excluding Enzyme's temporary tape for one
-block. Sources, receiver sampling and time levels follow [`forward3d`](@ref).
+The reverse sweep differentiates one block of `block_size` time steps at a
+time, from the last block to the first, so Enzyme records the intermediate
+values of one block only.
+
+With an explicit `block_size` and `segment_size=nothing` the forward pass saves
+the electric, magnetic, polarization and CPML state at the start of every
+block, and every time step is computed twice. A `segment_size`, a multiple of
+`block_size`, adds a second level: the forward pass saves the state at the
+start of every segment only, and the reverse sweep recomputes one segment at a
+time to obtain the states at the starts of its blocks. Every time step is then
+computed three times, and `nt/segment_size + segment_size/block_size` states
+are held instead of `nt/block_size`. Both schedules return the same gradient
+bit for bit.
+
+By default the two levels are used with the block and segment lengths of least
+memory, `round(cbrt(nt/13))` steps and about `sqrt(nt*block_size)` steps, for
+the measured record of about 3.6 states per time step.
+
+`stats.checkpoints` counts the states held, and `stats.checkpoint_bytes` their
+payload; Enzyme's record of one block is not included. `stats.replayed_steps`
+counts the time steps computed in addition to the differentiated ones.
+Sources, receiver sampling and time levels follow [`forward3d`](@ref).
 """
 function ad_gradient3d(grid::YeeGrid3D, model::DebyeModel3D, source::YeePoint3D,
                        receivers, waveform, observations; mask=trues(size(grid)),
                        pole_gradients::Bool=false,
-                       block_size::Integer=max(1,ceil(Int,sqrt(length(waveform)))))
+                       block_size::Union{Nothing,Integer}=nothing,
+                       segment_size::Union{Nothing,Integer}=nothing)
+    block,segment = _ad3_schedule(length(waveform),block_size,segment_size)
+    return _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,pole_gradients,
+                         block,nothing,1.,0.;segment_size=segment)
+end
+
+# Block and segment lengths of the reverse sweep. The states held and the
+# record of one block, nt/S + S/B + r*B states for blocks of B steps in
+# segments of S steps, are fewest at B = cbrt(nt/r^2) and S = sqrt(nt*B). The
+# record took r = 3.5 to 3.6 states per step (examples/benchmark_ad3d.jl), so
+# r^2 = 13. A caller that names a block length chooses the levels itself.
+function _ad3_schedule(nt,block_size,segment_size)
+    isnothing(block_size) || return Int(block_size),segment_size
+    isnothing(segment_size) || throw(ArgumentError("segment_size needs an explicit block_size"))
+    block = max(1,round(Int,cbrt(nt/13)))
+    return block,block*max(1,round(Int,sqrt(cld(nt,block))))
+end
+
+# Wavefield, block-boundary copies and shadow arrays of one Enzyme shot
+# gradient. A caller that differentiates many shots keeps one workspace per
+# concurrent shot, so repeated gradients allocate no field-sized arrays.
+# A workspace serves one grid, pole count and coefficient layout.
+function _ad3_workspace(ctx,npoles)
+    state = _yee3_state(ctx.backend,ctx.g,npoles,Float64)
+    dc = ctx.dc
+    return (; layout=(ctx.g.n,ctx.g.p,npoles),state,boundaries=typeof(state)[],
+              state_bar=map(group -> map(zero,group),state),
+              amp_bar=map(zero,(; dc.ca,dc.cb,dc.cp)),pol_bar=map(zero,(; dc.c1,dc.c0,dc.c2)))
+end
+
+# Copy the wavefield into reusable block boundary `b`, created on first use.
+function _ad3_save!(boundaries,b,state)
+    b > length(boundaries) && push!(boundaries,map(group -> map(similar,group),state))
+    _copy_arrays!(boundaries[b],state)
+    return boundaries[b]
+end
+
+# `prepared` shares the voxel coefficients of one model between its shots.
+function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,pole_gradients,
+                       block_size,seeds,weight,survey_loss; segment_size=nothing,workspace=nothing,
+                       prepared=nothing)
     block_size > 0 || throw(ArgumentError("block_size must be positive"))
+    isnothing(segment_size) || (segment_size > 0 && segment_size % block_size == 0) ||
+        throw(ArgumentError("segment_size must be a positive multiple of block_size"))
     cells = _r3_mask_cells(grid,mask)
     src, points = _r3_inputs(grid,source,receivers,waveform,observations)
-    ctx = _yee3_prepare(grid,model,nothing,Float64)
+    ctx = isnothing(prepared) ? _yee3_prepare(grid,model,nothing,Float64) : prepared
     npoles = length(model.strengths)
     if pole_gradients
         for p in 1:npoles, i in cells
@@ -96,40 +184,131 @@ function ad_gradient3d(grid::YeeGrid3D, model::DebyeModel3D, source::YeePoint3D,
     end
     current = _yee3_density(waveform,prod(grid.spacing),Float64)
     observed = Matrix{Float64}(observations)
-    state = _yee3_state(ctx.backend,ctx.g,npoles,Float64)
+    # Permittivity and conductivity enter only ca, cb and cp. The pole
+    # recurrences stay constant unless strengths and times are differentiated.
+    amp = (; ctx.dc.ca,ctx.dc.cb,ctx.dc.cp)
+    pol = (; ctx.dc.c1,ctx.dc.c0,ctx.dc.c2)
+    fresh = isnothing(workspace)
+    (; state,boundaries,state_bar,amp_bar,pol_bar) = fresh ? _ad3_workspace(ctx,npoles) : workspace
+    if !fresh
+        # The step and its reverse index these arrays without bounds checks.
+        workspace.layout == (ctx.g.n,ctx.g.p,npoles) &&
+            map(size,(amp_bar...,pol_bar...)) == map(size,(amp...,pol...)) ||
+            throw(DimensionMismatch("the Enzyme workspace belongs to another grid or model layout"))
+        _yee3_initialize!(state,ctx.g,nothing,true)
+        foreach(group -> foreach(a -> fill!(a,0.0),group),(state_bar...,amp_bar,pol_bar))
+    end
     nt = length(current)
     span = min(block_size,nt)
     nblocks = cld(nt,span)
-    saved = Vector{typeof(state)}(undef,nblocks-1)
-    for b in eachindex(saved)
-        for n in (b-1)*span+1:b*span
-            _yee3_native_step!(state,ctx.dc,ctx.profiles,ctx.g,src,current[n])
+    # Blocks per segment. Without a second level, one segment holds every block.
+    per = isnothing(segment_size) ? nblocks : min(segment_size ÷ span,nblocks)
+    nsegments = cld(nblocks,per)
+    # Outer level: the state at the start of every segment after the first.
+    for s in 1:nsegments-1
+        for n in (s-1)*per*span+1:s*per*span
+            _yee3_native_step!(state,amp,pol,ctx.profiles,ctx.g,src,current[n])
         end
-        saved[b] = b == length(saved) ? state : deepcopy(state)
+        _ad3_save!(boundaries,s,state)
     end
 
-    state_bar = map(group -> map(zero,group),state)
-    bars = map(zero,ctx.dc)
+    pol_arg = pole_gradients ? Enzyme.Duplicated(pol,pol_bar) : Enzyme.Const(pol)
     state_bytes = sum(group -> sum(sizeof,group), state)
-    misfit = 0.0
-    for b in nblocks:-1:1
-        if b == 1
-            _yee3_initialize!(state,ctx.g,nothing,!isempty(saved))
+    ordinary = tiny = 0.0
+    loss_parts = zeros(2)
+    for s in nsegments:-1:1
+        head,tail = (s-1)*per+1,min(s*per,nblocks)
+        # Inner level: the state at the start of every block of the segment
+        # after its first. The last of them stays in the working state, which
+        # already holds the start of the last segment.
+        if head < tail && s < nsegments
+            s == 1 ? _yee3_initialize!(state,ctx.g,nothing,true) : _copy_arrays!(state,boundaries[s-1])
         end
-        start = b == 1 ? state : saved[b-1]
-        _, loss = Enzyme.autodiff(Enzyme.ReverseWithPrimal,_ad3_block!,Enzyme.Active,
-            Enzyme.Duplicated(start,state_bar), Enzyme.Duplicated(ctx.dc,bars),
-            Enzyme.Const(ctx.profiles), Enzyme.Const(ctx.g), Enzyme.Const(src),
-            Enzyme.Const(points), Enzyme.Const(current), Enzyme.Const(observed),
-            Enzyme.Const((b-1)*span+1), Enzyme.Const(min(b*span,nt)))
-        misfit += loss
+        for b in head:tail-1
+            for n in (b-1)*span+1:b*span
+                _yee3_native_step!(state,amp,pol,ctx.profiles,ctx.g,src,current[n])
+            end
+            b < tail-1 && _ad3_save!(boundaries,nsegments+b-head,state)
+        end
+        for b in tail:-1:head
+            # The reverse of a block overwrites its start state, which is not needed again.
+            start = if b > head
+                b == tail ? state : boundaries[nsegments-1+b-head]
+            elseif s == 1
+                _yee3_initialize!(state,ctx.g,nothing,nblocks > 1)
+                state
+            else
+                boundaries[s-1]
+            end
+            Enzyme.autodiff(Enzyme.Reverse,_ad3_block!,Enzyme.Active,
+                Enzyme.Duplicated(start,state_bar), Enzyme.Duplicated(amp,amp_bar), pol_arg,
+                Enzyme.Const(ctx.profiles), Enzyme.Const(ctx.g), Enzyme.Const(src),
+                Enzyme.Const(points), Enzyme.Const(current), Enzyme.Const(observed),
+                Enzyme.Const((b-1)*span+1), Enzyme.Const(min(b*span,nt)), Enzyme.Const(loss_parts),Enzyme.Const(seeds))
+            ordinary += loss_parts[1]
+            tiny += loss_parts[2]
+        end
     end
+    misfit = isnothing(seeds) ? _receiver_loss((ordinary,tiny)) : survey_loss
     isfinite(misfit) || throw(DomainError(misfit,"3D waveform loss exceeds Float64 range"))
+    bars = (; amp_bar...,pol_bar...)
     gradient = _ad3_material_gradient(model,bars,cells,grid.dt,Val(pole_gradients))
+    _r3_rescale_gradient!(gradient,weight,fld(exponent(weight),2))
     fields = (gradient.eps_inf,gradient.sigma,gradient.strengths...,gradient.relaxation_times...)
     all(a -> all(isfinite,a),fields) || throw(DomainError(misfit,"nonfinite 3D material gradient"))
-    stats = (; block_size=span, nblocks, checkpoints=length(saved), state_bytes,
-             checkpoint_bytes=Base.checked_mul(length(saved),state_bytes),
-             replayed_steps=length(saved)*span)
+    # States held: the start of every later segment, the starts of the later
+    # blocks of one segment and, as the last of these, the working state.
+    held = nsegments-1 + per-1
+    stats = (; block_size=span, nblocks, segment_size=min(per*span,nt), nsegments, checkpoints=held, state_bytes,
+             checkpoint_bytes=Base.checked_mul(held,state_bytes),
+             replayed_steps=((nsegments-1)*per + nblocks-nsegments)*span)
     return (; misfit,gradient,stats)
+end
+
+# Largest memory of one Enzyme shot: the states held, the shadow state and
+# shadow coefficients, and Enzyme's record of one block. The record took 3.5 to
+# 3.6 states per time step on single-pole grids of 1.2e5 and 5.1e5 cells
+# (examples/benchmark_ad3d.jl); four states per step bound it here.
+_ad3_shot_bytes(stats) = (stats.checkpoints + 3 + 4*stats.block_size)*stats.state_bytes
+
+# Run `shot(k)` for every index in `active` and return the results in a vector of length `ns`.
+# With several threads the shots run concurrently, but only while the collector is paused: a collection
+# that starts while another thread executes Enzyme-generated code crashed Julia 1.12 with Enzyme 0.13.
+# The first shot runs alone, which completes compilation and gives the memory of one shot. Later
+# shots run in groups that fit in three quarters of the free memory. Every shot has its own shadow
+# arrays, so the shots stay independent on the interactive threads of a process with one default
+# thread, where Enzyme generates no atomic updates (`_shot_pool`).
+function _concurrent_enzyme_shots(shot,active,ns,shot_bytes)
+    pool,threads = _shot_pool()
+    out = Vector{Any}(nothing,ns)
+    queue = collect(active)
+    if shot_bytes[] == 0 && !isempty(queue)
+        k = popfirst!(queue)
+        out[k] = shot(k)
+        shot_bytes[] = _ad3_shot_bytes(out[k].stats)
+    end
+    while !isempty(queue)
+        fits = shot_bytes[] == 0 ? 1 : Sys.free_memory() ÷ 4 * 3 ÷ shot_bytes[]
+        width = Int(min(threads,length(queue),fits))
+        batch = splice!(queue,1:max(width,1))
+        if width < 2
+            for k in batch
+                out[k] = shot(k)
+            end
+            continue
+        end
+        GC.gc()
+        was_enabled = GC.enable(false)
+        try
+            tasks = [Threads.@spawn pool shot(k) for k in batch]
+            # Every shot ends before the collector may run again, also when one of them fails.
+            foreach(t -> (try wait(t) catch end),tasks)
+            for (k,t) in zip(batch,tasks)
+                out[k] = fetch(t)
+            end
+        finally
+            GC.enable(was_enabled)
+        end
+    end
+    return out
 end

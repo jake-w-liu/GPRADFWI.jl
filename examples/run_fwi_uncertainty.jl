@@ -1,14 +1,14 @@
 # run_fwi_uncertainty.jl
 # Reduced-domain uncertainty stress tests for revision item C2.
 
+(VERSION.major, VERSION.minor) == (1, 12) ||
+    error("uncertainty evidence requires Julia 1.12; found Julia $(VERSION)")
+
 if abspath(PROGRAM_FILE) == @__FILE__
     using Pkg
     Pkg.activate(joinpath(@__DIR__, ".."))
     Pkg.instantiate()
 end
-
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("uncertainty evidence requires Julia 1.12; found Julia $(VERSION)")
 
 using DelimitedFiles
 using Printf
@@ -21,6 +21,35 @@ include(joinpath(@__DIR__, "revision_reduced_common.jl"))
 const DATADIR = get(
     ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
 mkpath(DATADIR)
+
+function save_environment_csv(path::String, ctx)
+    config = first(ctx.configs)
+    all(candidate -> candidate.nt == config.nt &&
+                     candidate.dt == config.dt &&
+                     candidate.source.fc == config.source.fc &&
+                     candidate.source.t0 == config.source.t0,
+        ctx.configs) || error("reduced-domain source configurations disagree")
+
+    open(path, "w") do io
+        write(io, "metadata_key,metadata_value\n")
+        @printf(io, "mode,uncertainty\n")
+        @printf(io, "julia_version,%s\n", string(VERSION))
+        @printf(io, "threads,%d\n", Threads.nthreads())
+        @printf(io, "nx,%d\n", ctx.nx)
+        @printf(io, "ny,%d\n", ctx.ny)
+        @printf(io, "nt,%d\n", config.nt)
+        @printf(io, "n_sources,%d\n", length(ctx.configs))
+        @printf(io, "n_parameters,%d\n", ctx.n_params)
+        @printf(io, "fc_hz,%.17g\n", config.source.fc)
+        @printf(io, "dt_s,%.17g\n", config.dt)
+        @printf(io, "source_peak_s,%.17g\n", config.source.t0)
+        @printf(io, "target_depth_m,%.17g\n", ctx.target_depth_m)
+        @printf(io, "propagation_eps_r,%.17g\n", ctx.propagation_eps_r)
+        @printf(io, "last_sample_s,%.17g\n", ctx.last_sample_s)
+        @printf(io, "required_capture_s,%.17g\n", ctx.required_capture_s)
+    end
+    return path
+end
 
 function main()
     Random.seed!(20260303)
@@ -130,6 +159,9 @@ function main()
     end
 
     println("\nSaved: $summary_file")
+    environment_file = joinpath(DATADIR, "fwi_uncertainty_environment.csv")
+    save_environment_csv(environment_file, ctx)
+    println("Saved: $environment_file")
     println("\n=== Uncertainty stress tests complete ===")
 end
 

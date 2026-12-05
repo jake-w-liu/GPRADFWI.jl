@@ -310,6 +310,14 @@ Each source position has its own FDTDConfig and observed data. The total misfit
 is the sum over all sources, and gradients are accumulated per-source to keep
 peak memory at single-source level.
 
+When Julia has several threads, the forward solves of an objective evaluation
+and the shots of the `:adjoint` gradient run concurrently on the processor,
+with results equal to those of one thread. The shots of the reverse-mode
+gradients run one after another. Start Julia with `--threads=1,N` to combine
+the two: Enzyme generates slower, atomic updates in a process with more than
+one default thread, and the concurrent shots then use the `N` interactive
+threads.
+
 # Arguments
 - `configs`: vector of FDTDConfig (one per source position)
 - `obs_datas`: vector of observed data matrices (nt × nrx each)
@@ -527,6 +535,7 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                 reg_sigma=loss_reg_sigma)
     end
 
+    scratch = Any[]  # block boundaries and shadows shared by all shots
     function data_gradient(x)
         if gradient_backend === :finite_difference
             if precision === Float32
@@ -540,18 +549,23 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
             return survey(x, true).gradient
         end
         g = zeros(length(x))
+        shot(k) = (x, configs[k], obs_datas[k], src_waveforms[k], eps_inf_init, deps_map, tau_map,
+                   sigma_init, param_mask, param_type)
+        if gradient_backend === :adjoint
+            # The shots share only inputs that they read. Their sum keeps the shot order.
+            for part in _map_shots(k -> hand_adjoint_gradient(shot(k)...), length(configs))
+                g .+= part
+            end
+            return g
+        end
         for k in eachindex(configs)
-            config, obs, src = configs[k], obs_datas[k], src_waveforms[k]
-            args = (x, config, obs, src, eps_inf_init, deps_map, tau_map, sigma_init,
-                    param_mask, param_type)
+            args = shot(k)
             if gradient_backend === :enzyme
                 Enzyme.autodiff(Enzyme.Reverse, forward_misfit, Enzyme.Active,
                                 Enzyme.Duplicated(x, g), Enzyme.Const.(Base.tail(args))...)
-            elseif gradient_backend === :checkpointed
-                steps = isnothing(block_size) ? ceil(Int, sqrt(config.nt)) : block_size
-                g .+= checkpointed_gradient(args...; block_size=steps).gradient
             else
-                g .+= hand_adjoint_gradient(args...)
+                steps = isnothing(block_size) ? ceil(Int, sqrt(configs[k].nt)) : block_size
+                g .+= checkpointed_gradient(args...; block_size=steps, scratch).gradient
             end
         end
         return g

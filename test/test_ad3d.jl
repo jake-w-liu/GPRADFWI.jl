@@ -55,6 +55,45 @@ using Test, LinearAlgebra, GPRADFWI
     check(entire.gradient.eps_inf,r.gradient.eps_inf)
     @test isempty(entire.gradient.strengths)
     @test_throws ArgumentError ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=0)
+
+    # A second level changes which states are held, not what is differentiated:
+    # the gradient equals that of the same blocks bit for bit. The 37 steps form
+    # 13 blocks of 3; segments of 4 blocks leave a last segment of one block.
+    same(a,b) = (@test a.misfit == b.misfit;
+                 @test all(map(isequal,(a.gradient.eps_inf,a.gradient.sigma,a.gradient.strengths...,a.gradient.relaxation_times...),
+                               (b.gradient.eps_inf,b.gradient.sigma,b.gradient.strengths...,b.gradient.relaxation_times...))))
+    one = ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=3,pole_gradients=true)
+    two = ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=3,segment_size=12,pole_gradients=true)
+    same(two,one)
+    foreach(check,two.gradient.strengths,ref.gradient.strengths)
+    foreach(check,two.gradient.relaxation_times,ref.gradient.relaxation_times)
+    @test (one.stats.nblocks,one.stats.nsegments,one.stats.checkpoints,one.stats.replayed_steps) == (13,1,12,36)
+    @test (two.stats.nblocks,two.stats.nsegments,two.stats.segment_size,two.stats.checkpoints) == (13,4,12,6)
+    # The outer pass computes three segments, and each segment its blocks but the last.
+    @test two.stats.replayed_steps == 3*12 + (13-4)*3
+    @test two.stats.checkpoint_bytes == 6*two.stats.state_bytes
+    # Segments of two blocks with a last block of two steps, one block per
+    # segment, a last segment of a single step, and one segment for all blocks.
+    for (block,segment,nsegments,held) in ((5,10,4,4),(8,8,5,4),(2,36,2,18),(8,64,1,4))
+        plain = ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=block)
+        nested = ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=block,segment_size=segment)
+        same(nested,plain)
+        check(nested.gradient.eps_inf,ref.gradient.eps_inf)
+        check(nested.gradient.sigma,ref.gradient.sigma)
+        @test (nested.stats.nsegments,nested.stats.checkpoints) == (nsegments,held)
+    end
+    @test_throws ArgumentError ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=3,segment_size=0)
+    @test_throws ArgumentError ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=3,segment_size=7)
+    # Without a block length the schedule of least memory is used: for 37 steps,
+    # blocks of round(cbrt(37/13)) = 1 step in segments of round(sqrt(37)) = 6.
+    automatic = ad_gradient3d(grid,model,source,rx,wave,obs;mask)
+    same(automatic,ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=1,segment_size=6))
+    @test (automatic.stats.block_size,automatic.stats.segment_size,automatic.stats.nsegments) == (1,6,7)
+    @test GPRADFWI._ad3_schedule(560,nothing,nothing) == (4,48)
+    @test GPRADFWI._ad3_schedule(1312,nothing,nothing) == (5,80)
+    @test GPRADFWI._ad3_schedule(1,nothing,nothing) == (1,1)
+    @test GPRADFWI._ad3_schedule(560,24,nothing) == (24,nothing)
+    @test_throws ArgumentError ad_gradient3d(grid,model,source,rx,wave,obs;mask,segment_size=6)
     @test_throws DomainError ad_gradient3d(grid,model,source,[source],[1e-6],fill(1e200,1,1);mask)
 
     # The optimizer must receive the same physical gradient through either backend.
@@ -68,6 +107,18 @@ using Test, LinearAlgebra, GPRADFWI
         fitted_obs = forward3d(grid,fit.model,source,rx,wave)
         @test last(fit.loss_history) ≈ 0.5sum(abs2,fitted_obs-obs) rtol=5e-13
     end
+
+    # Both schedules lead the optimizer to the same model.
+    schedules = map((nothing,12)) do segment_size
+        run_fwi3d(grid,model,[source],rx,[wave],[obs],mask;param_type=:both,gradient_backend=:enzyme,
+                  block_size=3,segment_size,max_iter=2,verbose=false)
+    end
+    @test schedules[1].x == schedules[2].x
+    @test schedules[1].n_iter == 2
+    @test_throws ArgumentError run_fwi3d(grid,model,[source],rx,[wave],[obs],mask;gradient_backend=:enzyme,
+                                         segment_size=12,max_iter=1,verbose=false)
+    @test_throws ArgumentError run_fwi3d(grid,model,[source],rx,[wave],[obs],mask;gradient_backend=:enzyme,
+                                         block_size=3,segment_size=8,max_iter=1,verbose=false)
 
     # One time step yields an analytic current-to-field derivative, including
     # the nondispersive empty tuple and the instantaneous pole limit.
@@ -98,6 +149,27 @@ using Test, LinearAlgebra, GPRADFWI
         for f in (gradient3d,ad_gradient3d)
             result = f(grid,m,source,[source],w,data;mask=local_mask,pole_gradients=true)
             @test only(only(result.gradient.relaxation_times)) ≈ analytic rtol=2e-13
+        end
+    end
+end
+# This uses a zero source to give analytically zero material gradients while
+# retaining large or tiny nonzero data residuals in a finite physical loss.
+@testset "3D half-squared residual across Float64 scales" begin
+    g=YeeGrid3D(4,4,4;spacing=.01)
+    p=YeePoint3D(2,2,2,:Ey)
+    m=DebyeModel3D(2.5,0.)
+    mask=falses(size(g)); mask[2,2,2]=true
+    for (datum,nt) in ((1.5e154,1),(1e-162,101))
+        data=fill(datum,nt,1); wave=zeros(nt)
+        expected=Float64(big(nt)*big(datum)^2/2)
+        @test expected>0 && isfinite(expected)
+        ref=gradient3d(g,m,p,[p],wave,data;mask)
+        @test ref.misfit ≈ expected rtol=3eps() atol=0
+        @test iszero(only(ref.gradient.eps_inf)) && iszero(only(ref.gradient.sigma))
+        for span in unique((1,7,nt))
+            r=ad_gradient3d(g,m,p,[p],wave,data;mask,block_size=span)
+            @test r.misfit ≈ expected rtol=3eps() atol=0
+            @test r.gradient==ref.gradient
         end
     end
 end

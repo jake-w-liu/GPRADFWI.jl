@@ -1,0 +1,28 @@
+# Child process of test_enzyme_shot_threads3d.jl: a small 3D inversion driven
+# by the Enzyme gradient on three threads, compared with the hand adjoint. The
+# three threads are default threads (`--threads=3`) or, with one default
+# thread, interactive threads (`--threads=1,3`).
+using GPRADFWI
+GPRADFWI._shot_pool()[2] == 3 || error("this script needs three threads for the shots")
+println("shot pool ", GPRADFWI._shot_pool()[1])
+n = (22, 20, 18)
+grid = YeeGrid3D(n...; spacing=0.02, npml=4)
+model(e) = DebyeModel3D(e, fill(0.005, n); strengths=(fill(2.0, n),), relaxation_times=(fill(0.3e-9, n),))
+host = model(fill(4.0, n))
+e = fill(4.0, n)
+e[10:13, 9:12, 9:11] .= 9.0
+truth = model(e)
+window = falses(n)
+window[8:15, 7:14, 8:13] .= true
+sources = [YeePoint3D(i, j, 6, c) for (i, j, c) in ((8, 8, :Ey), (15, 13, :Ex), (11, 10, :Ey), (8, 13, :Ex))]
+receivers = [YeePoint3D(i, j, 6, c) for i in 7:3:16 for j in 7:3:14 for c in (:Ex, :Ey)]
+t = ((1:60) .- 0.5) .* grid.dt
+a = (pi * 400e6 .* (t .- 1.5 / 400e6)) .^ 2
+waves = fill(1e-3 .* (1 .- 2 .* a) .* exp.(-a), length(sources))
+observed = forward3d_survey(grid, truth, sources, fill(receivers, length(sources)), waves)
+# Four shots: after the two serial shots of the first gradient, every gradient runs three concurrently.
+fit(kind) = run_fwi3d(grid, host, sources, receivers, waves, observed, window;
+                      max_iter=3, gradient_backend=kind, verbose=false)
+ad, adjoint = fit(:enzyme), fit(:adjoint)
+println("misfit reduction ", last(ad.loss_data_history) / first(ad.loss_data_history))
+println("model difference ", maximum(abs, ad.eps_inf_est .- adjoint.eps_inf_est))
