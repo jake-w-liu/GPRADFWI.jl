@@ -172,7 +172,72 @@ function pairs_for(folder,case,device,bits,threads,repeats,nt,cells,python,machi
     return rows
 end
 
+# Compare the CUDA samples from two runs of this driver on the same device.
+# Revisions identify the committed forward source; the blob hashes refer to
+# the exact contents of src/yee3d.jl, independently of unrelated working files.
+# The normalized speedup divides each Julia median by its campaign's gprMax
+# median before comparing revisions, accounting for changes in reference speed.
+function cuda_trials(path)
+    lines=readlines(path)
+    names=split(first(lines),',')
+    rows=Dict{Tuple{String,String,String},Dict{String,String}}()
+    for line in lines[2:end]
+        row=Dict{String,String}(zip(names,split(line,',')))
+        row["backend"]=="cuda" && row["threads"]=="1" || continue
+        samples=parse.(Float64,split(row["trial_loop_s"],'|'))
+        (length(samples)==parse(Int,row["repetitions"])==5 && all(t->isfinite(t)&&t>0,samples) &&
+         median(samples)==parse(Float64,row["median_loop_s"]) && minimum(samples)==parse(Float64,row["min_loop_s"]) &&
+         maximum(samples)==parse(Float64,row["max_loop_s"])) || error("inconsistent raw timings in $path")
+        key=(row["case"],row["precision_bits"],row["solver"])
+        haskey(rows,key) && error("duplicate CUDA case in $path")
+        rows[key]=row
+    end
+    return rows
+end
+
+function compare_revisions(before,after,outfile,old_revision,new_revision)
+    old,new=cuda_trials(before),cuda_trials(after)
+    cases=("ohmic_pec","debye_cpml","layered_debye_cpml")
+    expected=Set((case,bits,solver) for case in cases for bits in ("32","64") for solver in ("gprMax","GPRADFWI"))
+    Set(keys(old))==Set(keys(new))==expected || error("expected six complete CUDA solver pairs in each run")
+    repodir=dirname(@__DIR__)
+    hash(ref)=strip(read(`git -C $repodir rev-parse --verify $ref`,String))
+    old_rev,new_rev=map(ref->hash(string(ref,"^{commit}")),(old_revision,new_revision))
+    old_blob,new_blob=map(ref->hash(string(ref,":src/yee3d.jl")),(old_rev,new_rev))
+    same=("case","backend","threads","precision_bits","gprmax_version","julia_version","cells_x","cells_y","cells_z",
+          "spacing_m","npml","dt_s","steps","receiver_channels","repetitions","resolved_channels")
+    header=(same...,"old_forward_revision","old_yee3d_git_blob","new_forward_revision","new_yee3d_git_blob",
+            "old_julia_median_s","new_julia_median_s","old_julia_trials_s","new_julia_trials_s",
+            "old_gprmax_median_s","new_gprmax_median_s","old_gprmax_trials_s","new_gprmax_trials_s",
+            "old_worst_channel_relative_l2","new_worst_channel_relative_l2","julia_speedup","speedup_normalized_to_gprmax")
+    rows=String[]
+    for case in cases, bits in ("32","64")
+        a,b=old[(case,bits,"GPRADFWI")],new[(case,bits,"GPRADFWI")]
+        c,d=old[(case,bits,"gprMax")],new[(case,bits,"gprMax")]
+        all(k->a[k]==b[k]==c[k]==d[k],same) || error("geometry, clocks, precision or recording changed for $case, $bits")
+        for k in ("gpu_model","cpu_model","operating_system","julia_cuda_version","pycuda_version","cuda_driver_api_version")
+            haskey(a,k) && haskey(b,k) && a[k]!=b[k] && error("$k changed between benchmark runs")
+        end
+        gettime(r)=parse(Float64,r["median_loop_s"])
+        ratio=gettime(a)/gettime(b)
+        calibrated=ratio*gettime(d)/gettime(c)
+        values=([a[k] for k in same]...,old_rev,old_blob,new_rev,new_blob,a["median_loop_s"],b["median_loop_s"],
+                a["trial_loop_s"],b["trial_loop_s"],c["median_loop_s"],d["median_loop_s"],c["trial_loop_s"],d["trial_loop_s"],
+                a["worst_resolved_channel_relative_l2"],b["worst_resolved_channel_relative_l2"],ratio,calibrated)
+        push!(rows,join(values,','))
+    end
+    mkpath(dirname(abspath(outfile)))
+    open(outfile,"w") do io
+        println(io,join(header,','))
+        foreach(row->println(io,row),rows)
+    end
+end
+
 function main(args)
+    if !isempty(args) && args[1]=="--history"
+        length(args)==6 || error("usage: --history BEFORE.csv AFTER.csv OUT.csv OLD_REVISION NEW_REVISION")
+        return compare_revisions(args[2:end]...)
+    end
     if !isempty(args) && args[1]=="--worker"
         folder,case,device=args[2:4]
         bits,threads,reps,nt=parse.(Int,args[5:8])
