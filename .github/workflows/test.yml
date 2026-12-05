@@ -18,6 +18,11 @@ jobs:
       - uses: julia-actions/cache@v2
       - run: julia --startup-file=no --project=. -e "using Pkg; Pkg.instantiate(); Pkg.test()"
       - run: julia --startup-file=no --project=. examples/experiments.jl
+      - name: Build the README examples and public API reference
+        if: runner.os == 'Linux'
+        env:
+          DOCUMENTER_DEPLOY: 'false'
+        run: julia --startup-file=no --project=docs docs/make.jl
       - name: Replay the published conductivity fits and profiles
         if: runner.os == 'Linux'
         shell: bash
@@ -29,6 +34,15 @@ jobs:
           diff benchmarks/results/dispersive_joint_acquisition.csv "$replay/dispersive_joint_acquisition.csv"
           diff benchmarks/results/dispersive_joint_profiles.csv "$replay/dispersive_joint_profiles.csv"
           diff <(cut -d, -f1,2 benchmarks/results/dispersive_joint_results.csv) <(cut -d, -f1,2 "$replay/dispersive_joint_results.csv")
+      - name: Replay the 3D material fits on held-out transmitters
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          replay="$RUNNER_TEMP/inversion3d"
+          mkdir -p "$replay"
+          unzip -q benchmarks/results/inversion3d_models.zip -d "$replay"
+          diff benchmarks/results/inversion3d.csv "$replay/inversion3d.csv"
+          julia --startup-file=no --threads=2 --project=. examples/run_inversion3d.jl "$replay" cpu replay
       - name: Test Float32 kernels when the macOS runner exposes a Metal device
         if: runner.os == 'macOS'
         shell: julia --startup-file=no {0}
