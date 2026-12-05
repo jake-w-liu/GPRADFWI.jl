@@ -89,10 +89,7 @@ function trace_errors(values,reference)
 end
 
 function timed_shot!(ctx,state,src,density,record)
-    for n in eachindex(density)
-        GPRADFWI._yee3_step!(ctx,state,src,density[n],record,n)
-    end
-    GPRADFWI.KA.synchronize(ctx.backend)
+    GPRADFWI._yee3_record_shot!(ctx,state,src,density,record)
     # gprMax's timed finalisation returns the receiver arrays to host memory.
     return record.values isa Matrix ? record.values : Array(record.values)
 end
