@@ -1,4 +1,4 @@
-# julia --project=. examples/run_inversion3d.jl OUTPUT [cpu|cuda|metal] [all|field|material|support|geometry|resume_geometry|assemble|replay]
+# julia --project=. examples/run_inversion3d.jl OUTPUT [cpu|cuda|metal] [all|field|material|support|geometry|assemble|replay]
 # Noise-free, staggered 3D electric-dipole data for a bounded tilted inclusion
 # in a known layered host. The vertical validation source orientation is absent
 # from training. Geometry fits use a compact ellipsoid prior followed by free
@@ -162,7 +162,7 @@ function voxel_mixture(host,cells,q,p)
                        relaxation_times=(values[3],host.relaxation_times[2]))
 end
 
-function fit_geometry(grid,host,mask,image,tr,observed,baseline,weights;backend=nothing,restart=nothing)
+function fit_geometry(grid,host,mask,image,tr,observed,baseline,weights;backend=nothing)
     cells=findall(mask); ratio=grid.spacing./grid.spacing[1]
     points=[ntuple(j->I[j]*ratio[j],3) for I in cells]
     waves(m)=forward3d_survey(grid,m,tr.sources,tr.receivers,tr.waves;backend)
@@ -186,34 +186,26 @@ function fit_geometry(grid,host,mask,image,tr,observed,baseline,weights;backend=
     end
     # The training waveforms select between the leading positive and negative
     # connected image anomalies. Test shots and the synthetic truth are unavailable here.
-    if isnothing(restart)
-        seeds=image_seeds(grid,mask,image,host.eps_inf)
-        winner=Float64[]; best=Inf
-        for (k,seed) in pairs(seeds)
-            shape=clamp.(seed[1:9],shape_lo,shape_hi)
-            q=occupancy(shape,1.2)
-            init=clamp.(vcat(seed[10],hostvalues[2:4]),lo,hi)
-            prop,hist=TraceFit.fit_traces(z->predict(q,z),data,init,sc,lo,hi;max_iter=4,ridge=1e-4,h=step)
-            record!("seed_$k",hist)
-            if last(hist)<best
-                winner,best=vcat(shape,prop),last(hist)
-            end
+    seeds=image_seeds(grid,mask,image,host.eps_inf)
+    winner=Float64[]; best=Inf
+    for (k,seed) in pairs(seeds)
+        shape=clamp.(seed[1:9],shape_lo,shape_hi)
+        q=occupancy(shape,1.2)
+        init=clamp.(vcat(seed[10],hostvalues[2:4]),lo,hi)
+        prop,hist=TraceFit.fit_traces(z->predict(q,z),data,init,sc,lo,hi;max_iter=4,ridge=1e-4,h=step)
+        record!("seed_$k",hist)
+        if last(hist)<best
+            winner,best=vcat(shape,prop),last(hist)
         end
-        isempty(winner) && error("no waveform-supported image candidate")
-        initial=copy(winner)
-        scale=vcat(fill(3.,3),fill(2.,3),fill(.2,3),sc)
-        for width in (1.2,.55,.22)
-            f=p->predict(occupancy(p,width),Tuple(p[10:13]))
-            winner,hist=TraceFit.fit_traces(f,data,winner,scale,vcat(shape_lo,lo),vcat(shape_hi,hi);
-                                             max_iter=6,ridge=1e-4,h=step)
-            record!("width_$width",hist)
-        end
-    else
-        initial=restart.initial
-        q=occupancy(restart.geometry,.22)
-        prop,hist=TraceFit.fit_traces(z->predict(q,z),data,hostvalues,sc,lo,hi;max_iter=22,ridge=1e-4,h=step)
-        winner=vcat(restart.geometry,prop)
-        record!("resumed_smooth_material",hist)
+    end
+    isempty(winner) && error("no waveform-supported image candidate")
+    initial=copy(winner)
+    scale=vcat(fill(3.,3),fill(2.,3),fill(.2,3),sc)
+    for width in (1.2,.55,.22)
+        f=p->predict(occupancy(p,width),Tuple(p[10:13]))
+        winner,hist=TraceFit.fit_traces(f,data,winner,scale,vcat(shape_lo,lo),vcat(shape_hi,hi);
+                                         max_iter=6,ridge=1e-4,h=step)
+        record!("width_$width",hist)
     end
     distance=distances(points,winner)
     supports=filter(any,[distance.>=cut for cut in (-.35,-.15,0.,.15,.35)])
@@ -261,8 +253,8 @@ function fit_geometry(grid,host,mask,image,tr,observed,baseline,weights;backend=
 end
 
 function generate(dir;backend=nothing,selection="all")
-    selection in ("field","material","support","geometry","resume_geometry","all") ||
-        throw(ArgumentError("choose all, field, material, geometry, resume_geometry or support"))
+    selection in ("field","material","support","geometry","all") ||
+        throw(ArgumentError("choose all, field, material, geometry or support"))
     mkpath(dir)
     ctx=problem()
     host=ctx.host
@@ -378,21 +370,11 @@ function generate(dir;backend=nothing,selection="all")
             score(name,expand(fit),1:3,true,rank,rank==length(active) ? first(s)/last(s) : Inf,ctx.true_support)
         end
     end
-    if selection in ("geometry","resume_geometry","all")
-        shape_file=joinpath(dir,"inversion3d_fitted_geometry_shape.csv")
-        restart=if selection=="resume_geometry"
-            previous=rows_from_csv(shape_file)
-            (;initial=parse.(Float64,getproperty.(previous,:initial)),geometry=parse.(Float64,getproperty.(previous,:estimate)))
-        else
-            nothing
-        end
-        r=fit_geometry(ctx.grid,host,ctx.mask,seed_image,tr,train,baseline,weights;backend,restart)
-        history_file=isnothing(restart) ? "inversion3d_fitted_geometry_four_properties_history.csv" :
-                                         "inversion3d_fitted_geometry_four_properties_resume_history.csv"
-        csv(joinpath(dir,history_file),r.history)
-        names=("center_x","center_y","center_z","radius_x","radius_y","radius_z","shear_yx","shear_zx","shear_zy")
-        csv(shape_file,
-            [(;coordinate=names[i],initial=r.initial[i],estimate=r.geometry[i]) for i in eachindex(names)])
+    if selection in ("geometry","all")
+        r=fit_geometry(ctx.grid,host,ctx.mask,seed_image,tr,train,baseline,weights;backend)
+        csv(joinpath(dir,"inversion3d_fitted_geometry_four_properties_history.csv"),r.history)
+        csv(joinpath(dir,"inversion3d_fitted_geometry_shape.csv"),
+            [(;coordinate=name,initial=r.initial[i],estimate=r.geometry[i]) for (i,name) in pairs(SHAPE_COORDINATES)])
         score("fitted_geometry_four_properties",r.model,1:3,false,r.rank,r.condition,r.support)
     end
     return rows
@@ -406,6 +388,40 @@ end
 
 const CASES=("cellwise_host_poles","cellwise_oracle_poles","cellwise_four_properties",
              "support_host_poles","support_four_properties","fitted_geometry_four_properties")
+const SHAPE_COORDINATES=("center_x","center_y","center_z","radius_x","radius_y","radius_z","shear_yx","shear_zx","shear_zy")
+
+function validate_replay_setup(ctx,row)
+    case=row.case
+    case in CASES || error("unknown 3D inversion case $case")
+    known_support=case in ("support_host_poles","support_four_properties")
+    bands=case in ("cellwise_host_poles","cellwise_oracle_poles") ? (2:2) : eachindex(ctx.frequencies)
+    spatial=known_support ? "true_support" : (case=="fitted_geometry_four_properties" ? "ellipsoid_then_free_boundary" : "voxel_search_box")
+    first_pole=case=="cellwise_oracle_poles" ? "specified_true_3d_map" :
+               (case in ("support_host_poles","cellwise_host_poles") ? "specified_host" : "fitted")
+    labels=(;supplied_target_support=string(known_support),spatial_prior=spatial,
+            first_pole,second_pole="specified_host",scoring_precision="Float64",
+            fitted_frequencies_hz=join(round.(Int,ctx.frequencies[bands]),'+'))
+    for (key,value) in pairs(labels)
+        getproperty(row,key)==value || error("incorrect $case metadata $key")
+    end
+    counts=(;nx=ctx.grid.nx,ny=ctx.grid.ny,nz=ctx.grid.nz,npoles=length(ctx.host.strengths),
+            training_positions=length(ctx.train),heldout_positions=length(ctx.held),
+            search_voxels=count(ctx.mask),target_voxels=count(ctx.true_support),
+            receivers_per_shot=length(ctx.receivers),fitted_gathers=length(ctx.train)*length(bands))
+    for (key,value) in pairs(counts)
+        parse(Int,getproperty(row,key))==value || error("incorrect $case metadata $key")
+    end
+    eps_target,strength,tau,sigma_target=ctx.foreground
+    truths=(;dx_m=ctx.grid.spacing[1],dy_m=ctx.grid.spacing[2],dz_m=ctx.grid.spacing[3],dt_s=ctx.grid.dt,
+            true_eps_contrast=mean(eps_target .- ctx.host.eps_inf[ctx.true_support]),
+            true_sigma_contrast_Spm=mean(sigma_target .- ctx.host.sigma[ctx.true_support]),
+            true_target_eps=eps_target,true_target_strength=strength,true_target_tau_ns=1e9*tau,true_target_sigma_Spm=sigma_target)
+    for (key,value) in pairs(truths)
+        isapprox(parse(Float64,getproperty(row,key)),value;rtol=32eps(Float64),atol=0) ||
+            error("incorrect $case metadata $key")
+    end
+    return bands
+end
 
 function replay(dir;assemble=false)
     recorded=map(CASES) do case
@@ -427,16 +443,18 @@ function replay(dir;assemble=false)
         end
     end
     shape=rows_from_csv(joinpath(dir,"inversion3d_fitted_geometry_shape.csv"))
-    length(shape)==9 && all(r->isfinite(parse(Float64,r.initial)) && isfinite(parse(Float64,r.estimate)),shape) ||
+    Tuple(getproperty.(shape,:coordinate))==SHAPE_COORDINATES &&
+        all(r->isfinite(parse(Float64,r.initial)) && isfinite(parse(Float64,r.estimate)),shape) ||
         error("missing or invalid 3D contour coordinates")
     ctx=problem(); host=ctx.host; reference=inclusion(ctx,ctx.foreground;fit_poles=true)
+    fitted_bands=map(row->validate_replay_setup(ctx,row),recorded)
     tr=acquisition(ctx,ctx.train); te=acquisition(ctx,ctx.held)
     train,train_bg=apply(ctx,tr,reference),apply(ctx,tr,host)
     held,held_bg=apply(ctx,te,reference),apply(ctx,te,host)
     # Preserve rank/condition from the original trace-Jacobian calculation.
     # Recompute waveform scores directly from the stored voxel fields.
     table=NamedTuple[]
-    for (case,row) in zip(CASES,recorded)
+    for (case,row,indices) in zip(CASES,recorded,fitted_bands)
         mrows=rows_from_csv(joinpath(dir,"inversion3d_$(case)_map.csv"))
         seen=falses(size(ctx.mask)); support=falses(size(ctx.mask))
         e,s,d1,d2,t1,t2=map(copy,(host.eps_inf,host.sigma,host.strengths...,host.relaxation_times...))
@@ -454,21 +472,17 @@ function replay(dir;assemble=false)
         end
         seen==ctx.mask || error("incomplete 3D model")
         d2==host.strengths[2] && t2==host.relaxation_times[2] || error("the specified fixed second pole changed in $case")
+        if row.first_pole!="fitted"
+            fixed=row.first_pole=="specified_host" ? host : reference
+            d1==fixed.strengths[1] && t1==fixed.relaxation_times[1] || error("the specified fixed first pole changed in $case")
+        end
         m=DebyeModel3D(e,s;strengths=(d1,d2),relaxation_times=(t1,t2))
         trpred=apply(ctx,tr,m); tepred=apply(ctx,te,m)
         errors(pred,obs,bg,bands)=[sum(k->sum(abs2,pred[k]-obs[k]),b)/sum(k->sum(abs2,obs[k]-bg[k]),b) for b in bands]
         trainerr=errors(trpred,train,train_bg,tr.bands); testerr=errors(tepred,held,held_bg,te.bands)
         vertical=findall(s->s.component===:Ez,te.sources)
-        fitfreq=parse.(Int,split(row.fitted_frequencies_hz,'+'))
-        indices=findall(f->round(Int,f) in fitfreq,ctx.frequencies)
         check(key,value)=isapprox(parse(Float64,getproperty(row,key)),value;rtol=2e-8,atol=1e-9) ||
                          error("$case $key disagrees with native replay")
-        for (key,value) in ((:nx,ctx.grid.nx),(:ny,ctx.grid.ny),(:nz,ctx.grid.nz),(:npoles,2),
-                            (:training_positions,length(ctx.train)),(:heldout_positions,length(ctx.held)),
-                            (:search_voxels,count(ctx.mask)),(:target_voxels,count(ctx.true_support)),
-                            (:receivers_per_shot,length(ctx.receivers)),(:fitted_gathers,length(ctx.train)*length(indices)))
-            parse(Int,getproperty(row,key))==value || error("incorrect $case metadata $key")
-        end
         check(:fitted_train_relative,sqrt(mean(trainerr[indices])))
         check(:all_band_train_relative,sqrt(mean(trainerr)))
         check(:heldout_relative,sqrt(mean(testerr)))
