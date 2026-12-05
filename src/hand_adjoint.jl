@@ -194,7 +194,7 @@ function run_forward_hand_tape(config::FDTDConfig,
         end
     end
 
-    return rec, tape
+    return _checked_wavefield(rec), tape
 end
 
 # At fixed incoming fields the discrete Ampère equation gives
@@ -215,7 +215,7 @@ function _hand_forward_traces(config, dc, source, cells)
             synthetic[n, r] = state.Ez[config.rx_ix[r], config.rx_iy[r]]
         end
     end
-    return synthetic, traces
+    return _checked_wavefield(synthetic), traces
 end
 
 # Transpose the constitutive, curl, and CPML updates in place. Each CPML
@@ -326,7 +326,7 @@ function _hand_pullback(config, dc, residual, traces, cells, param_type)
         end
         _hand_reverse_step!(adjoint, dc, cp, config, inverse_spacings)
     end
-    return gradient
+    return _checked_material_gradient(gradient)
 end
 
 """
@@ -365,11 +365,11 @@ function hand_adjoint_gradient(config::FDTDConfig, obs::Matrix{Float64},
         gradient_map = stride == 1 ? field(1) : (eps_inf=field(1), sigma=field(2))
         diagnostics_result = (; gradient=vec(gradient[:, selected]), gradient_map,
                                 synthetic, tape, store_all_bytes=hand_adjoint_store_all_bytes(config))
-        return return_value ? (; diagnostics_result..., misfit=compute_misfit(synthetic, obs)) :
+        return return_value ? (; diagnostics_result..., misfit=_checked_waveform_loss(compute_misfit(synthetic, obs))) :
                               diagnostics_result
     end
     synthetic, traces = _hand_forward_traces(config, dc, wave, selected)
-    misfit = return_value ? compute_misfit(synthetic, obs) : 0.0
+    misfit = return_value ? _checked_waveform_loss(compute_misfit(synthetic, obs)) : 0.0
     synthetic .-= obs
     gradient = vec(_hand_pullback(config, dc, synthetic, traces, selected, param_type))
     return return_value ? (; misfit, gradient) : gradient

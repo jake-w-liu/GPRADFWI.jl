@@ -44,7 +44,7 @@ function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matr
                     Enzyme.Duplicated(x, gradient), Enzyme.Const(eps_bg), Enzyme.Const(medium),
                     Enzyme.Const(sigma_bg), Enzyme.Const(mask), Enzyme.Const(kind),
                     Enzyme.Const(config.dt), Enzyme.Const(blocks.dmaterial))
-    return (; blocks.misfit, gradient, schedule, blocks.stats)
+    return (; blocks.misfit, gradient=_checked_material_gradient(gradient), schedule, blocks.stats)
 end
 
 """
@@ -82,6 +82,7 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
                            backend=nothing, precision::Type=_field_precision(backend), batch_size::Int=1,
                            gradient_backend::Symbol=isnothing(backend) ? :checkpointed : :adjoint,
                            block_size::Union{Nothing,Int}=nothing)
+    Base.require_one_based_indexing(configs, observations, waveforms)
     isempty(configs) && throw(ArgumentError("at least one source is required"))
     length(observations) == length(waveforms) == length(configs) ||
         throw(DimensionMismatch("each source needs one observed gather and one waveform"))
@@ -126,14 +127,11 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
                              gradient=with_gradient)
     end
     function terms(x)
-        data = 0.0
-        if backend === nothing
-            for k in eachindex(configs)
-                data += multipole_forward_misfit_eps(x, configs[k], observations[k],
-                                                     waveforms[k], eps_init, medium, sigma, mask)
-            end
+        data = if backend === nothing
+            _native_survey_misfit(run_forward_multipole!, x, configs, observations, waveforms,
+                                 eps_init, (medium,), sigma, mask, :eps_inf)
         else
-            data = survey(x, false).misfit
+            survey(x, false).misfit
         end
         reg = iszero(lambda) ? 0.0 : lambda * tikhonov_penalty(x, idx_map, mask)
         return (total=data + reg, data=data, reg_eps=reg, reg_sigma=0.0)

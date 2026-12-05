@@ -56,6 +56,7 @@ function debye_gradient(config::FDTDConfig, observed::Matrix{Float64}, waveform:
                     Enzyme.Duplicated(tau,gt), Enzyme.Duplicated(sigma,gs),
                     Enzyme.Const(config.dt), Enzyme.Const(blocks.dmaterial))
     gradient = (eps_inf=ge[mask], deps=gd[mask], tau=gt[mask], sigma=gs[mask])
+    foreach(_checked_material_gradient,gradient)
     return (; blocks.misfit, gradient, schedule, blocks.stats)
 end
 

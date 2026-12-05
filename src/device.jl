@@ -237,8 +237,8 @@ end
 _zero_device_fields!(fields) = foreach(a -> fill!(a, zero(eltype(a))), fields)
 
 function _device_result(loss,gradient,bytes)
-    isfinite(loss) || throw(DomainError(loss,"2D waveform loss exceeds Float64 range"))
-    isnothing(gradient) || all(isfinite,gradient) || throw(DomainError(loss,"nonfinite 2D material gradient"))
+    _checked_waveform_loss(loss)
+    isnothing(gradient) || _checked_material_gradient(gradient)
     return (;misfit=loss,gradient,trajectory_bytes=bytes)
 end
 
@@ -262,7 +262,7 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
     hk!, ek! = _device_h!(backend,(32,4,1)), _device_e!(backend,(32,4,1))
     ebar!, hbar! = _device_e_bar!(backend,(32,4,1)), _device_h_bar!(backend,(32,4,1))
     gradient = nc == 0 ? nothing : zeros(_parameter_stride(kind) * nc)
-    loss = 0.0
+    loss_parts = (0.0, 0.0)
     for batch in batches
         channels = _load_device_shots!(buf, configs, waveforms, batch, T)
         full = (nx,ny,length(batch))
@@ -291,13 +291,13 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
         offset = 0
         for s in batch
             obs = observations[s]
-            shot_loss = 0.0
+            shot_parts = (0.0, 0.0)
             @inbounds for r in axes(obs, 2), n in axes(obs, 1)
-                v = records[n,offset+r] - obs[n,r]
+                v = _receiver_residual(records[n,offset+r],obs[n,r])
                 records[n,offset+r] = v
-                shot_loss += v*v
+                shot_parts = _add_receiver_loss(shot_parts, v)
             end
-            loss += 0.5 * shot_loss
+            loss_parts = map(+, loss_parts, shot_parts)
             offset += size(obs, 2)
         end
         nc == 0 && continue
@@ -332,13 +332,15 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
             end
         end
     end
-    return _device_result(loss,gradient,sizeof(T)*length(buf.tape))
+    return (; loss_parts, gradient, trajectory_bytes=sizeof(T)*length(buf.tape))
 end
 
 function _device_trace(backend, config, dc_host, src, mask, obs, kind, ::Type{T}) where T
     observations = isnothing(obs) ? nothing : (obs,)
-    return _device_group(backend, (config,), observations, (src,), 1:1, dc_host,
-                         mask, kind, 1, T)
+    group = _device_group(backend, (config,), observations, (src,), 1:1, dc_host,
+                          mask, kind, 1, T)
+    isnothing(obs) && return group
+    return _device_result(_receiver_loss(group.loss_parts),group.gradient,group.trajectory_bytes)
 end
 
 
@@ -507,16 +509,17 @@ function _device_survey(backend, x, configs, observations, waveforms, eps_bg, ph
         _validate_objective_inputs(x,c,observations[s],waveforms[s],eps_bg,deps,tau,sigma_bg,mask,kind)
     end
     ei, sg = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind)
-    loss, peak_bytes = 0.0, 0
+    loss_parts = (0.0, 0.0)
+    peak_bytes = 0
     total = gradient ? zeros(length(x)) : nothing
     for ids in _device_shot_groups(configs)
         s = first(ids)
         dc = _device_coefficients(configs[s], ei, physics..., sg, waveforms[s])
         result = _device_group(backend, configs, observations, waveforms, ids, dc,
                                gradient ? mask : nothing, kind, batch_size, precision)
-        loss += result.misfit
+        loss_parts = map(+, loss_parts, result.loss_parts)
         gradient && (total .+= result.gradient)
         peak_bytes = max(peak_bytes, result.trajectory_bytes)
     end
-    return _device_result(loss,total,peak_bytes)
+    return _device_result(_receiver_loss(loss_parts),total,peak_bytes)
 end

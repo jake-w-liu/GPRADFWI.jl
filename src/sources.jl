@@ -12,7 +12,12 @@ with center frequency `fc`.
 """
 function ricker_wavelet(t::Float64, fc::Float64, t0::Float64)
     tau = t - t0
-    arg = (π * fc * tau)^2
+    half_omega = π * fc
+    arg = (isfinite(half_omega) ? half_omega * tau : π * (fc * tau))^2
+    # Beyond this point the polynomial times the Gaussian rounds to zero.
+    # Near the end of the tail, the exponential alone can underflow first.
+    arg > 800.0 && return -0.0
+    arg > 700.0 && return -exp(log(2.0 * arg - 1.0) - arg)
     return (1.0 - 2.0 * arg) * exp(-arg)
 end
 

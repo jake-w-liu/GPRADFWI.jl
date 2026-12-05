@@ -29,16 +29,25 @@ end
 # input also has a terminal cotangent from the following block, so this one
 # VJP returns the complete adjoint at the start of the block.
 function _wave_block_loss!(step!, state, material, polarization, profiles, config, waveform,
-                           observed, lo, hi)
-    loss = 0.0
+                           observed, lo, hi, loss_parts)
+    normal, tiny, raw_tiny = 0.0, 0.0, 0.0
     @inbounds for n in lo:hi
         step!(state, material, profiles, config, waveform[n], polarization)
         for r in eachindex(config.rx_ix)
             residual = state.Ez[config.rx_ix[r], config.rx_iy[r]] - observed[n, r]
-            loss += residual * residual
+            if _tiny_residual(residual)
+                tiny += _half_square(residual * 0x1p64)
+                raw_tiny += _half_square(residual)
+            else
+                normal += _half_square(residual)
+            end
         end
     end
-    return 0.5 * loss
+    # Preserve the physical residual as the adjoint seed. The separate primal
+    # sums retain contributions which only become representable across blocks.
+    loss_parts[1] = normal
+    loss_parts[2] = tiny
+    return normal + raw_tiny
 end
 
 # Contract the accumulated coefficient cotangents with the original material
@@ -94,7 +103,7 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
                     Enzyme.Const(deps), Enzyme.Const(tau), Enzyme.Const(sigma_bg),
                     Enzyme.Const(mask), Enzyme.Const(param_type), Enzyme.Const(config.dt),
                     Enzyme.Const(reverse_result.dmaterial))
-    return (; reverse_result.misfit, gradient, schedule, reverse_result.stats)
+    return (; reverse_result.misfit, gradient=_checked_material_gradient(gradient), schedule, reverse_result.stats)
 end
 
 function _checkpoint_blocks(step!, state, material, polarization, profiles, config,
@@ -112,7 +121,8 @@ function _checkpoint_blocks(step!, state, material, polarization, profiles, conf
     dmaterial = map(zero, material)
     checkpoint_bytes = sum(boundary -> sum(sizeof, boundary), checkpoints; init=0)
     replayed_steps = 0
-    misfit = 0.0
+    loss_parts = (0.0, 0.0)
+    block_parts = zeros(2)
     for b in schedule.nblocks:-1:1
         # The zero initial condition is cheaper to reconstruct than to store.
         start = if b == 1
@@ -123,17 +133,18 @@ function _checkpoint_blocks(step!, state, material, polarization, profiles, conf
         end
         lo = (b - 1) * schedule.block_size + 1
         hi = lo + min(schedule.block_size - 1, config.nt - lo)
-        _, block_loss = Enzyme.autodiff(
-            Enzyme.ReverseWithPrimal, _wave_block_loss!, Enzyme.Active,
+        Enzyme.autodiff(
+            Enzyme.Reverse, _wave_block_loss!, Enzyme.Active,
             Enzyme.Const(step!),
             Enzyme.Duplicated(start, dstate), Enzyme.Duplicated(material, dmaterial),
             Enzyme.Const(polarization), Enzyme.Const(profiles), Enzyme.Const(config),
-            Enzyme.Const(waveform), Enzyme.Const(obs), Enzyme.Const(lo), Enzyme.Const(hi))
-        misfit += block_loss
+            Enzyme.Const(waveform), Enzyme.Const(obs), Enzyme.Const(lo), Enzyme.Const(hi),
+            Enzyme.Const(block_parts))
+        loss_parts = (loss_parts[1] + block_parts[1], loss_parts[2] + block_parts[2])
         if b < schedule.nblocks
             replayed_steps += hi - lo + 1
         end
     end
     stats = (; checkpoints=length(checkpoints), checkpoint_bytes, replayed_steps)
-    return (; misfit, dmaterial, stats)
+    return (; misfit=_checked_waveform_loss(_receiver_loss(loss_parts)), dmaterial, stats)
 end

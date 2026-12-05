@@ -30,6 +30,7 @@ function _validate_forward_inputs(config::FDTDConfig,
                                   sigma::AbstractMatrix,
                                   src_waveform::AbstractVector)
     _validate_config(config)
+    Base.require_one_based_indexing(eps_inf, deps, tau, sigma, src_waveform)
     nx, ny, nt = config.nx, config.ny, config.nt
     expected_size = (nx, ny)
     size(eps_inf) == expected_size || throw(DimensionMismatch("eps_inf must have size $expected_size; got $(size(eps_inf))"))
@@ -37,7 +38,7 @@ function _validate_forward_inputs(config::FDTDConfig,
     size(tau) == expected_size || throw(DimensionMismatch("tau must have size $expected_size; got $(size(tau))"))
     size(sigma) == expected_size || throw(DimensionMismatch("sigma must have size $expected_size; got $(size(sigma))"))
     length(src_waveform) == nt || throw(DimensionMismatch("source waveform must have length $nt; got $(length(src_waveform))"))
-    all(isfinite, src_waveform) || throw(ArgumentError("source waveform must have finite samples"))
+    all(x -> isfinite(Float64(x)), src_waveform) || throw(ArgumentError("source waveform must have finite Float64 samples"))
     return nothing
 end
 
@@ -64,6 +65,16 @@ end
 function _checked_wavefield(samples)
     all(isfinite,samples) || throw(DomainError(extrema(samples),"recorded electromagnetic field exceeds the field precision"))
     return samples
+end
+
+function _checked_material_gradient(gradient)
+    all(isfinite,gradient) || throw(DomainError(extrema(gradient),"nonfinite 2D material gradient"))
+    return gradient
+end
+
+function _checked_waveform_loss(loss)
+    isfinite(loss) || throw(DomainError(loss,"2D waveform loss exceeds Float64 range"))
+    return loss
 end
 
 # Keep time-independent stretching profiles separate from restartable wavefields.
@@ -100,25 +111,25 @@ cell, pass its negative as the waveform.
 
 # Arguments
 - `config::FDTDConfig`: simulation configuration
-- `eps_inf, deps, tau, sigma`: material parameter maps (nx × ny)
-- `src_waveform::Vector{Float64}`: pre-computed source time series
+- `eps_inf, deps, tau, sigma`: one-based real material maps (nx × ny)
+- `src_waveform`: one-based real source time series of length `config.nt`
 
 # Returns
 - `rec_data::Matrix{Float64}`: recorded Ez (nt × nrx)
 """
 function run_forward!(config::FDTDConfig,
-                      eps_inf::Matrix{Float64},
-                      deps::Matrix{Float64},
-                      tau::Matrix{Float64},
-                      sigma::Matrix{Float64},
-                      src_waveform::Vector{Float64})
+                      eps_inf::AbstractMatrix{<:Real},
+                      deps::AbstractMatrix{<:Real},
+                      tau::AbstractMatrix{<:Real},
+                      sigma::AbstractMatrix{<:Real},
+                      src_waveform::AbstractVector{<:Real})
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
     state, profiles = _wave_workspace(config)
     nrx = length(config.rx_ix)
     rec_data = Matrix{Float64}(undef, config.nt, nrx)
     @inbounds for n in 1:config.nt
-        _wave_step!(state, dc, profiles, config, src_waveform[n])
+        _wave_step!(state, dc, profiles, config, Float64(src_waveform[n]))
         for r in 1:nrx
             rec_data[n, r] = state.Ez[config.rx_ix[r], config.rx_iy[r]]
         end
@@ -252,21 +263,21 @@ not used by the AD objective.
 
 # Arguments
 - `config::FDTDConfig`: simulation configuration
-- `eps_inf, deps, tau, sigma`: material parameter maps (nx × ny)
-- `src_waveform::Vector{Float64}`: pre-computed source time series
-- `snap_steps::Vector{Int}`: time-step indices at which to capture Ez snapshots
+- `eps_inf, deps, tau, sigma`: one-based real material maps (nx × ny)
+- `src_waveform`: one-based real source time series of length `config.nt`
+- `snap_steps`: unique integer time steps at which to capture Ez snapshots
 
 # Returns
 - `rec_data::Matrix{Float64}`: recorded Ez at receivers (nt × nrx)
 - `snapshots::Vector{Matrix{Float64}}`: Ez snapshots in order of snap_steps (each nx × ny)
 """
 function run_forward_snapshots(config::FDTDConfig,
-                               eps_inf::Matrix{Float64},
-                               deps::Matrix{Float64},
-                               tau::Matrix{Float64},
-                               sigma::Matrix{Float64},
-                               src_waveform::Vector{Float64},
-                               snap_steps::Vector{Int})
+                               eps_inf::AbstractMatrix{<:Real},
+                               deps::AbstractMatrix{<:Real},
+                               tau::AbstractMatrix{<:Real},
+                               sigma::AbstractMatrix{<:Real},
+                               src_waveform::AbstractVector{<:Real},
+                               snap_steps::AbstractVector{<:Integer})
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
     _validate_snapshot_steps(snap_steps, config.nt)
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
@@ -275,7 +286,7 @@ function run_forward_snapshots(config::FDTDConfig,
     snapshots = Vector{Matrix{Float64}}(undef, length(snap_steps))
     snap_order = Dict(s => k for (k, s) in enumerate(snap_steps))
     @inbounds for n in 1:config.nt
-        _wave_step!(state, dc, profiles, config, src_waveform[n])
+        _wave_step!(state, dc, profiles, config, Float64(src_waveform[n]))
         for r in eachindex(config.rx_ix)
             rec_data[n, r] = state.Ez[config.rx_ix[r], config.rx_iy[r]]
         end
@@ -324,6 +335,7 @@ function _validate_objective_inputs(params_flat, config, obs_data, src_waveform,
     param_stride = _parameter_stride(param_type)
     _validate_forward_inputs(config, eps_inf_bg, deps_map, tau_map, sigma_bg, src_waveform)
     _validate_param_mask(param_mask, config)
+    Base.require_one_based_indexing(params_flat, obs_data)
     expected_obs_size = (config.nt, length(config.rx_ix))
     size(obs_data) == expected_obs_size ||
         throw(DimensionMismatch("obs_data must have size $expected_obs_size; got $(size(obs_data))"))
@@ -334,11 +346,14 @@ function _validate_objective_inputs(params_flat, config, obs_data, src_waveform,
     return nothing
 end
 
+_copy_material_map(a::Matrix{Float64}) = copy(a)
+_copy_material_map(a::AbstractMatrix{<:Real}) = Matrix{Float64}(a)
+
 function _unpack_material_maps(params_flat, eps_inf_bg, sigma_bg, param_mask, param_type)
     # Both maps must have independent mutable storage under reverse AD, even
     # when only one physical parameter is selected at runtime.
-    eps_inf = copy(eps_inf_bg)
-    sigma = copy(sigma_bg)
+    eps_inf = _copy_material_map(eps_inf_bg)
+    sigma = _copy_material_map(sigma_bg)
     idx = 1
     @inbounds for k in eachindex(param_mask)
         if param_mask[k]
@@ -355,19 +370,57 @@ function _unpack_material_maps(params_flat, eps_inf_bg, sigma_bg, param_mask, pa
     return eps_inf, sigma
 end
 
+# A half-square can fit even when the unscaled square overflows. Conversely,
+# a group of tiny residuals can have a representable sum of squares while
+# each square alone rounds to zero. Scaling by an exact power of two keeps
+# these contributions until all receivers, blocks or shot groups are added.
+# Below the lower cutoff, even typemax(Int) equal half-squares round to
+# zero. The unscaled product retains their representable derivative r.
+@inline _tiny_residual(r) = 0x1p-580 < abs(r) < 0x1p-510
+@inline _half_square(r) = (0.5 * r) * r
+@inline function _add_receiver_loss(parts, r)
+    normal, tiny = parts
+    if _tiny_residual(r)
+        return normal, tiny + _half_square(r * 0x1p64)
+    end
+    return normal + _half_square(r), tiny
+end
+@inline _receiver_loss(parts) = parts[1] + parts[2] * 0x1p-128
+
+# Form differences of machine floats in Float64. For higher-precision or
+# integer records, subtract before rounding so nearby large samples survive.
+const _ReceiverFloat = Union{Float16,Float32,Float64}
+@inline _receiver_residual(a::_ReceiverFloat,b::_ReceiverFloat) = Float64(a) - Float64(b)
+_receiver_residual(a::Real,b::Real) = Float64(big(a) - big(b))
+
+function _accumulate_receiver_loss(parts, synthetic, observed)
+    axes(synthetic) == axes(observed) ||
+        throw(DimensionMismatch("synthetic and observed data must have identical axes"))
+    for j in axes(observed, 2), i in axes(observed, 1)
+        r = _receiver_residual(synthetic[i,j],observed[i,j])
+        parts = _add_receiver_loss(parts, r)
+    end
+    return parts
+end
+
+function _native_survey_misfit(forward, x, configs, observations, waves, eps_bg, physics,
+                              sigma_bg, mask, kind)
+    eps_inf, sigma = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind)
+    parts = (0.0, 0.0)
+    for (config, obs, wave) in zip(configs, observations, waves)
+        synthetic = forward(config, eps_inf, physics..., sigma, wave)
+        shot_parts = _accumulate_receiver_loss((0.0,0.0), synthetic, obs)
+        parts = map(+, parts, shot_parts)
+    end
+    return _receiver_loss(parts)
+end
+
 """
     compute_misfit(syn_data, obs_data)
 
 Return the half-squared Euclidean residual,
 `0.5 * sum(abs2, syn_data - obs_data)`.
 """
-function compute_misfit(syn_data::Matrix{Float64}, obs_data::Matrix{Float64})
-    size(syn_data) == size(obs_data) ||
-        throw(DimensionMismatch("synthetic and observed data must have identical sizes; got $(size(syn_data)) and $(size(obs_data))"))
-    misfit = 0.0
-    for j in axes(obs_data, 2), i in axes(obs_data, 1)
-        r = syn_data[i, j] - obs_data[i, j]
-        misfit += r * r
-    end
-    return 0.5 * misfit
+function compute_misfit(syn_data::AbstractMatrix{<:Real}, obs_data::AbstractMatrix{<:Real})
+    return _receiver_loss(_accumulate_receiver_loss((0.0,0.0),syn_data,obs_data))
 end

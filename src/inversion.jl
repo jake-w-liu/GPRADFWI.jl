@@ -109,11 +109,12 @@ end
 """
     ad_gradient(f, x)
 
-Compute gradient of scalar function `f(x)` via Enzyme.jl reverse-mode AD.
+Compute the gradient of the scalar function `f(x)` via Enzyme.jl reverse-mode
+AD. Arrays and other inputs captured by `f` are held constant.
 """
-function ad_gradient(f::Function, x::Vector{Float64})
+function ad_gradient(f::F, x::Vector{Float64}) where {F<:Function}
     dx = zeros(length(x))
-    Enzyme.autodiff(Enzyme.Reverse, f, Enzyme.Active, Enzyme.Duplicated(x, dx))
+    Enzyme.autodiff(Enzyme.Reverse, Enzyme.Const(f), Enzyme.Active, Enzyme.Duplicated(x, dx))
     return dx
 end
 
@@ -418,6 +419,7 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
         _validate_forward_inputs(configs[k], eps_inf_init, deps_map, tau_map, sigma_init, src_waveforms[k])
         expected_obs_size = (configs[k].nt, length(configs[k].rx_ix))
         size(obs_datas[k]) == expected_obs_size || throw(DimensionMismatch("obs_data $k must have size $expected_obs_size; got $(size(obs_datas[k]))"))
+        all(isfinite,obs_datas[k]) || throw(ArgumentError("observed receiver traces must have finite samples"))
     end
 
     # Pack initial parameters into flat vector
@@ -475,9 +477,8 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
     end
     function data_loss(x)
         backend === nothing || return survey(x, false).misfit
-        return sum(forward_misfit(x, configs[k], obs_datas[k], src_waveforms[k],
-                                  eps_inf_init, deps_map, tau_map, sigma_init, param_mask,
-                                  param_type) for k in eachindex(configs))
+        return _native_survey_misfit(run_forward!, x, configs, obs_datas, src_waveforms,
+                                     eps_inf_init, (deps_map,tau_map), sigma_init, param_mask, param_type)
     end
 
     # Multi-source objective diagnostics:

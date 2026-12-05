@@ -96,8 +96,8 @@ end
 
 _vacuum_cfl(dx, dy) = inv(c0 * hypot(inv(dx), inv(dy)))
 
-function _validate_material_cfl(config::FDTDConfig, eps_min::Float64)
-    if !(eps_min > 0.0 && config.dt <= sqrt(eps_min) * _vacuum_cfl(config.dx, config.dy))
+function _validate_material_cfl(config::FDTDConfig, eps_min::Real)
+    if !(eps_min > 0.0 && config.dt <= sqrt(Float64(eps_min)) * _vacuum_cfl(config.dx, config.dy))
         throw(DomainError(eps_min, "time step exceeds the material CFL limit on an updated electric node"))
     end
     return nothing
@@ -107,7 +107,7 @@ function _validate_single_material_cfl(config::FDTDConfig, eps_inf, deps, tau)
     eps_min = Inf
     for j in 2:config.ny-1, i in 2:config.nx-1
         # An instantaneous pole contributes to the wave-speed permittivity.
-        effective = eps_inf[i,j] + (tau[i,j] == 0.0 ? deps[i,j] : 0.0)
+        effective = Float64(eps_inf[i,j]) + (tau[i,j] == 0.0 ? Float64(deps[i,j]) : 0.0)
         eps_min = min(eps_min, effective)
     end
     return _validate_material_cfl(config, eps_min)

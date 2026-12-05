@@ -66,12 +66,13 @@ update is the direct multi-pole generalization of `init_debye_coeffs`:
     sum((1-c1_p) Pold_p).
 ```
 """
-function init_multipole_coeffs(eps_inf::Matrix{Float64},
+function init_multipole_coeffs(eps_inf::AbstractMatrix{<:Real},
                                medium::MultiPoleDebyeMedium,
-                               sigma::Matrix{Float64},
+                               sigma::AbstractMatrix{<:Real},
                                dt::Float64,
                                nx::Int,
                                ny::Int)
+    Base.require_one_based_indexing(eps_inf, sigma)
     expected_size = (nx, ny)
     size(eps_inf) == expected_size || throw(DimensionMismatch("eps_inf must have size $expected_size; got $(size(eps_inf))"))
     size(sigma) == expected_size || throw(DimensionMismatch("sigma must have size $expected_size; got $(size(sigma))"))
@@ -79,8 +80,8 @@ function init_multipole_coeffs(eps_inf::Matrix{Float64},
     isfinite(dt) && dt > 0.0 || throw(ArgumentError("dt must be finite and positive"))
 
     for k in eachindex(eps_inf, sigma)
-        ei = eps_inf[k]
-        sg = sigma[k]
+        ei = Float64(eps_inf[k])
+        sg = Float64(sigma[k])
         isfinite(ei) && ei > 0.0 || throw(DomainError(ei, "eps_inf must be finite and positive"))
         isfinite(sg) && sg >= 0.0 || throw(DomainError(sg, "sigma must be finite and nonnegative"))
     end
@@ -122,8 +123,10 @@ function init_multipole_coeffs(eps_inf::Matrix{Float64},
     end
 
     @inbounds for j in 1:ny, i in 1:nx
-        denom = eps0 * eps_inf[i, j] + c2_sum[i, j] + sigma[i, j] * dt / 2.0
-        ca[i, j] = (eps0 * eps_inf[i, j] - sigma[i, j] * dt / 2.0) / denom
+        dielectric = eps0 * Float64(eps_inf[i, j])
+        conduction = Float64(sigma[i, j]) * dt / 2.0
+        denom = dielectric + c2_sum[i, j] + conduction
+        ca[i, j] = (dielectric - conduction) / denom
         cb[i, j] = dt / denom
         for p in 1:npoles
             cp[i, j, p] /= denom
@@ -224,10 +227,10 @@ Debye relaxation poles. Soft-source injection updates both `Ez` and every
 polarization state, preserving the constitutive relation at the source cell.
 """
 function run_forward_multipole!(config::FDTDConfig,
-                                eps_inf::Matrix{Float64},
+                                eps_inf::AbstractMatrix{<:Real},
                                 medium::MultiPoleDebyeMedium,
-                                sigma::Matrix{Float64},
-                                src_waveform::Vector{Float64})
+                                sigma::AbstractMatrix{<:Real},
+                                src_waveform::AbstractVector{<:Real})
     nx = config.nx
     ny = config.ny
     npoles = size(medium.deps, 3)
@@ -251,7 +254,7 @@ function _multipole_traces(config, src_waveform, state, profiles, dc, pole_count
     polarization = (; dc.c1, dc.c2, pole_count)
     rec_data = Matrix{Float64}(undef, config.nt, length(config.rx_ix))
     @inbounds for n in 1:config.nt
-        _multipole_step!(state, dc, profiles, config, src_waveform[n], polarization)
+        _multipole_step!(state, dc, profiles, config, Float64(src_waveform[n]), polarization)
         for r in eachindex(config.rx_ix)
             rec_data[n, r] = state.Ez[config.rx_ix[r], config.rx_iy[r]]
         end

@@ -65,9 +65,10 @@ Combining into a single E-update for AD efficiency:
 
 where ca, cb, cp absorb ε∞, Δε, τ, σ, and dt.
 """
-function init_debye_coeffs(eps_inf::Matrix{Float64}, deps::Matrix{Float64},
-                           tau::Matrix{Float64}, sigma::Matrix{Float64},
+function init_debye_coeffs(eps_inf::AbstractMatrix{<:Real}, deps::AbstractMatrix{<:Real},
+                           tau::AbstractMatrix{<:Real}, sigma::AbstractMatrix{<:Real},
                            dt::Float64, nx::Int, ny::Int)
+    Base.require_one_based_indexing(eps_inf, deps, tau, sigma)
     expected_size = (nx, ny)
     size(eps_inf) == expected_size ||
         throw(DimensionMismatch("eps_inf must have size $expected_size; got $(size(eps_inf))"))
@@ -85,10 +86,10 @@ function init_debye_coeffs(eps_inf::Matrix{Float64}, deps::Matrix{Float64},
     cp = Matrix{Float64}(undef, nx, ny)
 
     for j in 1:ny, i in 1:nx
-        ei  = eps_inf[i, j]
-        de  = deps[i, j]
-        ta  = tau[i, j]
-        sg  = sigma[i, j]
+        ei  = Float64(eps_inf[i, j])
+        de  = Float64(deps[i, j])
+        ta  = Float64(tau[i, j])
+        sg  = Float64(sigma[i, j])
 
         isfinite(ei) && ei > 0.0 || throw(DomainError(ei, "eps_inf must be finite and positive"))
         isfinite(de) && de >= 0.0 ||
