@@ -50,6 +50,8 @@ include("yee3d.jl")
 include("optimizer.jl")
 include("inversion.jl")
 include("multipole_inversion.jl")
+include("inverse3d.jl")
+include("ad3d.jl")
 
 # ── Exports ────────────────────────────────────────────────────────────
 export FDTDConfig, DebyeMedium, CPMLParams, SourceConfig
@@ -67,5 +69,6 @@ export run_fwi_multipole
 export fit_dispersive_inclusion
 export hand_adjoint_gradient, hand_adjoint_store_all_bytes
 export YeeGrid3D, DebyeModel3D, YeePoint3D, forward3d, forward3d_survey
+export gradient3d, ad_gradient3d, run_fwi3d
 
 end # module

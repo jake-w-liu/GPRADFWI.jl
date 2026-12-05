@@ -1,0 +1,159 @@
+using Test, LinearAlgebra, GPRADFWI
+import KernelAbstractions as KA
+
+function inverse3d_fixture()
+    grid=YeeGrid3D(11,10,9;spacing=(.013,.016,.011),npml=(3,2,2),alpha_max=.004)
+    n=size(grid)
+    e=fill(3.4,n); e[4:end,:,:].+=.2
+    sigma=fill(.004,n)
+    de=(fill(1.3,n),fill(.55,n))
+    tau=(fill(.37grid.dt,n),fill(6.8grid.dt,n))
+    model=DebyeModel3D(e,sigma;strengths=de,relaxation_times=tau)
+    mask=falses(n)
+    mask[3,3,3]=mask[4,3,3]=mask[3,4,3]=mask[3,3,4]=true
+    target=map(copy,(e,sigma,de...,tau...))
+    for (field,multiplier) in zip(target,(1.17,1.3,1.15,.92,1.22,.83))
+        field[mask].*=multiplier
+    end
+    truth=DebyeModel3D(target[1],target[2];strengths=target[3:4],relaxation_times=target[5:6])
+    p=YeePoint3D
+    rx=[p(3,3,3,:Ex),p(3,3,3,:Ex),p(4,3,3,:Ey),p(3,4,3,:Ez),
+        p(3,3,3,:Hx),p(3,4,3,:Hy),p(3,3,4,:Hz),p(3,1,3,:Ex)]
+    w=zeros(48); w[1:5].=1e-5 .* (1.,.35,-.75,-.15,.07)
+    return (;grid,model,truth,mask,rx,w,source=p(3,3,3,:Ex))
+end
+
+function inverse3d_fd(model,field,voxel,loss)
+    original=(model.eps_inf,model.sigma,model.strengths...,model.relaxation_times...)
+    h=2e-5*original[field][voxel]
+    function shifted(sign)
+        x=copy(original[field])
+        x[voxel]+=sign*h
+        p=Base.setindex(original,x,field)
+        return DebyeModel3D(p[1],p[2];strengths=p[3:4],relaxation_times=p[5:6])
+    end
+    return (loss(shifted(1))-loss(shifted(-1)))/(2h)
+end
+
+function test_inverse3d_backend(backend;precision=GPRADFWI._field_precision(backend))
+    @testset "3D discrete transpose $backend, $precision" begin
+        (;grid,model,truth,mask,rx,w,source)=inverse3d_fixture()
+        obs=forward3d(grid,truth,source,rx,w)
+        loss(m)=.5sum(abs2,forward3d(grid,m,source,rx,w)-obs)
+        r=gradient3d(grid,model,source,rx,w,obs;mask,pole_gradients=true,backend,precision)
+        tol=precision===Float64 ? 2e-6 : 3e-4
+        @test r.misfit ≈ loss(model) rtol=tol
+        rows=(r.gradient.eps_inf,r.gradient.sigma,r.gradient.strengths...,r.gradient.relaxation_times...)
+        cells=findall(mask)
+        for (field,adjoint) in pairs(rows)
+            fd=[inverse3d_fd(model,field,I,loss) for I in cells]
+            @test norm(fd)>0
+            @test norm(adjoint-fd)/norm(fd)<tol
+            @test all(isapprox.(adjoint,fd;rtol=tol,atol=tol*1e-4*norm(fd)))
+        end
+        bytes=3*count(mask)*(length(w)+1)*sizeof(precision)
+        @test r.stats.electric_tape_bytes==bytes
+        @test r.stats.polarization_tape_bytes==2bytes
+        fixed=gradient3d(grid,model,source,rx,w,obs;mask,backend,precision)
+        @test fixed.gradient.eps_inf ≈ r.gradient.eps_inf rtol=tol
+        @test fixed.gradient.sigma ≈ r.gradient.sigma rtol=tol
+        @test isempty(fixed.gradient.strengths) && isempty(fixed.gradient.relaxation_times)
+        @test fixed.stats.polarization_tape_bytes==0
+        # Isolate the magnetic residual from electric channels with much larger units.
+        magnetic=vcat(rx[5:7],rx[5:5])
+        for c in (:Ex,:Ey,:Ez)
+            s=YeePoint3D(3,3,3,c)
+            observed=forward3d(grid,truth,s,magnetic,w)
+            objective(m)=.5sum(abs2,forward3d(grid,m,s,magnetic,w)-observed)
+            q=gradient3d(grid,model,s,magnetic,w,observed;mask,backend,precision)
+            f=map(I->inverse3d_fd(model,1,I,objective),cells)
+            @test norm(f)>0
+            @test norm(q.gradient.eps_inf-f)/norm(f)<tol
+        end
+        # Ragged two-shot joint inversion, with an independent training-loss evaluation.
+        s2=YeePoint3D(4,3,3,:Ey)
+        receivers=[rx,[rx[3],rx[1],rx[6],rx[3]]]
+        sources=[source,s2]
+        waves=[w,w[1:end-7]]
+        target_eps=copy(model.eps_inf); target_eps[mask].+=.45
+        target_sigma=copy(model.sigma); target_sigma[mask].+=.0015
+        target=DebyeModel3D(target_eps,target_sigma;strengths=model.strengths,relaxation_times=model.relaxation_times)
+        data=forward3d_survey(grid,target,sources,receivers,waves)
+        weights=[.7,1.2]
+        fwi=run_fwi3d(grid,model,sources,receivers,waves,data,mask;param_type=:both,backend,precision,
+                      eps_scale=1.,sigma_scale=.006,shot_weights=weights,max_iter=7,verbose=false)
+        @test fwi.n_iter>0
+        @test last(fwi.loss_history)<.1first(fwi.loss_history)
+        @test all(diff(fwi.loss_history).<0)
+        predicted=forward3d_survey(grid,fwi.model,sources,receivers,waves)
+        independent=sum(weights[k]*sum(abs2,predicted[k]-data[k])/2 for k in eachindex(data))
+        @test last(fwi.loss_data_history) ≈ independent rtol=(precision===Float64 ? 1e-10 : .003)
+        @test fwi.eps_inf_est[.!mask]==model.eps_inf[.!mask]
+        @test fwi.sigma_est[.!mask]==model.sigma[.!mask]
+        @test fwi.model.strengths==model.strengths
+        @test length(fwi.x)==2count(mask)
+    end
+end
+
+function test_inverse3d_controls()
+    @testset "3D source balance, instantaneous material and regularization" begin
+        # At the initially quiescent source edge, the first field and derivatives
+        # follow directly from the integrated local Ampere balance, including J.
+        g=YeeGrid3D(7,6,5;spacing=(.02,.014,.015),npml=0)
+        s=YeePoint3D(3,3,3,:Ez)
+        rx=[s,s]
+        m=DebyeModel3D(3.5,.007;strengths=(2.,),relaxation_times=(0.,))
+        w=[1.6e-6]
+        d=reshape([.04,-.02],1,2)
+        mask=falses(size(g)); mask[3,3,3]=true
+        r=gradient3d(g,m,s,rx,w,d;mask)
+        A=eps0*(3.5+2.)+g.dt*.007/2
+        field=-(g.dt/A)*w[1]/prod(g.spacing)
+        residual=sum(field.-d)
+        @test r.misfit ≈ .5sum(abs2,field.-d) rtol=1e-13
+        @test only(r.gradient.eps_inf) ≈ -eps0/A*field*residual rtol=1e-13
+        @test only(r.gradient.sigma) ≈ -.5g.dt/A*field*residual rtol=1e-13
+        @test_throws DomainError gradient3d(g,m,s,rx,w,d;mask,pole_gradients=true)
+        @test_throws ArgumentError gradient3d(g,m,s,rx,w,d;mask=falses(size(g)))
+        @test_throws DimensionMismatch gradient3d(g,m,s,rx,w,zeros(1,3);mask)
+        @test_throws ArgumentError gradient3d(g,m,s,rx,w,fill(NaN,1,2);mask)
+        @test_throws ArgumentError gradient3d(g,m,YeePoint3D(3,3,3,:Hy),rx,w,d;mask)
+        @test_throws ArgumentError run_fwi3d(g,m,[s],rx,[w],[d],mask;max_iter=0,shot_weights=[0.])
+        @test_throws ArgumentError run_fwi3d(g,m,[s],rx,[w],[d],mask;gradient_backend=:enzyme,precision=Float32)
+        @test_throws DomainError run_fwi3d(g,m,[s],rx,[w],[d],mask;lower_bound=4.)
+        # A face-neighbor gradient integral weights each axis by voxel volume / h^2.
+        q=inverse3d_fixture()
+        data=forward3d(q.grid,q.truth,q.source,q.rx,q.w)
+        e=copy(q.model.eps_inf); t=copy(q.model.sigma)
+        for (i,I) in pairs(findall(q.mask))
+            e[I]+=i/7; t[I]+=.0007i
+        end
+        start=DebyeModel3D(e,t;strengths=q.model.strengths,relaxation_times=q.model.relaxation_times)
+        le,ls=1.3,4e4
+        solution=run_fwi3d(q.grid,start,[q.source],q.rx,[q.w],[data],q.mask;param_type=:both,
+                           lambda=le,lambda_sigma=ls,max_iter=0,verbose=false)
+        x=solution.x
+        function objective(z)
+            re,rs=copy(e),copy(t); re[q.mask]=z[1:2:end]; rs[q.mask]=z[2:2:end]
+            state=DebyeModel3D(re,rs;strengths=q.model.strengths,relaxation_times=q.model.relaxation_times)
+            val=.5sum(abs2,forward3d(q.grid,state,q.source,q.rx,q.w)-data)
+            c=CartesianIndex(3,3,3)
+            for (axis,a) in enumerate((CartesianIndex(1,0,0),CartesianIndex(0,1,0),CartesianIndex(0,0,1)))
+                val+=prod(q.grid.spacing)/q.grid.spacing[axis]^2*(le*(re[c]-re[c+a])^2+ls*(rs[c]-rs[c+a])^2)
+            end
+            val
+        end
+        @test only(solution.loss_history) ≈ objective(x) rtol=1e-12
+        fd=fd_gradient(objective,x;h=2e-5,scales=repeat([3.,.005],count(q.mask)))
+        @test only(solution.grad_norm_history) ≈ norm(fd) rtol=2e-6
+        for kind in (:eps_inf,:sigma)
+            sol=run_fwi3d(g,m,[s],rx,[w],[d],mask;param_type=kind,max_iter=1,verbose=false)
+            @test length(sol.x)==1 && all(isfinite,sol.loss_history)
+        end
+    end
+end
+
+if abspath(PROGRAM_FILE)==@__FILE__
+    test_inverse3d_backend(nothing)
+    test_inverse3d_controls()
+end
