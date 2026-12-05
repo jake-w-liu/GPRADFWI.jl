@@ -119,7 +119,7 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
     x0 = eps_init[mask]
     all(v -> lower_bound <= v <= upper_bound, x0) ||
         throw(DomainError(x0, "initial parameters must lie within the requested bounds"))
-    idx_map = _build_idx_map(mask)
+    idx_map = iszero(lambda) ? nothing : _build_idx_map(mask)
     function survey(x, with_gradient)
         return device_survey(backend, x, configs, observations, waveforms, eps_init,
                              medium, sigma, mask, :eps_inf; precision, batch_size,

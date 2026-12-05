@@ -5,6 +5,14 @@
 
 using Enzyme
 
+@inline function _fd_secant(fa, fb, a, b)
+    df, dx = fb - fa, b - a
+    if isinf(df) || isinf(dx)
+        return (fb / 2 - fa / 2) / (b / 2 - a / 2)
+    end
+    return df / dx
+end
+
 """
     fd_gradient(f, x; h=1e-5, lower=nothing, upper=nothing, scales=nothing)
 
@@ -13,7 +21,8 @@ Reference implementation for validating AD gradients.
 
 The interior step is `h * max(abs(x[i]), 1)` by default, or `h * scales[i]`
 for supplied positive physical parameter scales. At bounds the method takes
-second-order one-sided differences. Fixed coordinates have zero projected derivative.
+second-order one-sided differences, or a secant when the interval contains only
+two representable values. Fixed coordinates have zero projected derivative.
 """
 function fd_gradient(f::Function, x::Vector{Float64}; h::Float64=1e-5,
                      lower=nothing, upper=nothing, scales=nothing)
@@ -41,26 +50,35 @@ function fd_gradient(f::Function, x::Vector{Float64}; h::Float64=1e-5,
             continue
         end
         hi = h * (isnothing(scales) ? max(abs(x[i]), 1.0) : scales[i])
-        if x[i] - hi >= lo && x[i] + hi <= hi_bound
-            a, b = x[i] - hi, x[i] + hi
-            a < b || throw(ArgumentError("step is below floating-point resolution"))
-            trial[i] = a
-            fa = f(trial)
+        a, b = _fd_points(x[i], hi, lo, hi_bound)
+        trial[i] = a
+        fa = f(trial)
+        if a < x[i] < b
             trial[i] = b
-            grad[i] = (f(trial) - fa) / (b - a)
+            fb = f(trial)
+            left, right = x[i] - a, b - x[i]
+            if left == right
+                grad[i] = _fd_secant(fa, fb, a, b)
+            else
+                isnothing(base) && (base = f(x))
+                # Linear interpolation of the two secants is exact for a
+                # quadratic even when opposite ULPs at x have unequal widths.
+                sl = _fd_secant(fa, base, a, x[i])
+                sr = _fd_secant(base, fb, x[i], b)
+                p, q, r = left <= right ? (sl, sr, left/right) : (sr, sl, right/left)
+                weighted = p + r * q
+                grad[i] = isfinite(weighted) ? weighted / (1 + r) :
+                                              p / (1 + r) + (r / (1 + r)) * q
+            end
         else
-            right = hi_bound - x[i] >= x[i] - lo
-            edge = right ? hi_bound : lo
-            step = copysign(min(hi, abs(edge - x[i]) / 2), edge - x[i])
-            a = clamp(x[i] + step, lo, hi_bound)
-            b = clamp(x[i] + 2step, lo, hi_bound)
-            a != x[i] && b != a || throw(ArgumentError("bound interval has too few distinct probe values"))
             isnothing(base) && (base = f(x))
-            trial[i] = a
-            slope_a = (f(trial) - base) / (a - x[i])
-            trial[i] = b
-            slope_b = (f(trial) - base) / (b - x[i])
-            grad[i] = slope_a + (a - x[i]) / (b - a) * (slope_a - slope_b)
+            slope_a = _fd_secant(base, fa, x[i], a)
+            grad[i] = slope_a
+            if a != b
+                trial[i] = b
+                slope_b = _fd_secant(base, f(trial), x[i], b)
+                grad[i] += (a - x[i]) / (b - a) * (slope_a - slope_b)
+            end
         end
         trial[i] = x[i]
     end
@@ -403,7 +421,9 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
     end
 
     # Pack initial parameters into flat vector
+    n_cells = count(param_mask)
     x0 = Float64[]
+    sizehint!(x0, param_stride * n_cells)
     for j in 1:ny, i in 1:nx
         if param_mask[i, j]
             if param_type == :eps_inf || param_type == :both
@@ -415,12 +435,10 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
         end
     end
 
-    # Build index map for Tikhonov regularization
-    idx_map = _build_idx_map(param_mask)
-
     # Multi-parameter stride and bounds
-    n_cells = count(param_mask)
     lam_sig = lambda_sigma < 0 ? lambda : lambda_sigma  # default to lambda
+    smooth = (param_type !== :sigma && lambda > 0) || (param_type !== :eps_inf && lam_sig > 0)
+    idx_map = smooth ? _build_idx_map(param_mask) : nothing
     lam_d = lambda_damp
     lam_d_sig = lambda_damp_sigma < 0 ? lambda_damp : lambda_damp_sigma
 

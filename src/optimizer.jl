@@ -1,3 +1,35 @@
+# Return centered points, or near and far points on one side of x. A
+# repeated point denotes the only representable neighbor inside the bounds.
+function _fd_points(x::Float64, step, lower, upper)
+    lo = max(-floatmax(Float64), Float64(lower))
+    hi = min(floatmax(Float64), Float64(upper))
+    lo < lower && (lo = nextfloat(lo))
+    hi > upper && (hi = prevfloat(hi))
+    left, right = x - step, x + step
+    if lo <= left && right <= hi
+        left = max(lo, min(left, prevfloat(x)))
+        right = min(hi, max(right, nextfloat(x)))
+        left < x < right && return left, right
+    end
+    edge = hi - x >= x - lo ? hi : lo
+    distance = abs(edge - x)
+    half = isfinite(distance) ? distance / 2 : abs(edge / 2 - x / 2)
+    delta = copysign(min(step, half), edge - x)
+    a = clamp(x + delta, lo, hi)
+    b = clamp(muladd(2.0, delta, x), lo, hi)
+    if a == x
+        a = edge > x ? min(nextfloat(x), hi) : max(prevfloat(x), lo)
+    end
+    if a == b || b == x
+        b = edge > x ? min(nextfloat(a), hi) : max(prevfloat(a), lo)
+        if b == a && lo < x < hi
+            return prevfloat(x), nextfloat(x)
+        end
+    end
+    a != x || throw(ArgumentError("bounds contain no distinct floating-point probe"))
+    return a, b
+end
+
 # Bounds, callbacks and regularizers use physical parameters. The two-loop
 # recursion operates in coordinates y = x ./ scale.
 function _projected_lbfgs(terms, gradient, x0, lower, upper;
@@ -42,42 +74,59 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
     next_active = similar(active)
     scaled_g = g .* scale
     initial_norm = _projected_gradient_norm(x, scaled_g, lower, upper, active)
+    isfinite(initial_norm) || throw(DomainError(initial_norm, "projected gradient exceeds the coordinate scale"))
     projected_norm = initial_norm
-    scaled_g[active] .= 0.0
+    @. scaled_g = ifelse(active, 0.0, scaled_g)
     s_hist = Vector{Vector{Float64}}()
     y_hist = Vector{Vector{Float64}}()
     rho = Float64[]
     trial = similar(x)
+    q = similar(x)
+    direction = similar(x)
+    displacement = similar(x)
+    a = zeros(5)
     for iter in 1:max_iter
         projected_norm <= 1e-10 * initial_norm && break
-        q = copy(scaled_g)
-        a = zeros(length(rho))
+        copyto!(q, scaled_g)
         for j in reverse(eachindex(rho))
             a[j] = rho[j] * dot(s_hist[j], q)
             axpy!(-a[j], y_hist[j], q)
         end
         if !isempty(rho)
-            q .*= dot(s_hist[end], y_hist[end]) / dot(y_hist[end], y_hist[end])
+            sy = dot(s_hist[end], y_hist[end])
+            yy = dot(y_hist[end], y_hist[end])
+            if iszero(yy) || !isfinite(yy)
+                ynorm = norm(y_hist[end])
+                q .*= (sy / ynorm) / ynorm
+            else
+                q .*= sy / yy
+            end
         end
         for j in eachindex(rho)
             axpy!(a[j] - rho[j] * dot(y_hist[j], q), s_hist[j], q)
         end
-        direction = .-q .* scale
+        @. direction = -q * scale
         accepted = false
         alpha = 1.0
         backtracks = 0
         new_terms = f
-        for attempt in 1:2
+        for attempt in 1:3
             if attempt == 2
                 empty!(s_hist)
                 empty!(y_hist)
                 empty!(rho)
                 direction .= .-scaled_g .* scale
                 alpha = min(1e-2, inv(norm(scaled_g)))
+            elseif attempt == 3
+                # Small-amplitude data can give a descent step below the
+                # resolution of x. Try one unit in scaled parameter space.
+                @. direction = -(scaled_g / projected_norm) * scale
+                alpha = 1.0
             end
             for _ in 1:24
                 @. trial = clamp(x + alpha * direction, lower, upper)
-                slope = dot(g, trial .- x)
+                @. displacement = trial - x
+                slope = dot(g, displacement)
                 if slope < 0
                     candidate = try
                         terms(trial)
@@ -93,6 +142,7 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
                     end
                 end
                 backtracks += 1
+                all(iszero, displacement) && break
                 alpha *= 0.5
             end
             accepted && break
@@ -102,24 +152,29 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
         all(isfinite, new_g) || throw(DomainError(new_g, "gradient must remain finite"))
         scaled_g .= new_g .* scale
         projected_norm = _projected_gradient_norm(trial, scaled_g, lower, upper, next_active)
-        scaled_g[next_active] .= 0.0
+        isfinite(projected_norm) || throw(DomainError(projected_norm, "projected gradient exceeds the coordinate scale"))
+        @. scaled_g = ifelse(next_active, 0.0, scaled_g)
         if active != next_active
             empty!(s_hist)
             empty!(y_hist)
             empty!(rho)
         else
-            s = (trial .- x) ./ scale
-            y = (new_g .- g) .* scale
-            y[next_active] .= 0.0
-            sy = dot(s,y)
-            if sy > eps(Float64) * norm(s) * norm(y) && isfinite(inv(sy))
+            @. q = displacement / scale
+            @. direction = ifelse(next_active, 0.0, (new_g - g) * scale)
+            sy = dot(q, direction)
+            if isfinite(sy) && sy > eps(Float64) * norm(q) * norm(direction) && isfinite(inv(sy))
                 if length(rho) == 5
-                    popfirst!(s_hist)
-                    popfirst!(y_hist)
+                    # The evicted pair becomes the next iteration's workspace.
+                    spare_s = popfirst!(s_hist)
+                    spare_y = popfirst!(y_hist)
                     popfirst!(rho)
+                    push!(s_hist, q)
+                    push!(y_hist, direction)
+                    q, direction = spare_s, spare_y
+                else
+                    push!(s_hist, copy(q))
+                    push!(y_hist, copy(direction))
                 end
-                push!(s_hist, s)
-                push!(y_hist, y)
                 push!(rho, inv(sy))
             end
         end

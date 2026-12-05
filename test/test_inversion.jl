@@ -109,6 +109,19 @@
         @test_throws DomainError fd_gradient(
             bounded_quadratic, [-0.1, 1.0, 1.0]; lower=lower, upper=upper,
         )
+        # Recover the slope of a translated linear function down to one
+        # representable neighbor, keeping every evaluation inside the box.
+        for (lo, hi, h) in ((1.,nextfloat(1.),1e-5), (prevfloat(1.),1.,1e-5),
+                            (prevfloat(1.),nextfloat(1.),1e-5), (-Inf,Inf,1e-20))
+            function linear(v)
+                lo <= only(v) <= hi || error("probe outside interval")
+                return 3 * (only(v) - 1)
+            end
+            @test fd_gradient(linear,[1.]; lower=[lo],upper=[hi],h) == [3.]
+        end
+        narrow(v) = ((only(v)-1) / eps())^2
+        @test fd_gradient(narrow,[1.]; lower=[prevfloat(1.)],upper=[nextfloat(1.)]) == [0.]
+        @test fd_gradient(only,[0.]; h=1e308) == [1.]
     end
 
     # ── Category F: AD vs FD cross-validation ─────────────────────────────

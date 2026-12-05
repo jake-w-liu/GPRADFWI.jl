@@ -27,6 +27,20 @@
     @test_throws ArgumentError run_fwi_multisource(args...;gradient_backend=:adjoint,block_size=1)
     @test_throws ArgumentError run_fwi_multisource(args...;eps_scale=0.)
 
+    # Scaling the measured electric field scales the loss quadratically.
+    # Even when the raw gradient is below one ULP at the starting model,
+    # the same permittivity is identifiable from these noiseless traces.
+    weak_wave = 1e-12 .* first(w)
+    weak_mask = falses(size(e))
+    weak_mask[6,7] = true
+    weak_truth = copy(e)
+    weak_truth[weak_mask] .= 5.2
+    weak_obs = run_forward!(c,weak_truth,d,t,s,weak_wave)
+    weak = run_fwi_multisource([c],[weak_obs],[weak_wave],e,d,t,s,weak_mask;
+                               max_iter=12,gradient_backend=:adjoint,verbose=false)
+    @test only(weak.eps_inf_est[weak_mask]) ≈ 5.2 atol=1e-8
+    @test last(weak.loss_history) < 1e-16 * first(weak.loss_history)
+
     # The unconstrained minimizer lies above the upper bound of the first coordinate.
     f(x) = (x[1]-3)^2 + (1000x[2]-2)^2
     terms(x) = (total=f(x),data=f(x),reg_eps=0.,reg_sigma=0.)
