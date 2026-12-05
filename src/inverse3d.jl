@@ -17,7 +17,7 @@ end
 @inline function _r3_reverse_e!(::Val{U}, I, d, qh, qe, dc, profiles, g, slots,
                                  tape, qtape, grad, sens, n) where U
     v,w = _r3_next(U),_r3_next(_r3_next(U))
-    if I[U]<g.n[U] && 1<I[v]<g.n[v] && 1<I[w]<g.n[w]
+    if _yee3_eactive(Val(U),I[1],I[2],I[3],g.n)
         # E_u is differentiated along w by H_v and along v by H_w.
         a,b = qh[2v-1],qh[2w]
         eb = d.E[U][I] + (a[I-_r3_offset(w)]-a[I]) + (b[I-_r3_offset(v)]-b[I])
@@ -56,7 +56,7 @@ end
 
 @inline function _r3_reverse_h!(::Val{U}, I, d, qe, qh, profiles, g) where U
     v,w = _r3_next(U),_r3_next(_r3_next(U))
-    if I[v]<g.n[v] && I[w]<g.n[w]
+    if _yee3_hactive(Val(U),I[1],I[2],I[3],g.n)
         a,b = qe[2v-1],qe[2w]
         hb = d.H[U][I] + (a[I]-a[I+_r3_offset(w)]) + (b[I]-b[I+_r3_offset(v)])
         d.H[U][I] = hb
@@ -149,7 +149,7 @@ function _r3_plan(grid,source,rx,waveform,observed,backend,T)
     upload(x)=_upload(backend,Int,x)
     density=T.(waveform ./ prod(grid.spacing))
     all(isfinite,density) || throw(ArgumentError("source current density exceeds the field precision"))
-    return (;src,density,observed=Array{Float64}(observed),nodes=upload(nodes),
+    return (;src,density,receivers=collect(rx),observed=Array{Float64}(observed),nodes=upload(nodes),
              components=upload(components),order=upload(indices),group_start=upload(starts))
 end
 
@@ -163,9 +163,10 @@ end
 
 function _r3_domain(grid,mask,backend)
     cells=_r3_mask_cells(grid,mask)
-    slots=zeros(Int,size(mask))
+    index_type=length(cells)<=typemax(Int32) ? Int32 : Int
+    slots=zeros(index_type,size(mask))
     slots[cells]=eachindex(cells)
-    return (;cells,device_cells=_upload(backend,Int,cells),slots=_upload(backend,Int,slots))
+    return (;cells,device_cells=_upload(backend,Int,cells),slots=_upload(backend,index_type,slots))
 end
 
 function _r3_active_pole(model,p,I)
@@ -196,36 +197,66 @@ function _r3_pole_sens(grid,model,cells,backend,T,requested)
     return map(x->_upload(backend,T,x),(;a_t,old,new,old_t,new_t))
 end
 
-function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true) where T
+function _r3_workspace(grid,backend,np,T,nc,np_grad,nt)
+    dims = size(grid)
+    state = _yee3_state(backend,(n=dims,p=grid.npml),np,T)
+    # All shots start at rest. History column one therefore stays zero
+    # across shots. Every subsequent column used by a shot is overwritten.
+    tape = KA.zeros(backend,T,nc,3,nt+1)
+    qtape = KA.zeros(backend,T,nc,3,np_grad,nt+1)
+    flux() = ntuple(_ -> KA.zeros(backend,T,dims...),6)
+    transpose = if nc > 0
+        grad = (e=KA.zeros(backend,T,nc),s=KA.zeros(backend,T,nc),
+                de=KA.zeros(backend,T,nc,np_grad),tau=KA.zeros(backend,T,nc,np_grad))
+        (;qe=flux(),qh=flux(),grad)
+    end
+    return (;state,tape,qtape,transpose)
+end
+
+function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspace=nothing) where T
     bk,g,dc=prepared.backend,prepared.g,prepared.dc
     np=size(dc.c1,4)
     nc=reverse ? length(domain.cells) : 0
     nt,nr=size(plan.observed)
     np_grad=reverse ? size(sens.old,2) : 0
-    state=_yee3_state(bk,g,np,T)
-    tape=KA.zeros(bk,T,nc,3,nt+1)
-    qtape=KA.zeros(bk,T,nc,3,np_grad,nt+1)
-    rec=KA.allocate(bk,T,(nt,nr))
-    measure=_r3_record!(bk,128)
-    nvox=prod(g.n)
-    for n in 1:nt
-        _yee3_step!(prepared,state,plan.src,plan.density[n])
-        measure(state,domain.device_cells,tape,qtape,plan.nodes,plan.components,rec,n,nvox;ndrange=max(nr,nc))
+    fresh=isnothing(workspace)
+    buffers=fresh ? _r3_workspace(grid,bk,np,T,nc,np_grad,nt) : workspace
+    (;state,tape,qtape)=buffers
+    _yee3_initialize!(state,g,nothing,!fresh)
+    if reverse
+        rec=KA.allocate(bk,T,(nt,nr))
+        measure=_r3_record!(bk,128)
+        for n in 1:nt
+            _yee3_step!(prepared,state,plan.src,plan.density[n])
+            measure(state,domain.device_cells,tape,qtape,plan.nodes,plan.components,rec,n,prod(g.n);ndrange=max(nr,nc))
+        end
+    else
+        # A line-search trial needs receiver traces only. Reuse the production
+        # recorder, which is fused with the electric update on accelerators.
+        recorder=_yee3_recorder(prepared,grid,plan.receivers,nt,T)
+        for n in 1:nt
+            _yee3_step!(prepared,state,plan.src,plan.density[n],recorder,n)
+        end
+        rec=recorder.values
     end
     KA.synchronize(bk)
-    residual=Float64.(Array(rec)) .- plan.observed
+    recorded=rec isa Matrix ? rec : Array(rec)
+    residual=Float64.(recorded) .- plan.observed
     all(isfinite,residual) || throw(DomainError(extrema(residual),"nonfinite 3D waveform residual"))
     misfit=sum(abs2,residual)/2
+    isfinite(misfit) || throw(DomainError(misfit,"3D waveform loss exceeds Float64 range"))
     reverse || return (;misfit)
-    residual_d=_upload(bk,T,residual)
+    seed=T===Float64 ? residual : T.(residual)
+    all(isfinite,seed) || throw(DomainError(extrema(residual),"receiver residual exceeds the adjoint precision"))
+    residual_d=_upload(bk,T,seed)
     # Reuse primal field and CPML storage for the identically zero terminal adjoint.
-    for group in (state.E,state.H,state.Q,state.psiE,state.psiH), a in group
-        fill!(a,zero(T))
+    _yee3_initialize!(state,g,nothing,true)
+    (;qe,qh,grad)=buffers.transpose
+    if !fresh
+        for group in (qe,qh,grad), a in group
+            fill!(a,zero(T))
+        end
     end
-    qe=ntuple(_->KA.zeros(bk,T,g.n...),6)
-    qh=ntuple(_->KA.zeros(bk,T,g.n...),6)
-    grad=(e=KA.zeros(bk,T,nc),s=KA.zeros(bk,T,nc),
-          de=KA.zeros(bk,T,nc,np_grad),tau=KA.zeros(bk,T,nc,np_grad))
     inject=_r3_inject!(bk,128)
     electric=_r3_e_bar!(bk,(8,4,4))
     magnetic=_r3_h_bar!(bk,(8,4,4))
@@ -238,8 +269,10 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true) where 
     de,tau=Float64.(Array(grad.de)),Float64.(Array(grad.tau))
     gradient=(eps_inf=Float64.(Array(grad.e)),sigma=Float64.(Array(grad.s)),
               strengths=ntuple(p->de[:,p],np_grad),relaxation_times=ntuple(p->tau[:,p],np_grad))
+    all(a -> all(isfinite,a),(gradient.eps_inf,gradient.sigma,de,tau)) ||
+        throw(DomainError(misfit,"nonfinite 3D material gradient"))
     stats=(;masked_voxels=nc,time_steps=nt,field_precision=T,
-            electric_tape_bytes=sizeof(T)*length(tape),polarization_tape_bytes=sizeof(T)*length(qtape))
+            electric_tape_bytes=sizeof(T)*3nc*(nt+1),polarization_tape_bytes=sizeof(T)*3nc*(nt+1)*np_grad)
     return (;misfit,gradient,stats)
 end
 
@@ -321,22 +354,41 @@ Bounded L-BFGS fits `:eps_inf`, `:sigma` or interleaved `:both` under
 `eps_scale` and `sigma_scale` set physical parameter step units. Optional
 `lambda` and `lambda_sigma` penalize the squared spatial gradients of the
 respective maps, integrated over neighboring selected voxels with the physical
-grid spacings. Exterior values and all Debye poles retain the initial model.
+grid spacings. These three modes fix all Debye poles.
+
+`param_type=:material` fits ε∞, σ and every Debye pole in each selected voxel.
+Its physical coordinates are interleaved as `(ε∞, σ, Δε₁, τ₁, Δε₂, τ₂, …)`
+in column-major voxel order, with τ in seconds. All fitted strengths and times
+must be positive. A model with zero poles uses the same coordinates as `:both`.
+Set `strength_bounds=(lower, upper)` and `tau_bounds=(lower, upper)`, with a scalar
+or one value per pole on either side. The default lower bound for each property
+is √eps(Float64) times its smallest selected initial value, and the upper bound
+is unbounded. Equal positive bounds fix a coordinate. `strength_scales` and
+`tau_scales` default to the median selected initial property of each pole.
+`lambda_strength` and `lambda_tau` weight the same physical spatial-gradient
+penalty per pole. These scales and weights may also be scalars or per-pole lists.
 The default adjoint runs all field updates on `backend`. The optional
 `:enzyme` gradient uses the CPU Float64 implementation.
 
 Return `model`, `eps_inf_est`, `sigma_est`, `x`, `n_iter`, and the
 objective, gradient and line-search histories of the accepted iterates.
+The material mode also returns the final packed physical `gradient` and
+`loss_reg_strength_history` and `loss_reg_tau_history`, each a tuple per iterate.
 """
 function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,waveforms,observations,mask;
                    param_type::Symbol=:eps_inf, max_iter::Int=30,
                    lower_bound::Real=1., upper_bound::Real=25.,
                    lower_bound_sigma::Real=0.,upper_bound_sigma::Real=.1,
                    eps_scale::Real=1., sigma_scale::Real=.005, lambda::Real=0.,
-                   lambda_sigma::Real=0.,shot_weights=ones(length(sources)),backend=nothing,
+                   lambda_sigma::Real=0.,strength_bounds=nothing,tau_bounds=nothing,
+                   strength_scales=nothing,tau_scales=nothing,lambda_strength=nothing,lambda_tau=nothing,
+                   shot_weights=ones(length(sources)),backend=nothing,
                    precision::Type=_field_precision(backend),gradient_backend::Symbol=:adjoint,
                    callback=nothing,verbose::Bool=true)
-    stride=_parameter_stride(param_type)
+    param_type in (:eps_inf,:sigma,:both,:material) || throw(ArgumentError("unknown 3D parameter type: $param_type"))
+    fit_material = param_type === :material
+    pole_options = (strength_bounds,tau_bounds,strength_scales,tau_scales,lambda_strength,lambda_tau)
+    fit_material || all(isnothing,pole_options) || throw(ArgumentError("pole options require param_type=:material"))
     ns=length(sources)
     ns>0 && !isempty(receivers) || throw(ArgumentError("a 3D survey requires sources and receivers"))
     length(waveforms)==length(observations)==length(shot_weights)==ns ||
@@ -361,58 +413,123 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     bk=isnothing(backend) ? KA.CPU() : backend
     domain=_r3_domain(grid,mask,bk)
     cells=domain.cells
-    dims=(grid.nx,grid.ny,grid.nz)
-    full(a)=a isa Real ? fill(Float64(a),dims) : Array{Float64}(a)
-    e0,s0=full(initial.eps_inf),full(initial.sigma)
-    size(e0)==size(s0)==dims || throw(DimensionMismatch("initial property fields must match the 3D grid"))
+    _yee3_validate_model(grid,initial)
+    full(a)=a isa Real ? fill(Float64(a),size(grid)) : a
+    strengths = fit_material ? map(full,initial.strengths) : ()
+    times = fit_material ? map(full,initial.relaxation_times) : ()
+    fields = _r3_channels(full(initial.eps_inf),full(initial.sigma),strengths,times)
+    selected = param_type === :sigma ? (2,) : param_type === :eps_inf ? (1,) : eachindex(fields)
+    stride = length(selected)
+    ds = _r3_pole_controls(strengths,cells,strength_bounds,strength_scales,lambda_strength,"strength")
+    ts = _r3_pole_controls(times,cells,tau_bounds,tau_scales,lambda_tau,"relaxation time")
+    function expand_options(e,s,d,t)
+        values = _r3_channels(e,s,d,t)
+        return repeat([Float64(values[i]) for i in selected],length(cells))
+    end
+    lower = expand_options(lower_bound,lower_bound_sigma,ds.lower,ts.lower)
+    upper = expand_options(upper_bound,upper_bound_sigma,ds.upper,ts.upper)
+    scales = expand_options(eps_scale,sigma_scale,ds.scale,ts.scale)
+    penalties = _r3_channels(lambda,lambda_sigma,ds.weight,ts.weight)
+    x0 = [fields[field][cell] for cell in cells for field in selected]
     plans=[_r3_plan(grid,sources[k],rx[k],waveforms[k],observations[k],bk,precision) for k in 1:ns]
-    sens=_r3_pole_sens(grid,initial,cells,bk,precision,false)
-    offset_e=param_type===:sigma ? 0 : 1
-    offset_s=param_type===:eps_inf ? 0 : stride
-    nc=length(cells)
-    function pack(e,s)
-        param_type===:eps_inf && return copy(e)
-        param_type===:sigma && return copy(s)
-        x=Vector{Float64}(undef,2nc)
-        x[1:2:end]=e
-        x[2:2:end]=s
-        return x
-    end
-    x0=pack(e0[cells],s0[cells])
-    bounds(a,b)=pack(fill(Float64(a),nc),fill(Float64(b),nc))
+    fixed_sens=_r3_pole_sens(grid,initial,cells,bk,precision,false)
+    fit_poles = !isempty(strengths)
+    adjoint_cells = gradient_backend === :adjoint ? length(cells) : 0
+    active_nt = maximum(length(waveforms[k]) for k in 1:ns if shot_weights[k]>0)
+    workspace = _r3_workspace(grid,bk,length(initial.strengths),precision,adjoint_cells,
+                              adjoint_cells>0 ? length(strengths) : 0,active_nt)
+    # DebyeModel3D owns its maps. Only cells in the inversion mask change
+    # between line-search trials, so the full-volume buffers can be reused.
+    working = DebyeModel3D(fields[1],fields[2];strengths=fit_material ? strengths : initial.strengths,
+                           relaxation_times=fit_material ? times : initial.relaxation_times)
+    working_fields = _r3_channels(working.eps_inf,working.sigma,working.strengths,working.relaxation_times)
     function material(x)
-        e,s=copy(e0),copy(s0)
-        offset_e!=0 && (e[cells]=view(x,offset_e:stride:length(x)))
-        offset_s!=0 && (s[cells]=view(x,offset_s:stride:length(x)))
-        return DebyeModel3D(e,s;strengths=initial.strengths,relaxation_times=initial.relaxation_times)
+        for (slot,field) in pairs(selected)
+            view(working_fields[field],cells) .= view(x,slot:stride:length(x))
+        end
+        return working
     end
-    edges=iszero(lambda) && iszero(lambda_sigma) ? Tuple{Int,Int,Float64}[] : _r3_edges(grid,mask,cells)
+    edges = any(f -> !iszero(penalties[f]),selected) ? _r3_edges(grid,mask,cells) : Tuple{Int,Int,Float64}[]
+    zero_poles = map(_ -> 0.0,strengths)
+    current = Ref((gradient=Float64[],strengths=zero_poles,times=zero_poles))
+    strength_history, tau_history = typeof(zero_poles)[], typeof(zero_poles)[]
     function evaluate(x,reverse)
         m=material(x)
-        prepared=_yee3_prepare(grid,m,backend,precision)
+        use_enzyme = reverse && gradient_backend === :enzyme
+        prepared = use_enzyme ? nothing : _yee3_prepare(grid,m,backend,precision)
+        sens = fit_poles && reverse && !use_enzyme ? _r3_pole_sens(grid,m,cells,bk,precision,true) : fixed_sens
         total=0.0
         g=reverse ? zeros(length(x)) : nothing
         for k in 1:ns
             weight=shot_weights[k]
             iszero(weight) && continue
-            out=if reverse && gradient_backend===:enzyme
-                ad_gradient3d(grid,m,sources[k],rx[k],waveforms[k],observations[k];mask)
+            out=if use_enzyme
+                ad_gradient3d(grid,m,sources[k],rx[k],waveforms[k],observations[k];mask,pole_gradients=fit_poles)
             else
-                _r3_shot(grid,prepared,plans[k],domain,sens,precision;reverse)
+                _r3_shot(grid,prepared,plans[k],domain,sens,precision;reverse,workspace)
             end
             total+=weight*out.misfit
             if reverse
-                offset_e!=0 && (view(g,offset_e:stride:length(x)) .+= weight.*out.gradient.eps_inf)
-                offset_s!=0 && (view(g,offset_s:stride:length(x)) .+= weight.*out.gradient.sigma)
+                shot = out.gradient
+                components = _r3_channels(shot.eps_inf,shot.sigma,shot.strengths,shot.relaxation_times)
+                for (slot,field) in pairs(selected)
+                    view(g,slot:stride:length(x)) .+= weight .* components[field]
+                end
             end
         end
-        re=_r3_penalty!(g,x,edges,lambda,stride,offset_e)
-        rs=_r3_penalty!(g,x,edges,lambda_sigma,stride,offset_s)
-        return (;terms=(total=total+re+rs,data=total,reg_eps=re,reg_sigma=rs),gradient=g)
+        reg = zeros(length(fields))
+        for (slot,field) in pairs(selected)
+            reg[field] = _r3_penalty!(g,x,edges,penalties[field],stride,slot)
+        end
+        if fit_material && reverse
+            current[] = (;gradient=g,strengths=Tuple(reg[3:2:end]),times=Tuple(reg[4:2:end]))
+        end
+        loss = total + reg[1] + reg[2] + sum(@view reg[3:end])
+        return (;terms=(total=loss,data=total,reg_eps=reg[1],reg_sigma=reg[2]),gradient=g)
+    end
+    function record_material(state)
+        push!(strength_history,current[].strengths)
+        push!(tau_history,current[].times)
+        isnothing(callback) || callback((;state...,loss_reg_strength=current[].strengths,loss_reg_tau=current[].times))
     end
     result=_projected_lbfgs(x->evaluate(x,false).terms,x->evaluate(x,true).gradient,
-                            x0,bounds(lower_bound,lower_bound_sigma),bounds(upper_bound,upper_bound_sigma);
-                            max_iter,verbose,callback,scale=bounds(eps_scale,sigma_scale))
+                            x0,lower,upper; max_iter,verbose,scale=scales,
+                            callback=fit_material ? record_material : callback)
     model=material(result.x)
-    return (;model,eps_inf_est=model.eps_inf,sigma_est=model.sigma,n_iter=length(result.loss_history)-1,result...)
+    out = (;model,eps_inf_est=model.eps_inf,sigma_est=model.sigma,n_iter=length(result.loss_history)-1,result...)
+    return fit_material ? (;out...,gradient=current[].gradient,loss_reg_strength_history=strength_history,
+                           loss_reg_tau_history=tau_history) : out
+end
+
+_r3_channels(e,s,strengths,times) = (e,s,Iterators.flatten(zip(strengths,times))...)
+
+function _r3_pole_option(value,defaults,name)
+    isnothing(value) && return defaults
+    if value isa Real
+        isempty(defaults) && throw(ArgumentError("$name does not apply to a model without poles"))
+        return map(_ -> Float64(value),defaults)
+    end
+    value isa Union{AbstractVector,Tuple} || throw(ArgumentError("$name must be a scalar or a per-pole list"))
+    length(value) == length(defaults) || throw(DimensionMismatch("$name requires one value per pole"))
+    all(v -> v isa Real,value) || throw(ArgumentError("$name values must be real"))
+    return Tuple(Float64.(value))
+end
+
+function _r3_pole_controls(fields,cells,bounds,scales,weights,name)
+    values = map(f -> f[cells],fields)
+    all(v -> all(>(0),v),values) || throw(DomainError(name,"fitted pole $name must be positive at selected voxels"))
+    if bounds !== nothing
+        bounds isa Union{Tuple,AbstractVector} && length(bounds) == 2 ||
+            throw(ArgumentError("$name bounds must be a (lower, upper) pair"))
+    end
+    lower_default(v) = max(nextfloat(0.0),sqrt(eps(Float64))*minimum(v))
+    lower = _r3_pole_option(isnothing(bounds) ? nothing : first(bounds),map(lower_default,values),"$name lower bound")
+    upper = _r3_pole_option(isnothing(bounds) ? nothing : last(bounds),map(_ -> Inf,values),"$name upper bound")
+    scale = _r3_pole_option(scales,map(median,values),"$name scale")
+    weight = _r3_pole_option(weights,map(_ -> 0.0,values),"$name regularization")
+    all(i -> isfinite(lower[i]) && 0 < lower[i] <= upper[i],eachindex(lower)) ||
+        throw(ArgumentError("$name bounds must be positive and ordered"))
+    all(v -> isfinite(v) && v > 0,scale) || throw(ArgumentError("$name scales must be finite and positive"))
+    all(v -> isfinite(v) && v >= 0,weight) || throw(ArgumentError("$name weights must be finite and nonnegative"))
+    return (;lower,upper,scale,weight)
 end

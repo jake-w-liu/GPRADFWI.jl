@@ -124,7 +124,10 @@ function ad_gradient3d(grid::YeeGrid3D, model::DebyeModel3D, source::YeePoint3D,
             Enzyme.Const((b-1)*span+1), Enzyme.Const(min(b*span,nt)))
         misfit += loss
     end
+    isfinite(misfit) || throw(DomainError(misfit,"3D waveform loss exceeds Float64 range"))
     gradient = _ad3_material_gradient(model,bars,cells,grid.dt,Val(pole_gradients))
+    fields = (gradient.eps_inf,gradient.sigma,gradient.strengths...,gradient.relaxation_times...)
+    all(a -> all(isfinite,a),fields) || throw(DomainError(misfit,"nonfinite 3D material gradient"))
     stats = (; block_size=span, nblocks, checkpoints=length(saved), state_bytes,
              checkpoint_bytes=Base.checked_mul(length(saved),state_bytes),
              replayed_steps=length(saved)*span)

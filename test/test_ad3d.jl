@@ -55,6 +55,7 @@ using Test, LinearAlgebra, GPRADFWI
     check(entire.gradient.eps_inf,r.gradient.eps_inf)
     @test isempty(entire.gradient.strengths)
     @test_throws ArgumentError ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=0)
+    @test_throws DomainError ad_gradient3d(grid,model,source,[source],[1e-6],fill(1e200,1,1);mask)
 
     # The optimizer must receive the same physical gradient through either backend.
     for kind in (:adjoint,:enzyme)

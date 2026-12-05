@@ -4,6 +4,7 @@ include("test_device.jl")
 include("test_device_survey.jl")
 include("test_reference3d.jl")
 include("test_inverse3d.jl")
+include("test_pole_fwi3d.jl")
 
 if ARGS == ["cuda"]
     @eval using CUDA
@@ -14,6 +15,7 @@ if ARGS == ["cuda"]
     for T in (Float64,Float32)
         test_reference3d(CUDA.CUDABackend();precision=T)
         test_inverse3d_backend(CUDA.CUDABackend();precision=T)
+        test_pole_fwi3d(CUDA.CUDABackend();precision=T,check_enzyme=false)
     end
 elseif ARGS == ["metal"]
     @eval using Metal
@@ -22,6 +24,7 @@ elseif ARGS == ["metal"]
     test_device_survey(Metal.MetalBackend(); precisions=(Float32,))
     test_reference3d(Metal.MetalBackend();precision=Float32)
     test_inverse3d_backend(Metal.MetalBackend();precision=Float32)
+    test_pole_fwi3d(Metal.MetalBackend();precision=Float32,check_enzyme=false)
 else
     error("provide cuda or metal")
 end

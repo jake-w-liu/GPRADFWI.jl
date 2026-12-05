@@ -92,6 +92,22 @@ function test_inverse3d_backend(backend;precision=GPRADFWI._field_precision(back
         @test fwi.sigma_est[.!mask]==model.sigma[.!mask]
         @test fwi.model.strengths==model.strengths
         @test length(fwi.x)==2count(mask)
+        # A face-normal source at index 1 is an updated edge. Tangential
+        # receivers on that face are prescribed zero, even with a nonzero residual.
+        face=YeePoint3D(1,3,3,:Ex)
+        face_rx=[face,YeePoint3D(1,3,3,:Ey),YeePoint3D(1,4,3,:Hz)]
+        region=falses(size(grid)); region[1,3,3]=true
+        nd=DebyeModel3D(5.1,.005)
+        inst=DebyeModel3D(3.1,.005;strengths=2.,relaxation_times=0.)
+        d=forward3d(grid,nd,face,face_rx,w); d[:,2].=1
+        nd_adj=gradient3d(grid,nd,face,face_rx,w,.91d;mask=region,backend,precision)
+        inst_adj=gradient3d(grid,inst,face,face_rx,w,.91d;mask=region,backend,precision)
+        @test nd_adj.gradient.eps_inf ≈ inst_adj.gradient.eps_inf rtol=tol
+        @test nd_adj.gradient.sigma ≈ inst_adj.gradient.sigma rtol=tol
+        clean=copy(d); clean[:,2].=0
+        known=gradient3d(grid,nd,face,face_rx,w,.91clean;mask=region,backend,precision)
+        @test nd_adj.gradient.eps_inf ≈ known.gradient.eps_inf rtol=tol
+        @test nd_adj.misfit-known.misfit ≈ .5length(w)*.91^2 rtol=tol
     end
 end
 
@@ -118,6 +134,7 @@ function test_inverse3d_controls()
         @test_throws DimensionMismatch gradient3d(g,m,s,rx,w,zeros(1,3);mask)
         @test_throws ArgumentError gradient3d(g,m,s,rx,w,fill(NaN,1,2);mask)
         @test_throws ArgumentError gradient3d(g,m,YeePoint3D(3,3,3,:Hy),rx,w,d;mask)
+        @test_throws DomainError gradient3d(g,m,s,rx,w,fill(1e100,1,2);mask,precision=Float32)
         @test_throws ArgumentError run_fwi3d(g,m,[s],rx,[w],[d],mask;max_iter=0,shot_weights=[0.])
         @test_throws ArgumentError run_fwi3d(g,m,[s],rx,[w],[d],mask;gradient_backend=:enzyme,precision=Float32)
         @test_throws DomainError run_fwi3d(g,m,[s],rx,[w],[d],mask;lower_bound=4.)
