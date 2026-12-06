@@ -271,24 +271,38 @@ end
 # (examples/benchmark_ad3d.jl); four states per step bound it here.
 _ad3_shot_bytes(stats) = (stats.checkpoints + 3 + 4*stats.block_size)*stats.state_bytes
 
+# The same bound before the shot runs, from its schedule: blocks of `block`
+# steps in segments of `segment` steps (nothing for one level).
+function _ad3_shot_bytes(nt,block,segment,state_bytes)
+    span = min(block,nt)
+    nblocks = cld(nt,span)
+    per = isnothing(segment) ? nblocks : min(segment ÷ span,nblocks)
+    held = cld(nblocks,per)-1 + per-1
+    return (held + 3 + 4*span)*state_bytes
+end
+
 # Run `shot(k)` for every index in `active` and return the results in a vector of length `ns`.
 # With several threads the shots run concurrently, but only while the collector is paused: a collection
 # that starts while another thread executes Enzyme-generated code crashed Julia 1.12 with Enzyme 0.13.
-# The first shot runs alone, which completes compilation and gives the memory of one shot. Later
-# shots run in groups that fit in three quarters of the free memory. Every shot has its own shadow
-# arrays, so the shots stay independent on the interactive threads of a process with one default
-# thread, where Enzyme generates no atomic updates (`_shot_pool`).
-function _concurrent_enzyme_shots(shot,active,ns,shot_bytes)
+# Shots that need differently compiled code have different `variant(k)`; the first shot of every
+# variant runs alone, so that Enzyme compiles while the collector runs. The other shots run in
+# groups that fit in three quarters of the free memory, with `bytes(k)` the largest memory of shot
+# k. Every shot has its own shadow arrays, so the shots stay independent on the interactive threads
+# of a process with one default thread, where Enzyme generates no atomic updates (`_shot_pool`).
+function _concurrent_enzyme_shots(shot,active,ns;variant=Returns(nothing),bytes=Returns(0))
     pool,threads = _shot_pool()
     out = Vector{Any}(nothing,ns)
     queue = collect(active)
-    if shot_bytes[] == 0 && !isempty(queue)
-        k = popfirst!(queue)
+    compiled = Set{Any}()
+    for k in active
+        variant(k) in compiled && continue
+        push!(compiled,variant(k))
         out[k] = shot(k)
-        shot_bytes[] = _ad3_shot_bytes(out[k].stats)
+        filter!(!=(k),queue)
     end
     while !isempty(queue)
-        fits = shot_bytes[] == 0 ? 1 : Sys.free_memory() ÷ 4 * 3 ÷ shot_bytes[]
+        need = maximum(bytes,queue)
+        fits = need > 0 ? Sys.free_memory() ÷ 4 * 3 ÷ need : threads
         width = Int(min(threads,length(queue),fits))
         batch = splice!(queue,1:max(width,1))
         if width < 2
@@ -300,11 +314,9 @@ function _concurrent_enzyme_shots(shot,active,ns,shot_bytes)
         GC.gc()
         was_enabled = GC.enable(false)
         try
-            tasks = [Threads.@spawn pool shot(k) for k in batch]
             # Every shot ends before the collector may run again, also when one of them fails.
-            foreach(t -> (try wait(t) catch end),tasks)
-            for (k,t) in zip(batch,tasks)
-                out[k] = fetch(t)
+            for (k,result) in zip(batch,_fetch_shots([Threads.@spawn pool shot(k) for k in batch]))
+                out[k] = result
             end
         finally
             GC.enable(was_enabled)

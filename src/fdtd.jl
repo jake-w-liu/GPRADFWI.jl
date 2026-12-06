@@ -417,9 +417,13 @@ _shot_pool() = Threads.nthreads(:default) == 1 && Threads.nthreads(:interactive)
 function _map_shots(f::F, n::Integer) where {F}
     pool, threads = _shot_pool()
     (threads == 1 || n < 2) && return [f(k) for k in 1:n]
-    tasks = [Threads.@spawn pool f(k) for k in 1:n]
-    # Every shot ends before the error of a failed one is raised, as itself
-    # and not inside the wrapper that `fetch` adds.
+    return _fetch_shots([Threads.@spawn pool f(k) for k in 1:n])
+end
+
+# The results of `tasks` in order. Every task ends before the error of the
+# first failed one is raised, as itself and not inside the wrapper that
+# `fetch` adds, so a failing shot raises the same error on any thread layout.
+function _fetch_shots(tasks)
     failure = nothing
     for task in tasks
         try

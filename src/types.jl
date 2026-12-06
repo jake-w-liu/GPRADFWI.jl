@@ -246,7 +246,8 @@ function create_config(;
     cpml = CPMLParams(npml=npml)
     rx_iy_vec = fill(rx_iy, length(rx_ix_list))
 
-    config = FDTDConfig(nx, ny, dx, dy, dt, nt, cpml, source, rx_ix_list, rx_iy_vec)
+    # The configuration owns its receiver list, so a caller may reuse the vector for another shot.
+    config = FDTDConfig(nx, ny, dx, dy, dt, nt, cpml, source, copy(rx_ix_list), rx_iy_vec)
     _validate_config(config)
     return config
 end

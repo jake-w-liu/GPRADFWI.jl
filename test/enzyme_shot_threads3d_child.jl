@@ -26,3 +26,25 @@ fit(kind) = run_fwi3d(grid, host, sources, receivers, waves, observed, window;
 ad, adjoint = fit(:enzyme), fit(:adjoint)
 println("misfit reduction ", last(ad.loss_data_history) / first(ad.loss_data_history))
 println("model difference ", maximum(abs, ad.eps_inf_est .- adjoint.eps_inf_est))
+# Unit and non-unit shot weights need two compiled versions of the Enzyme
+# block: the first shot of each version runs before any concurrent batch.
+weights = [1.0, 0.7, 2.0, 1.3]
+mixed(kind) = run_fwi3d(grid, host, sources, receivers, waves, observed, window; shot_weights=weights,
+                        max_iter=2, gradient_backend=kind, verbose=false)
+println("mixed weights model difference ", maximum(abs, mixed(:enzyme).eps_inf_est .- mixed(:adjoint).eps_inf_est))
+spans = Vector{NTuple{2,Float64}}(undef, 6)
+GPRADFWI._concurrent_enzyme_shots(1:6, 6; variant=isodd, bytes=Returns(1)) do k
+    started = time(); sleep(0.3); spans[k] = (started, time()); k
+end
+first_two_end = max(spans[1][2], spans[2][2])
+println("warm-up before batches ", spans[1][2] <= spans[2][1] && all(spans[k][1] >= first_two_end for k in 3:6))
+failed = try
+    GPRADFWI._concurrent_enzyme_shots(1:4, 4) do k
+        k == 3 && throw(DomainError(k, "shot 3"))
+        k
+    end
+    "nothing"
+catch err
+    string(typeof(err))
+end
+println("failed shot raises ", failed)

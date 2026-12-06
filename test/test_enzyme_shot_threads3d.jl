@@ -14,4 +14,7 @@
     # The two gradients are equal to rounding. Three L-BFGS steps amplify that
     # difference to about 1e-12 of a permittivity near 4.
     @test value("model difference") < 1e-9
+    @test value("mixed weights model difference") < 1e-9
+    @test occursin("warm-up before batches true", output)
+    @test occursin("failed shot raises DomainError", output)
 end

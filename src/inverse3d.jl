@@ -798,7 +798,7 @@ penalty per pole. These scales and weights may also be scalars or per-pole lists
 The default adjoint runs all field updates on `backend`. The optional
 `:enzyme` gradient uses the CPU Float64 implementation. With more than one
 Julia thread it runs the shots of one gradient concurrently, as many as fit
-in half of the free memory, and pauses garbage collection while they run.
+in three quarters of the free memory, and pauses garbage collection while they run.
 
 Return `model`, `eps_inf_est`, `sigma_est`, `x`, `n_iter`, and the
 objective, gradient and line-search histories of the accepted iterates.
@@ -908,7 +908,7 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     edges = any(f -> !iszero(penalties[f]),selected) ? _r3_edges(grid,mask,cells) : Tuple{Int,Int,Float64}[]
     zero_poles = map(_ -> 0.0,strengths)
     current = Ref((gradient=Float64[],strengths=zero_poles,times=zero_poles))
-    shot_bytes = Ref(0)
+    ad_state_bytes = Ref(0)
     strength_history, tau_history = typeof(zero_poles)[], typeof(zero_poles)[]
     function evaluate(x,reverse)
         m=material(x)
@@ -937,7 +937,17 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
                 @lock ad_lock push!(ad_free,borrowed)
             end
         end
-        enzyme_out = use_enzyme ? _concurrent_enzyme_shots(enzyme_shot,findall(!iszero,shot_weights),ns,shot_bytes) : nothing
+        if use_enzyme && iszero(ad_state_bytes[])
+            # The first workspace gives the size of the state; later shots borrow it.
+            first_workspace=_ad3_workspace(prepared,length(m.strengths))
+            ad_state_bytes[]=sum(group -> sum(sizeof,group),first_workspace.state)
+            @lock ad_lock push!(ad_free,first_workspace)
+        end
+        # Shots with and without stored seeds use differently compiled Enzyme code.
+        shot_memory(k)=_ad3_shot_bytes(length(waveforms[k]),_ad3_schedule(length(waveforms[k]),block_size,segment_size)...,
+                                       ad_state_bytes[])
+        enzyme_out = use_enzyme ? _concurrent_enzyme_shots(enzyme_shot,findall(!iszero,shot_weights),ns;
+                                                           variant=k -> isnothing(seed_cache[k]),bytes=shot_memory) : nothing
         for k in 1:ns
             weight=Float64(shot_weights[k])
             iszero(weight) && continue

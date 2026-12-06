@@ -307,8 +307,10 @@ end
 
 Run multi-source full-waveform inversion using L-BFGS optimization.
 Each source position has its own FDTDConfig and observed data. The total misfit
-is the sum over all sources, and gradients are accumulated per-source to keep
-peak memory at single-source level.
+is the sum over all sources, and gradients are accumulated per source. With one
+thread the peak memory stays at the level of one source; with several threads
+every concurrently running shot of the `:adjoint` gradient holds its own
+trajectory.
 
 When Julia has several threads, the forward solves of an objective evaluation
 and the shots of the `:adjoint` gradient run concurrently on the processor,
@@ -411,6 +413,9 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
     (isfinite(lambda_damp_sigma) &&
      (lambda_damp_sigma == -1.0 || lambda_damp_sigma >= 0.0)) ||
         throw(ArgumentError("lambda_damp_sigma must be -1 or finite and nonnegative"))
+    # Both scales are checked, also the one that the parameter type leaves unused.
+    isfinite(eps_scale) && eps_scale > 0 && isfinite(sigma_scale) && sigma_scale > 0 ||
+        throw(ArgumentError("eps_scale and sigma_scale must be positive and finite"))
     isfinite(lower_bound) && isfinite(upper_bound) && 0 < lower_bound <= upper_bound ||
         throw(ArgumentError("permittivity bounds must be finite and ordered"))
     isfinite(lower_bound_sigma) && isfinite(upper_bound_sigma) &&
@@ -605,7 +610,7 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
     fit = _projected_lbfgs(objective_terms, multi_gradient, x0, lb_vec, ub_vec;
                            max_iter, verbose, callback, scale)
     eps_est, sigma_est = _unpack_material_maps(fit.x, eps_inf_init, sigma_init, param_mask, param_type)
-    return FWIResult(eps_est, deps_map, sigma_est, fit.loss_history, fit.grad_norm_history,
+    return FWIResult(eps_est, copy(deps_map), sigma_est, fit.loss_history, fit.grad_norm_history,
                      fit.loss_data_history, fit.loss_reg_eps_history, fit.loss_reg_sigma_history,
                      fit.step_alpha_history, fit.line_search_backtracks, length(fit.loss_history)-1)
 end
