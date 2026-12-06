@@ -68,6 +68,7 @@ include(joinpath(@__DIR__, "..", "examples", "estimate_3d_resources.jl"))
     @test x.halo_sent_bytes_per_step_per_shot == 30*8*8
     @test x.halo_messages_per_step_per_shot == 4
     @test x.replay_steps_per_survey == 6*5
+    @test x.survey_disk_checkpoint_io_bytes == 2 * 2 * 16256 * 5
     @test x.checkpointed_survey_halo_sent_bytes == (2*7+6)*5*30*8*8
     @test x.checkpointed_survey_halo_messages == (2*7+6)*5*4
     # The record of a step may differ from one state, as in reverse-mode AD.
@@ -86,6 +87,8 @@ include(joinpath(@__DIR__, "..", "examples", "estimate_3d_resources.jl"))
     two = estimate_3d_resources((4,5,6), 37; args..., segment_size=12)
     @test two.per_shot_restart_states == 6 && two.per_shot_restart_bytes == 6 * 16256
     @test two.replay_steps_per_survey == 5 * 63
+    # Kept on disk, the starts of blocks 2 to 13 are each written and read once.
+    @test two.survey_disk_checkpoint_io_bytes == 2 * 12 * 16256 * 5
     @test two.per_shot_block_bytes == x.per_shot_block_bytes
     @test two.checkpointed_survey_halo_messages == (2*37+63)*5*4
     level = estimate_3d_resources((4,5,6), 37; args...)

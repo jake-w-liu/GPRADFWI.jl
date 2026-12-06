@@ -37,7 +37,7 @@ nx,ny,nz,nt,poles,active_shots,shots,receivers,parameters,npml,block_size,segmen
 200,170,170,1260,1,1,5,748,171462,10,5,80,2,2,2,8,local_gradients_bytes,1371696
 200,170,170,1260,1,1,5,748,171462,10,5,80,2,2,2,8,shot_group_gradient_reduce_sent_bytes,0
 200,170,170,1260,1,1,5,748,171462,10,5,80,2,2,2,8,replay_steps_per_survey,11900
-200,170,170,1260,1,1,5,748,171462,10,5,80,2,2,2,8,survey_disk_checkpoint_io_bytes,143452800000
+200,170,170,1260,1,1,5,748,171462,10,5,80,2,2,2,8,survey_disk_checkpoint_io_bytes,1200221760000
 200,170,170,1260,1,1,5,748,171462,10,5,80,2,2,2,8,state_read_write_bytes_per_step,956352000
 200,170,170,1260,1,1,5,748,171462,10,5,80,2,2,2,8,halo_sent_bytes_per_step_per_shot,6201600
 200,170,170,1260,1,1,5,748,171462,10,5,80,2,2,2,8,halo_messages_per_step_per_shot,48
@@ -81,7 +81,7 @@ nx,ny,nz,nt,poles,active_shots,shots,receivers,parameters,npml,block_size,segmen
 200,170,170,1260,1,5,5,748,171462,10,5,80,2,2,2,8,local_gradients_bytes,6858480
 200,170,170,1260,1,5,5,748,171462,10,5,80,2,2,2,8,shot_group_gradient_reduce_sent_bytes,5486784
 200,170,170,1260,1,5,5,748,171462,10,5,80,2,2,2,8,replay_steps_per_survey,11900
-200,170,170,1260,1,5,5,748,171462,10,5,80,2,2,2,8,survey_disk_checkpoint_io_bytes,143452800000
+200,170,170,1260,1,5,5,748,171462,10,5,80,2,2,2,8,survey_disk_checkpoint_io_bytes,1200221760000
 200,170,170,1260,1,5,5,748,171462,10,5,80,2,2,2,8,state_read_write_bytes_per_step,956352000
 200,170,170,1260,1,5,5,748,171462,10,5,80,2,2,2,8,halo_sent_bytes_per_step_per_shot,6201600
 200,170,170,1260,1,5,5,748,171462,10,5,80,2,2,2,8,halo_messages_per_step_per_shot,48
@@ -125,7 +125,7 @@ nx,ny,nz,nt,poles,active_shots,shots,receivers,parameters,npml,block_size,segmen
 200,170,170,1260,2,1,5,748,171462,10,5,80,2,2,2,8,local_gradients_bytes,1371696
 200,170,170,1260,2,1,5,748,171462,10,5,80,2,2,2,8,shot_group_gradient_reduce_sent_bytes,0
 200,170,170,1260,2,1,5,748,171462,10,5,80,2,2,2,8,replay_steps_per_survey,11900
-200,170,170,1260,2,1,5,748,171462,10,5,80,2,2,2,8,survey_disk_checkpoint_io_bytes,185068800000
+200,170,170,1260,2,1,5,748,171462,10,5,80,2,2,2,8,survey_disk_checkpoint_io_bytes,1548408960000
 200,170,170,1260,2,1,5,748,171462,10,5,80,2,2,2,8,state_read_write_bytes_per_step,1233792000
 200,170,170,1260,2,1,5,748,171462,10,5,80,2,2,2,8,halo_sent_bytes_per_step_per_shot,6201600
 200,170,170,1260,2,1,5,748,171462,10,5,80,2,2,2,8,halo_messages_per_step_per_shot,48
@@ -169,7 +169,7 @@ nx,ny,nz,nt,poles,active_shots,shots,receivers,parameters,npml,block_size,segmen
 200,170,170,1260,2,5,5,748,171462,10,5,80,2,2,2,8,local_gradients_bytes,6858480
 200,170,170,1260,2,5,5,748,171462,10,5,80,2,2,2,8,shot_group_gradient_reduce_sent_bytes,5486784
 200,170,170,1260,2,5,5,748,171462,10,5,80,2,2,2,8,replay_steps_per_survey,11900
-200,170,170,1260,2,5,5,748,171462,10,5,80,2,2,2,8,survey_disk_checkpoint_io_bytes,185068800000
+200,170,170,1260,2,5,5,748,171462,10,5,80,2,2,2,8,survey_disk_checkpoint_io_bytes,1548408960000
 200,170,170,1260,2,5,5,748,171462,10,5,80,2,2,2,8,state_read_write_bytes_per_step,1233792000
 200,170,170,1260,2,5,5,748,171462,10,5,80,2,2,2,8,halo_sent_bytes_per_step_per_shot,6201600
 200,170,170,1260,2,5,5,748,171462,10,5,80,2,2,2,8,halo_messages_per_step_per_shot,48

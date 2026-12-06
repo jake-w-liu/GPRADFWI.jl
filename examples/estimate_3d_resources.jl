@@ -24,7 +24,9 @@ the trajectory count.
 Halo traffic assumes a symmetric, one-layer tangential E and H exchange on
 each internal partition face, counting sent bytes once across the domain.
 For each stage the two tangential components are packed into one message.
-The disk projection writes and reads each checkpoint once. Work arrays and
+The disk projection writes and reads the state at the start of every block
+after the first once; with two levels these are more states than are held at
+one time. Work arrays and
 data traces are distinguished from aggregate traffic over the entire survey.
 Each shot group accumulates its local gradient before one tree reduction
 across the shot groups. The count excludes redistribution and broadcasts.
@@ -84,7 +86,7 @@ function estimate_3d_resources(dims::NTuple{3,Int}, nt::Int; poles::Int, npml::I
             local_gradients_bytes=active_shots*gradient_bytes,
             shot_group_gradient_reduce_sent_bytes=(active_shots-1)*gradient_bytes,
             replay_steps_per_survey=shots*replayed,
-            survey_disk_checkpoint_io_bytes=2*restart_bytes*shots,
+            survey_disk_checkpoint_io_bytes=2*state_bytes*(blocks - 1)*shots,
             state_read_write_bytes_per_step=2*state_bytes,
             halo_sent_bytes_per_step_per_shot=halo_sent_per_step,
             halo_messages_per_step_per_shot=halo_messages,

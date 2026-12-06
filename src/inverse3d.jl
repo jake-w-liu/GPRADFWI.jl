@@ -138,6 +138,339 @@ end
     end
 end
 
+# ── Region loops of the native CPU transpose ──────────────────────────
+# Without an explicit backend the reverse sweep runs as loops over rectangular
+# regions, as the native forward step does, instead of the kernels above. One
+# reverse step performs the floating-point operations of the kernels in the
+# same order at every edge and face, so the two paths return the same gradient.
+# Only the storage of the fluxes differs.
+#
+# The kernels store two stretched fluxes per component (`qe`, `qh`) for the
+# other curl to gather. Here the electric sweep stores the adjoint of the curl,
+# W = cb*eb, in one array per component, and each sweep recomputes the flux of
+# a neighbour where it gathers it: `ik*u + c*t` inside a CPML strip and `u`
+# elsewhere, with u = ±W/h for an electric link and u = ±(dt/mu0)*Hbar/h for a
+# magnetic link. A CPML memory therefore holds t = psi + u, the adjoint of the
+# memory before its multiplication by the decay factor, and obeys t ← b*t + u.
+# This is the sum that the kernels form, since they store psi = b*t.
+#
+# A component is swept over nine regions: low strip, interior or high strip
+# along each of its two curl directions. `nothing` in place of a strip removes
+# the CPML terms when the loop is compiled, so no loop body tests the position
+# of a cell. A strip region also contains the cell at the inner edge of the
+# layer, one of whose two neighbours lies outside the layer. The CPML gain `c`
+# vanishes there and `ik` is one, so the same expression applies and the term
+# it adds is an exact zero. The neighbour reads the memory slot next to the
+# strip for this. The electric memories have such a slot of their own at each
+# inner edge, because the electric sweep also writes it. The magnetic memories
+# are the strips of the wavefield: there the slot belongs to the opposite strip
+# and is only read. With n = 2p+1 nodes the two magnetic strips are adjacent in
+# the cells as in the storage, and that slot is the neighbour's own.
+#
+# A magnetic receiver adds its residual after the electric sweep, which reads
+# the magnetic adjoint of the later step. The kernels keep that state in `qh`.
+@inline _r3n_own(::Nothing) = nothing
+@inline _r3n_own(s) = s.own
+@inline _r3n_nbr(::Nothing) = nothing
+@inline _r3n_nbr(s) = s.nbr
+@inline _r3n_strip(own,pown,oown,nbr,pnbr,onbr) =
+    (own=(mem=own,pr=pown,off=oown),nbr=(mem=nbr,pr=pnbr,off=onbr))
+
+# Flux through the link at (i,j,k) along axis A from its raw adjoint `u`.
+@inline _r3n_flux(::Nothing,u,i,j,k,::Val) = u
+@inline function _r3n_flux(s,u,i,j,k,::Val{A}) where A
+    d = A==1 ? i : (A==2 ? j : k)
+    @inbounds return s.pr.ik[d]*u + s.pr.c[d]*s.mem[A==1 ? i-s.off : i,A==2 ? j-s.off : j,A==3 ? k-s.off : k]
+end
+
+@inline _r3n_memory!(::Nothing,u,i,j,k,::Val) = nothing
+@inline function _r3n_memory!(s,u,i,j,k,::Val{A}) where A
+    d = A==1 ? i : (A==2 ? j : k)
+    ii,jj,kk = A==1 ? i-s.off : i,A==2 ? j-s.off : j,A==3 ? k-s.off : k
+    @inbounds s.mem[ii,jj,kk] = s.pr.b[d]*s.mem[ii,jj,kk] + u
+    return nothing
+end
+
+# Transposed pole recurrences of one edge. Returns the adjoint of the old field.
+@generated function _r3n_relax!(Q,old_bar,eb,c1,c0,cp,m,i,j,k,::Val{N}) where N
+    body = Expr(:block)
+    for q in 1:N
+        push!(body.args,:(qb = Q[i,j,k,$q]),
+              :(old_bar += _yee3_coeff(c0,m,$q)*qb),
+              :(Q[i,j,k,$q] = _yee3_coeff(c1,m,$q)*qb + _yee3_coeff(cp,m,$q)*eb))
+    end
+    return Expr(:block,Expr(:meta,:inline),:(@inbounds $body),:(return old_bar))
+end
+
+# Low strip with the cell at its inner edge, interior, and high strip with the
+# cell at its inner edge, for the updated electric edges 2:n-1 and for the
+# magnetic faces 1:n-1 along a curl direction with n nodes and p CPML cells.
+@inline _r3n_eranges(n,p) = (2:(p+1),(p+2):(n-p-1),max(n-p,p+2):(n-1))
+@inline _r3n_hranges(n,p) = (1:p,(p+1):(n-p-1),(n-p):(n-1))
+
+function _r3n_etile!(E,Q,W,Hv,Hw,dc,sv,sw,kaw,kbv,invhv,invhw,::Val{U},np::Val,ri,rj,rk) where U
+    v,w = _r3_next(U),_r3_next(_r3_next(U))
+    (isempty(ri) || isempty(rj) || isempty(rk)) && return nothing
+    ca,cb,cp,c1,c0,c2 = dc.ca,dc.cb,dc.cp,dc.c1,dc.c0,dc.c2
+    av,aw,ov,ow = _r3n_nbr(sv),_r3n_nbr(sw),_r3n_own(sv),_r3n_own(sw)
+    @inbounds for k in rk, j in rj
+        @simd ivdep for i in ri
+            # E_u is differentiated along w by H_v and along v by H_w.
+            i1,j1,k1 = i-(w==1),j-(w==2),k-(w==3)
+            qa = _r3n_flux(aw,kaw*Hv[i1,j1,k1],i1,j1,k1,Val(w)) - _r3n_flux(aw,kaw*Hv[i,j,k],i,j,k,Val(w))
+            i2,j2,k2 = i-(v==1),j-(v==2),k-(v==3)
+            qb = _r3n_flux(av,kbv*Hw[i2,j2,k2],i2,j2,k2,Val(v)) - _r3n_flux(av,kbv*Hw[i,j,k],i,j,k,Val(v))
+            m = _yee3_material_index(dc,i,j,k)
+            eb = _yee3_feedback(E[i,j,k] + qa + qb,c2,Q,m,i,j,k,np)
+            forcing_bar = _yee3_coeff(cb,m)*eb
+            E[i,j,k] = _r3n_relax!(Q,_yee3_coeff(ca,m)*eb,eb,c1,c0,cp,m,i,j,k,np)
+            W[i,j,k] = forcing_bar
+            _r3n_memory!(ov,forcing_bar*invhv,i,j,k,Val(v))
+            _r3n_memory!(ow,-forcing_bar*invhw,i,j,k,Val(w))
+        end
+    end
+    return nothing
+end
+
+function _r3n_esweep!(d,te,W,dc,profiles,g,val::Val{U},planes) where U
+    v,w = _r3_next(U),_r3_next(_r3_next(U))
+    n,p,np = g.n,g.p,g.poles
+    E,Q,Wu,Hv,Hw = d.E[U],d.Q[U],W[U],d.H[v],d.H[w]
+    kaw,kbv,hv,hw = -g.dtmu*g.invh[w],g.dtmu*g.invh[v],g.invh[v],g.invh[w]
+    # Along v the edge owns electric memory 2U-1 and gathers the flux of H_w
+    # (magnetic memory 2w). Along w it owns 2U and gathers H_v (memory 2v-1).
+    te_v,th_v,pe_v,ph_v = te[2U-1],d.psiH[2w],profiles.e[v],profiles.h[v]
+    te_w,th_w,pe_w,ph_w = te[2U],d.psiH[2v-1],profiles.e[w],profiles.h[w]
+    v1 = _r3n_strip(te_v,pe_v,0,th_v,ph_v,0)
+    v3 = _r3n_strip(te_v,pe_v,n[v]-2p[v]-2,th_v,ph_v,n[v]-2p[v]-1)
+    w1 = _r3n_strip(te_w,pe_w,0,th_w,ph_w,0)
+    w3 = _r3n_strip(te_w,pe_w,n[w]-2p[w]-2,th_w,ph_w,n[w]-2p[w]-1)
+    a1,a2,a3 = _r3n_eranges(n[v],p[v])
+    b1,b2,b3 = _r3n_eranges(n[w],p[w])
+    rc = 1:(n[U]-1)
+    _r3n_etile!(E,Q,Wu,Hv,Hw,dc,v1,w1,kaw,kbv,hv,hw,val,np,_yee3_tile_ranges(val,a1,b1,rc,planes)...)
+    _r3n_etile!(E,Q,Wu,Hv,Hw,dc,nothing,w1,kaw,kbv,hv,hw,val,np,_yee3_tile_ranges(val,a2,b1,rc,planes)...)
+    _r3n_etile!(E,Q,Wu,Hv,Hw,dc,v3,w1,kaw,kbv,hv,hw,val,np,_yee3_tile_ranges(val,a3,b1,rc,planes)...)
+    _r3n_etile!(E,Q,Wu,Hv,Hw,dc,v1,nothing,kaw,kbv,hv,hw,val,np,_yee3_tile_ranges(val,a1,b2,rc,planes)...)
+    _r3n_etile!(E,Q,Wu,Hv,Hw,dc,nothing,nothing,kaw,kbv,hv,hw,val,np,_yee3_tile_ranges(val,a2,b2,rc,planes)...)
+    _r3n_etile!(E,Q,Wu,Hv,Hw,dc,v3,nothing,kaw,kbv,hv,hw,val,np,_yee3_tile_ranges(val,a3,b2,rc,planes)...)
+    _r3n_etile!(E,Q,Wu,Hv,Hw,dc,v1,w3,kaw,kbv,hv,hw,val,np,_yee3_tile_ranges(val,a1,b3,rc,planes)...)
+    _r3n_etile!(E,Q,Wu,Hv,Hw,dc,nothing,w3,kaw,kbv,hv,hw,val,np,_yee3_tile_ranges(val,a2,b3,rc,planes)...)
+    _r3n_etile!(E,Q,Wu,Hv,Hw,dc,v3,w3,kaw,kbv,hv,hw,val,np,_yee3_tile_ranges(val,a3,b3,rc,planes)...)
+    return nothing
+end
+
+function _r3n_htile!(H,Wv,Ww,sv,sw,kav,kbw,invhv,invhw,::Val{U},ri,rj,rk) where U
+    v,w = _r3_next(U),_r3_next(_r3_next(U))
+    (isempty(ri) || isempty(rj) || isempty(rk)) && return nothing
+    av,aw,ov,ow = _r3n_nbr(sv),_r3n_nbr(sw),_r3n_own(sv),_r3n_own(sw)
+    @inbounds for k in rk, j in rj
+        @simd ivdep for i in ri
+            # H_u is differentiated along w by E_v and along v by E_w.
+            i1,j1,k1 = i+(w==1),j+(w==2),k+(w==3)
+            qa = _r3n_flux(aw,Wv[i,j,k]*invhw,i,j,k,Val(w)) - _r3n_flux(aw,Wv[i1,j1,k1]*invhw,i1,j1,k1,Val(w))
+            i2,j2,k2 = i+(v==1),j+(v==2),k+(v==3)
+            qb = _r3n_flux(av,-Ww[i,j,k]*invhv,i,j,k,Val(v)) - _r3n_flux(av,-Ww[i2,j2,k2]*invhv,i2,j2,k2,Val(v))
+            hb = H[i,j,k] + qa + qb
+            H[i,j,k] = hb
+            _r3n_memory!(ov,kav*hb,i,j,k,Val(v))
+            _r3n_memory!(ow,kbw*hb,i,j,k,Val(w))
+        end
+    end
+    return nothing
+end
+
+function _r3n_hsweep!(d,te,W,profiles,g,val::Val{U},planes) where U
+    v,w = _r3_next(U),_r3_next(_r3_next(U))
+    n,p = g.n,g.p
+    H,Wv,Ww = d.H[U],W[v],W[w]
+    kav,kbw,hv,hw = -g.dtmu*g.invh[v],g.dtmu*g.invh[w],g.invh[v],g.invh[w]
+    # Along v the face owns magnetic memory 2U-1 and gathers the flux of E_w
+    # (electric memory 2w). Along w it owns 2U and gathers E_v (memory 2v-1).
+    th_v,te_v,ph_v,pe_v = d.psiH[2U-1],te[2w],profiles.h[v],profiles.e[v]
+    th_w,te_w,ph_w,pe_w = d.psiH[2U],te[2v-1],profiles.h[w],profiles.e[w]
+    v1 = _r3n_strip(th_v,ph_v,0,te_v,pe_v,0)
+    v3 = _r3n_strip(th_v,ph_v,n[v]-2p[v]-1,te_v,pe_v,n[v]-2p[v]-2)
+    w1 = _r3n_strip(th_w,ph_w,0,te_w,pe_w,0)
+    w3 = _r3n_strip(th_w,ph_w,n[w]-2p[w]-1,te_w,pe_w,n[w]-2p[w]-2)
+    a1,a2,a3 = _r3n_hranges(n[v],p[v])
+    b1,b2,b3 = _r3n_hranges(n[w],p[w])
+    rc = 1:n[U]
+    _r3n_htile!(H,Wv,Ww,v1,w1,kav,kbw,hv,hw,val,_yee3_tile_ranges(val,a1,b1,rc,planes)...)
+    _r3n_htile!(H,Wv,Ww,nothing,w1,kav,kbw,hv,hw,val,_yee3_tile_ranges(val,a2,b1,rc,planes)...)
+    _r3n_htile!(H,Wv,Ww,v3,w1,kav,kbw,hv,hw,val,_yee3_tile_ranges(val,a3,b1,rc,planes)...)
+    _r3n_htile!(H,Wv,Ww,v1,nothing,kav,kbw,hv,hw,val,_yee3_tile_ranges(val,a1,b2,rc,planes)...)
+    _r3n_htile!(H,Wv,Ww,nothing,nothing,kav,kbw,hv,hw,val,_yee3_tile_ranges(val,a2,b2,rc,planes)...)
+    _r3n_htile!(H,Wv,Ww,v3,nothing,kav,kbw,hv,hw,val,_yee3_tile_ranges(val,a3,b2,rc,planes)...)
+    _r3n_htile!(H,Wv,Ww,v1,w3,kav,kbw,hv,hw,val,_yee3_tile_ranges(val,a1,b3,rc,planes)...)
+    _r3n_htile!(H,Wv,Ww,nothing,w3,kav,kbw,hv,hw,val,_yee3_tile_ranges(val,a2,b3,rc,planes)...)
+    _r3n_htile!(H,Wv,Ww,v3,w3,kav,kbw,hv,hw,val,_yee3_tile_ranges(val,a3,b3,rc,planes)...)
+    return nothing
+end
+
+@inline function _r3n_esweeps!(d,te,W,dc,profiles,g,planes)
+    _r3n_esweep!(d,te,W,dc,profiles,g,Val(1),planes)
+    _r3n_esweep!(d,te,W,dc,profiles,g,Val(2),planes)
+    _r3n_esweep!(d,te,W,dc,profiles,g,Val(3),planes)
+    return nothing
+end
+
+@inline function _r3n_hsweeps!(d,te,W,profiles,g,planes)
+    _r3n_hsweep!(d,te,W,profiles,g,Val(1),planes)
+    _r3n_hsweep!(d,te,W,profiles,g,Val(2),planes)
+    _r3n_hsweep!(d,te,W,profiles,g,Val(3),planes)
+    return nothing
+end
+
+# Receiver cotangents of one time level, summed per edge or face in the order
+# of `_r3_inject!`. `electric` selects the electric or the magnetic channels.
+function _r3n_inject!(d,plan,residual,n,electric::Bool)
+    nodes,components,order,group_start = plan.nodes,plan.components,plan.order,plan.group_start
+    @inbounds for k in 1:length(group_start)-1
+        r = order[group_start[k]]
+        c = components[r]
+        (c<=3)==electric || continue
+        b = zero(eltype(residual))
+        for t in group_start[k]:(group_start[k+1]-1)
+            b += residual[n,order[t]]
+        end
+        field = electric ? d.E[c] : d.H[c-3]
+        field[nodes[r]] += b
+    end
+    return nothing
+end
+
+# Selected voxels as runs of consecutive cells in storage order. Column r holds
+# the first history row, the first cell and the length of run r, so that the
+# history and the gradient sums of a run use contiguous memory.
+function _r3_cell_runs(cells)
+    runs = Int[]
+    for (slot,cell) in pairs(cells)
+        if slot>1 && cell==cells[slot-1]+1
+            runs[end] += 1
+        else
+            push!(runs,slot,cell,1)
+        end
+    end
+    return reshape(runs,3,:)
+end
+
+function _r3n_record!(tape,qtape,state,runs,columns,n,nvoxels)
+    @inbounds for r in columns
+        row,cell,last = runs[1,r],runs[2,r],runs[3,r]-1
+        for u in 1:3
+            Eu,Qu = state.E[u],state.Q[u]
+            @simd ivdep for s in 0:last
+                tape[row+s,u,n+1] = Eu[cell+s]
+            end
+            for p in axes(qtape,3)
+                first_pole = cell+(p-1)*nvoxels
+                @simd ivdep for s in 0:last
+                    qtape[row+s,u,p,n+1] = Qu[first_pole+s]
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+# The pole derivatives need the polarization adjoints of the selected voxels
+# as they are before the electric sweep of step n overwrites them. Step n reads
+# history level n of the polarization, and no step reads level n+1 after step
+# n+1. The storage of level n+1 therefore holds them, and the history of a
+# shot is not valid after its reverse sweep.
+function _r3n_hold_poles!(qtape,Q,runs,columns,n,nvoxels)
+    @inbounds for r in columns
+        row,cell,last = runs[1,r],runs[2,r],runs[3,r]-1
+        for p in axes(qtape,3), u in 1:3
+            Qu = Q[u]
+            first_pole = cell+(p-1)*nvoxels
+            @simd ivdep for s in 0:last
+                qtape[row+s,u,p,n+1] = Qu[first_pole+s]
+            end
+        end
+    end
+    return nothing
+end
+
+# Material sums of one reverse step. Every voxel adds its three components in
+# the order of `_r3_reverse_e!`. An electric edge that is not updated has
+# W = 0 and a zero polarization adjoint, and adds exact zeros.
+function _r3n_accumulate!(grad,W,tape,qtape,sens,runs,columns,epsdt,n)
+    ge,gs,gd,gt = grad.e,grad.s,grad.de,grad.tau
+    @inbounds for r in columns
+        row,cell,last = runs[1,r],runs[2,r],runs[3,r]-1
+        for u in 1:3
+            Wu = W[u]
+            @simd ivdep for s in 0:last
+                forcing_bar = Wu[cell+s]
+                e0,e1 = tape[row+s,u,n],tape[row+s,u,n+1]
+                # Implicit Ampere balance includes the impressed current at the source.
+                ge[row+s] += epsdt*forcing_bar*(e0-e1)
+                gs[row+s] -= forcing_bar*(e0+e1)/2
+            end
+            for p in axes(qtape,3)
+                @simd ivdep for s in 0:last
+                    k = row+s
+                    e0,e1 = tape[k,u,n],tape[k,u,n+1]
+                    # Both the ADE and the implicit Ampere solve depend on the same weights.
+                    weight_bar = qtape[k,u,p,n+1] - epsdt*Wu[cell+s]
+                    gd[k,p] += weight_bar*(sens.old[k,p]*e0 + sens.new[k,p]*e1)
+                    gt[k,p] += weight_bar*(sens.a_t[k,p]*qtape[k,u,p,n] + sens.old_t[k,p]*e0 + sens.new_t[k,p]*e1)
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+@inline _r3n_chunk(t,tasks,count) = (((t-1)*count)÷tasks+1):((t*count)÷tasks)
+
+function _r3n_forward!(ctx,state,plan,runs,tape,qtape,rec)
+    recorder = (;points=plan.points,values=rec)
+    nvoxels = prod(ctx.g.n)
+    for n in axes(rec,1)
+        _yee3_step!(ctx,state,plan.src,plan.density[n],recorder,n)
+        _r3n_record!(tape,qtape,state,runs,axes(runs,2),n,nvoxels)
+    end
+    return nothing
+end
+
+# `d` is the wavefield workspace, reset to the zero terminal adjoint. Tasks own
+# complete z planes, as in the forward step: a sweep writes only its own planes
+# and the arrays that it gathers from are not written during that sweep.
+function _r3n_reverse!(ctx,d,transpose,plan,runs,sens,tape,qtape,rec,nt)
+    g,dc,profiles = ctx.g,ctx.dc,ctx.profiles
+    (;w,te,grad) = transpose
+    nz,nruns,nvoxels = g.n[3],size(runs,2),prod(g.n)
+    tasks = ctx.threaded ? min(Threads.nthreads(),nz) : 1
+    for n in nt:-1:1
+        _r3n_inject!(d,plan,rec,n,true)
+        _r3n_hold_poles!(qtape,d.Q,runs,1:nruns,n,nvoxels)
+        if tasks==1
+            _r3n_esweeps!(d,te,w,dc,profiles,g,1:nz)
+            _r3n_accumulate!(grad,w,tape,qtape,sens,runs,1:nruns,g.epsdt,n)
+        else
+            Threads.@threads :dynamic for t in 1:tasks
+                _r3n_esweeps!(d,te,w,dc,profiles,g,_yee3_plane_chunk(t,tasks,nz))
+            end
+            # Every run has its own history rows and gradient entries.
+            Threads.@threads :dynamic for t in 1:min(tasks,nruns)
+                _r3n_accumulate!(grad,w,tape,qtape,sens,runs,_r3n_chunk(t,min(tasks,nruns),nruns),g.epsdt,n)
+            end
+        end
+        _r3n_inject!(d,plan,rec,n,false)
+        if tasks==1
+            _r3n_hsweeps!(d,te,w,profiles,g,1:nz)
+        else
+            Threads.@threads :dynamic for t in 1:tasks
+                _r3n_hsweeps!(d,te,w,profiles,g,_yee3_plane_chunk(t,tasks,nz))
+            end
+        end
+    end
+    return nothing
+end
+
 function _r3_inputs(grid,source,rx,waveform,observed)
     waveform isa AbstractVector{<:Real} && !isempty(waveform) ||
         throw(ArgumentError("a shot needs a nonempty real current waveform"))
@@ -181,7 +514,8 @@ function _r3_domain(grid,mask,backend)
     index_type=length(cells)<=typemax(Int32) ? Int32 : Int
     slots=zeros(index_type,size(mask))
     slots[cells]=eachindex(cells)
-    return (;cells,device_cells=_upload(backend,Int,cells),slots=_upload(backend,index_type,slots))
+    return (;cells,runs=_r3_cell_runs(cells),device_cells=_upload(backend,Int,cells),
+             slots=_upload(backend,index_type,slots))
 end
 
 function _r3_active_pole(model,p,I)
@@ -212,7 +546,19 @@ function _r3_pole_sens(grid,model,cells,backend,T,requested)
     return map(x->_upload(backend,T,x),(;a_t,old,new,old_t,new_t))
 end
 
-function _r3_workspace(grid,backend,np,T,nc,np_grad,nt,trace_length)
+# Scratch of the reverse sweep. The kernels keep two stretched fluxes per field
+# component, twelve arrays of the size of the grid. The native region loops
+# keep the adjoint of the curl per electric component and the electric CPML
+# memories, with one more slot at the inner edge of each layer.
+_r3_transpose(::Val{false},backend,T,dims,npml,grad) =
+    (;qe=ntuple(_ -> KA.zeros(backend,T,dims...),6),qh=ntuple(_ -> KA.zeros(backend,T,dims...),6),grad)
+
+function _r3_transpose(::Val{true},backend,T,dims,npml,grad)
+    strip(a) = zeros(T,ntuple(k -> k==a ? (npml[a]>0 ? 2npml[a]+2 : 0) : dims[k],3)...)
+    return (;w=ntuple(_ -> zeros(T,dims...),3),te=map(strip,(2,3,3,1,1,2)),grad)
+end
+
+function _r3_workspace(grid,backend,np,T,nc,np_grad,nt,trace_length,native::Val=Val(false))
     dims = size(grid)
     state = _yee3_state(backend,(n=dims,p=grid.npml),np,T)
     # All shots start at rest. History column one therefore stays zero
@@ -224,11 +570,10 @@ function _r3_workspace(grid,backend,np,T,nc,np_grad,nt,trace_length)
     trace = KA.allocate(backend,T,(trace_length,))
     host_trace = backend isa KA.CPU ? trace : Vector{T}(undef,trace_length)
     residual = T===Float64 ? host_trace : Vector{Float64}(undef,trace_length)
-    flux() = ntuple(_ -> KA.zeros(backend,T,dims...),6)
     transpose = if nc > 0
         grad = (e=KA.zeros(backend,T,nc),s=KA.zeros(backend,T,nc),
                 de=KA.zeros(backend,T,nc,np_grad),tau=KA.zeros(backend,T,nc,np_grad))
-        (;qe=flux(),qh=flux(),grad)
+        _r3_transpose(native,backend,T,dims,grid.npml,grad)
     end
     return (;state,tape,qtape,transpose,trace,host_trace,residual)
 end
@@ -266,11 +611,14 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
     np_grad=reverse ? size(sens.old,2) : 0
     fresh=isnothing(workspace)
     samples=length(plan.observed)
-    buffers=fresh ? _r3_workspace(grid,bk,np,T,nc,np_grad,nt,samples) : workspace
+    native=prepared.native===Val(true)
+    buffers=fresh ? _r3_workspace(grid,bk,np,T,nc,np_grad,nt,samples,prepared.native) : workspace
     (;state,tape,qtape)=buffers
     _yee3_initialize!(state,g,nothing,!fresh)
     rec=reshape(view(buffers.trace,1:samples),nt,nr)
-    if reverse
+    if reverse && native
+        _r3n_forward!(prepared,state,plan,domain.runs,tape,qtape,rec)
+    elseif reverse
         measure=_r3_record!(bk,128)
         for n in 1:nt
             _yee3_step!(prepared,state,plan.src,plan.density[n])
@@ -313,19 +661,30 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
     bk isa KA.CPU || copyto!(buffers.trace,1,buffers.host_trace,1,samples)
     # Reuse primal field and CPML storage for the identically zero terminal adjoint.
     _yee3_initialize!(state,g,nothing,true)
-    (;qe,qh,grad)=buffers.transpose
-    if !fresh
-        for group in (qe,qh,grad), a in group
-            fill!(a,zero(T))
+    grad=buffers.transpose.grad
+    if native
+        if !fresh
+            # The sweep writes W before it reads it.
+            for group in (buffers.transpose.te,grad), a in group
+                fill!(a,zero(T))
+            end
         end
-    end
-    inject=_r3_inject!(bk,128)
-    electric=_r3_e_bar!(bk,(8,4,4))
-    magnetic=_r3_h_bar!(bk,(8,4,4))
-    for n in nt:-1:1
-        inject(state,plan.nodes,plan.components,plan.group_start,plan.order,rec,n;ndrange=length(plan.group_start)-1)
-        electric(state,qh,qe,dc,prepared.profiles.e,g,domain.slots,tape,qtape,grad,sens,n;ndrange=g.n)
-        magnetic(state,qe,qh,prepared.profiles.h,g;ndrange=g.n)
+        _r3n_reverse!(prepared,state,buffers.transpose,plan,domain.runs,sens,tape,qtape,rec,nt)
+    else
+        (;qe,qh)=buffers.transpose
+        if !fresh
+            for group in (qe,qh,grad), a in group
+                fill!(a,zero(T))
+            end
+        end
+        inject=_r3_inject!(bk,128)
+        electric=_r3_e_bar!(bk,(8,4,4))
+        magnetic=_r3_h_bar!(bk,(8,4,4))
+        for n in nt:-1:1
+            inject(state,plan.nodes,plan.components,plan.group_start,plan.order,rec,n;ndrange=length(plan.group_start)-1)
+            electric(state,qh,qe,dc,prepared.profiles.e,g,domain.slots,tape,qtape,grad,sens,n;ndrange=g.n)
+            magnetic(state,qe,qh,prepared.profiles.h,g;ndrange=g.n)
+        end
     end
     KA.synchronize(bk)
     de,tau=Float64.(Array(grad.de)),Float64.(Array(grad.tau))
@@ -352,8 +711,11 @@ pairs require positive relaxation times. At zero strength the strength derivativ
 is one-sided and the relaxation-time derivative vanishes. Electric and magnetic receiver
 samples may appear in any order and may be repeated.
 
-Forward and transpose kernels execute on the selected backend. Host arrays
-carry the returned gradient. The time history stores three electric samples per
+Forward and transpose kernels execute on the selected backend. Without a
+backend, the forward and reverse sweeps run as native loops over the interior
+and the CPML strips, on several threads when Julia has them, and return the
+gradient of the kernels bit for bit. Host arrays carry the returned gradient.
+The time history stores three electric samples per
 selected voxel per time level, plus three polarization samples per requested
 pole for strength/time derivatives. `stats` reports both tape payloads.
 """
@@ -527,7 +889,8 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     active_nt = maximum(length(waveforms[k]) for k in 1:ns if shot_weights[k]>0)
     trace_length = maximum(length(plans[k].observed) for k in 1:ns if shot_weights[k]>0)
     workspace = _r3_workspace(grid,bk,length(initial.strengths),precision,adjoint_cells,
-                              adjoint_cells>0 ? length(strengths) : 0,active_nt,trace_length)
+                              adjoint_cells>0 ? length(strengths) : 0,active_nt,trace_length,
+                              Val(isnothing(backend)))
     # DebyeModel3D owns its maps. Only cells in the inversion mask change
     # between line-search trials, so the full-volume buffers can be reused.
     working = DebyeModel3D(fields[1],fields[2];strengths=fit_material ? strengths : initial.strengths,
