@@ -169,6 +169,8 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
                               fill(upper_bound, length(x0)); max_iter, verbose, callback)
     estimate = copy(eps_init)
     estimate[mask] = result.x
-    return (; result..., eps_inf_est=estimate, medium, sigma,
+    # The result owns its maps: a caller may go on to change its own inputs.
+    return (; result..., eps_inf_est=estimate,
+            medium=MultiPoleDebyeMedium(copy(medium.deps), copy(medium.tau)), sigma=copy(sigma),
             n_iter=length(result.loss_history) - 1)
 end

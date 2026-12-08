@@ -116,8 +116,13 @@ coordinates and the four material values to all selected full-wave traces.
 The bounded Gauss–Newton fit uses scaled finite differences of the receiver
 traces and a damped singular-value decomposition of their QR factor. `ridge`
 is the damping relative to the largest singular value.
-The final binary update can move individual boundary cells using the four
-compiler-generated material gradients. Exterior properties remain fixed.
+The final binary update moves boundary cells using the four
+compiler-generated material gradients: it ranks the outline cells by the
+first-order decrease of the loss and tries the 16, 8, 4, 2 and 1 best-ranked
+cells together, refitting the material values after an accepted move. It stops
+at the first round in which none of these sets lowers the loss, so a cell
+ranked below one whose move would raise the loss is not tried on its own.
+Exterior properties remain fixed.
 
 Pass one positive `shot_weights` multiplier per gather to weight the waveform
 residuals (e.g., inverse scattered-signal norm per frequency band). Material

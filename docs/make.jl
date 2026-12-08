@@ -22,7 +22,7 @@ function repository_link(link)
     kind = isdir(joinpath(package_root,path)) ? "tree" : "blob"
     return "]($repository/$kind/$commit/$path)"
 end
-guide = replace(guide,r"\]\(((?:examples|benchmarks|src|test)/[^)]+|LICENSE)\)" => repository_link)
+guide = replace(guide,r"\]\(((?:examples|benchmarks|src|test|paper)(?:/[^)]+)?|LICENSE)\)" => repository_link)
 guide = replace(guide,r"(?m)^```julia\r?$" => "```@example guide")
 mktempdir() do source
     write(joinpath(source,"index.md"),guide)

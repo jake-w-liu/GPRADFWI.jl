@@ -33,7 +33,10 @@ jobs:
           julia --startup-file=no --project=. examples/verify_dispersive_joint.jl "$replay"
           diff benchmarks/results/dispersive_joint_acquisition.csv "$replay/dispersive_joint_acquisition.csv"
           diff benchmarks/results/dispersive_joint_profiles.csv "$replay/dispersive_joint_profiles.csv"
-          diff <(cut -d, -f1,2 benchmarks/results/dispersive_joint_results.csv) <(cut -d, -f1,2 "$replay/dispersive_joint_results.csv")
+          # Every column but the three relative misfits that the replay recomputes
+          # (fitted_band_train_relative, all_band_train_position_relative,
+          # all_band_clean_heldout_relative), which may differ in the last digits.
+          diff <(cut -d, --complement -f14,47,48 benchmarks/results/dispersive_joint_results.csv) <(cut -d, --complement -f14,47,48 "$replay/dispersive_joint_results.csv")
       - name: Replay the 3D material fits on held-out transmitters
         if: runner.os == 'Linux'
         shell: bash

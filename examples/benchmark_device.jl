@@ -70,11 +70,11 @@ function survey_benchmark(backend, device_name, io=stdout; precision=Float64, re
             push!(times,sample.time)
             push!(allocations,sample.bytes)
         end
-        device_bytes = !dev ? 0 : isnothing(device_allocation) ? "" : device_allocation(f)
+        device_bytes = !dev ? 0 : isnothing(device_allocation) ? NaN : device_allocation(f)
         values = (label,execution,b,g ? "adjoint" : "objective",dev ? precision : Float64,
                   c.nx,c.ny,c.nt,length(configs),length(c.rx_ix),length(x),repeats,
                   median(times),minimum(times),Int(median(allocations)),device_bytes,
-                  res.trajectory_bytes,res.misfit,loss_error,g ? grad_error : "",dev ? trace_error : 0)
+                  res.trajectory_bytes,res.misfit,loss_error,g ? grad_error : NaN,dev ? trace_error : 0)
         println(io,join(values,','))
         flush(io)
     end

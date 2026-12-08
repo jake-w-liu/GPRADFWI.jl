@@ -174,7 +174,9 @@ function ad3d_trial(scale,method)
                     name == "checkpointed" ? (ceil(Int,sqrt(nt)),nothing) :
                     startswith(name,"block_") ? (parse(Int,name[7:end]),nothing) : (nt,nothing)
     # One full call, timed together with its memory, where a call takes many minutes.
-    single = scale in (:cylinder_blocks,:extruded,:extruded_short)
+    # The block-length sweep of the inversion grid is timed as medians like the other rows;
+    # only the extruded grid, whose shots take minutes, is timed once.
+    single = scale in (:extruded,:extruded_short)
     function evaluate(q,steps,span,part=segment)
         w,data = q.w[1:steps],q.data[1:steps,:]
         method=="forward" && return forward3d(q.g,q.m,q.src,q.rx,w)
@@ -212,21 +214,28 @@ function ad3d_trial(scale,method)
     forward_times = startswith(method,"forward") ? times : [(GC.gc(); @elapsed own_forward(p)) for _ in 1:samples]
     hand_times = hand ? times : Float64[]
     state = restart = history = checkpoints = replayed = 0
-    de = ds = dp = dt = ""
+    de = ds = dp = dt = NaN
     if !startswith(method,"forward")
         ref = result
         for _ in 1:(hand ? 0 : samples)
             GC.gc()
             push!(hand_times,@elapsed(ref = reference(p)))
         end
-        err(a,b) = norm(a-b)/norm(b)
+        # The relative difference is undefined (NaN) where the reference gradient is zero, as on
+        # the short extruded record, which ends before the wave reaches the window; there the two
+        # gradients must be equal. 5e-11 bounds the rounding of two transposes of the same steps.
+        err(a,b) = iszero(norm(b)) ? NaN : norm(a-b)/norm(b)
+        agree(a,b) = a == b || err(a,b) < 5e-11
         de = err(result.gradient.eps_inf,ref.gradient.eps_inf)
         ds = err(result.gradient.sigma,ref.gradient.sigma)
-        de < 5e-11 && ds < 5e-11 && result.misfit ≈ ref.misfit || error("3D gradient mismatch")
+        agree(result.gradient.eps_inf,ref.gradient.eps_inf) && agree(result.gradient.sigma,ref.gradient.sigma) &&
+            result.misfit ≈ ref.misfit || error("3D gradient mismatch")
         if poles
             dp = err(reduce(vcat,result.gradient.strengths),reduce(vcat,ref.gradient.strengths))
             dt = err(reduce(vcat,result.gradient.relaxation_times),reduce(vcat,ref.gradient.relaxation_times))
-            dp < 5e-11 && dt < 5e-11 || error("3D pole gradient mismatch")
+            agree(reduce(vcat,result.gradient.strengths),reduce(vcat,ref.gradient.strengths)) &&
+                agree(reduce(vcat,result.gradient.relaxation_times),reduce(vcat,ref.gradient.relaxation_times)) ||
+                error("3D pole gradient mismatch")
         end
         if hand
             history = result.stats.electric_tape_bytes+result.stats.polarization_tape_bytes
@@ -239,7 +248,7 @@ function ad3d_trial(scale,method)
                   startswith(method,"forward") || hand ? 0 : block,
                   median(times),minimum(times),Int(median(allocs)),rise,Int(Sys.maxrss()),
                   state,restart,history,checkpoints,replayed,de,ds,dp,dt,something(segment,0),
-                  median(forward_times),isempty(hand_times) ? "" : median(hand_times)),','))
+                  median(forward_times),isempty(hand_times) ? NaN : median(hand_times)),','))
 end
 
 function compare_ad3d(io,scales=keys(AD3D_METHODS))
@@ -261,7 +270,7 @@ function compare_ad3d(io,scales=keys(AD3D_METHODS))
             row = copy(first(rows))
             row[2] = method
             # The references of these processes do not run together and are left out.
-            row[end-1] = row[end] = ""
+            row[end-1] = row[end] = "NaN"
             # Columns 11 to 15: median and minimum time, Julia allocation, memory rise and high-water mark.
             for k in 11:15
                 row[k] = string(median(parse.(Float64,getindex.(rows,k))))

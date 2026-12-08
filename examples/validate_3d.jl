@@ -234,7 +234,7 @@ function write_physics3d_table(path, rows)
     open(path, "w") do io
         println(io,join(keys(first(rows)), ','))
         for row in rows
-            println(io,join((ismissing(v) ? "" : string(v) for v in values(row)), ','))
+            println(io,join((ismissing(v) ? "NaN" : string(v) for v in values(row)), ','))
         end
     end
 end

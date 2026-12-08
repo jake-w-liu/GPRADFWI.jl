@@ -244,8 +244,10 @@ function loop_report(scale, path, reps, cases)
             println(io, LOOP_HEADER)
             function line(loops, mode, out)
                 own, t_hand = median(out.forward_seconds), median(out.hand_seconds)
-                difference = isnothing(out.gradient) ? "" : norm(out.gradient - hand.gradient) / norm(hand.gradient)
-                difference == "" || difference < 1e-10 || error("gradient of $loops $mode differs from the hand adjoint")
+                difference = isnothing(out.gradient) ? NaN : norm(out.gradient - hand.gradient) / norm(hand.gradient)
+                # A row without a gradient writes NaN; a gradient must match the hand adjoint
+                # (a NaN in it fails the comparison).
+                isnothing(out.gradient) || difference < 1e-10 || error("gradient of $loops $mode differs from the hand adjoint")
                 println(io, join((scale, loops, mode, out.nx, out.ny, out.nt, out.parameters, length(out.seconds), out.block, out.restart_states,
                                   out.state_bytes, median(out.seconds), minimum(out.seconds), median(out.seconds) / own,
                                   median(out.seconds) / t_hand, median(out.collector), Int(median(out.bytes)),

@@ -83,8 +83,9 @@ using Test, LinearAlgebra, GPRADFWI
         @test (nested.stats.nsegments,nested.stats.checkpoints) == (nsegments,held)
         # The memory bound of a shot before it runs equals the bound from its statistics.
         for r in (plain,nested)
-            @test GPRADFWI._ad3_shot_bytes(r.stats) ==
-                  GPRADFWI._ad3_shot_bytes(length(wave),block,r === plain ? nothing : segment,r.stats.state_bytes)
+            np = length(model.strengths)
+            @test GPRADFWI._ad3_shot_bytes(r.stats,np) ==
+                  GPRADFWI._ad3_shot_bytes(length(wave),block,r === plain ? nothing : segment,r.stats.state_bytes,np)
         end
     end
     @test_throws ArgumentError ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=3,segment_size=0)

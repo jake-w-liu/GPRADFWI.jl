@@ -109,6 +109,8 @@ end
 observation_hash(data) = bytes2hex(sha256(reduce(vcat, (reinterpret(UInt8, vec(a)) for a in data))))
 
 function benchmark_worker(method, scale, reps, block_size, path, shared_observations=nothing)
+    # With GPR_BENCH_CPUS the driver gives the worker a processor (peak_memory.jl).
+    bound_processor = something(bind_processor(), -1)
     source_sha256 = solver_fingerprint()
     ctx = benchmark_context(scale)
     if !isnothing(shared_observations)
@@ -148,7 +150,7 @@ function benchmark_worker(method, scale, reps, block_size, path, shared_observat
                 full_state_history_bytes_per_shot=hand_adjoint_store_all_bytes(cfg),
                 julia=VERSION, enzyme=pkgversion(Enzyme), source_sha256,
                 cpu=Sys.cpu_info()[1].model, os=Sys.KERNEL, arch=Sys.ARCH,
-                solver_threads=Threads.nthreads(:default), rss_poll_ms=5)
+                solver_threads=Threads.nthreads(:default), bound_processor, rss_poll_ms=5)
     # Central differences differentiate the concatenated data objective in a
     # seeded direction independent of either reverse-mode implementation.
     direction = randn(MersenneTwister(92026), length(ctx.x))
@@ -187,7 +189,8 @@ function report_gradients(scale, path, reps, block_size, previous_project=nothin
                       method === :previous_direct ? :direct : method
             project = previous ? abspath(previous_project) : dirname(Base.active_project())
             steps_arg = isnothing(block_size) ? "auto" : string(block_size)
-            run(`$(Base.julia_cmd()) --startup-file=no --project=$project --threads=1,1 $(@__FILE__) --worker $backend $scale $reps $steps_arg $raw $shared_observations`)
+            worker = `$(Base.julia_cmd()) --startup-file=no --project=$project --threads=1,1 $(@__FILE__) --worker $backend $scale $reps $steps_arg $raw $shared_observations`
+            run(setenv(worker, processor_environment()))
             result = deserialize(raw)
             result.observations_sha256 == data_sha || error("observations differ for $method")
             result
@@ -275,7 +278,7 @@ function write_gradient_report(path, scale, block_size, methods, outputs,
 end
 
 function csv_field(value)
-    ismissing(value) && return ""
+    ismissing(value) && return "NaN"
     s = string(value)
     if any(ch -> ch in (',', '"', '\r', '\n'), s)
         return string('"', replace(s, "\"" => "\"\""), '"')

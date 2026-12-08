@@ -58,9 +58,11 @@ function _ad3_material_gradient(model,bars,cells,dt,::Val{Poles}) where Poles
         ds = map(v -> _yee3_sample(v,i), model.strengths)
         ts = map(v -> _yee3_sample(v,i), model.relaxation_times)
         ampbars = (bars.ca[i],bars.cb[i])
+        # Without pole gradients the pole coefficients are constants of the
+        # reverse sweep, so their cotangents are zero and are not stored.
         polebars = ntuple(Val(length(ds))) do p
             k = i+(p-1)*n
-            (bars.cp[k],bars.c1[k],bars.c0[k],bars.c2[k])
+            Poles ? (bars.cp[k],bars.c1[k],bars.c0[k],bars.c2[k]) : (bars.cp[k],0.0,0.0,0.0)
         end
         magnitude=maximum(abs,ampbars)
         for b in polebars
@@ -150,13 +152,15 @@ end
 # Wavefield, block-boundary copies and shadow arrays of one Enzyme shot
 # gradient. A caller that differentiates many shots keeps one workspace per
 # concurrent shot, so repeated gradients allocate no field-sized arrays.
-# A workspace serves one grid, pole count and coefficient layout.
-function _ad3_workspace(ctx,npoles)
+# A workspace serves one grid, pole count and coefficient layout. The shadows
+# of the pole coefficients (3 arrays per pole) exist only for pole gradients.
+function _ad3_workspace(ctx,npoles;pole_gradients::Bool=true)
     state = _yee3_state(ctx.backend,ctx.g,npoles,Float64)
     dc = ctx.dc
     return (; layout=(ctx.g.n,ctx.g.p,npoles),state,boundaries=typeof(state)[],
               state_bar=map(group -> map(zero,group),state),
-              amp_bar=map(zero,(; dc.ca,dc.cb,dc.cp)),pol_bar=map(zero,(; dc.c1,dc.c0,dc.c2)))
+              amp_bar=map(zero,(; dc.ca,dc.cb,dc.cp)),
+              pol_bar=pole_gradients ? map(zero,(; dc.c1,dc.c0,dc.c2)) : nothing)
 end
 
 # Copy the wavefield into reusable block boundary `b`, created on first use.
@@ -189,14 +193,17 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
     amp = (; ctx.dc.ca,ctx.dc.cb,ctx.dc.cp)
     pol = (; ctx.dc.c1,ctx.dc.c0,ctx.dc.c2)
     fresh = isnothing(workspace)
-    (; state,boundaries,state_bar,amp_bar,pol_bar) = fresh ? _ad3_workspace(ctx,npoles) : workspace
+    (; state,boundaries,state_bar,amp_bar,pol_bar) = fresh ? _ad3_workspace(ctx,npoles;pole_gradients) : workspace
     if !fresh
+        pole_gradients && isnothing(pol_bar) &&
+            throw(ArgumentError("the Enzyme workspace was made without pole_gradients"))
         # The step and its reverse index these arrays without bounds checks.
-        workspace.layout == (ctx.g.n,ctx.g.p,npoles) &&
-            map(size,(amp_bar...,pol_bar...)) == map(size,(amp...,pol...)) ||
+        workspace.layout == (ctx.g.n,ctx.g.p,npoles) && map(size,Tuple(amp_bar)) == map(size,Tuple(amp)) &&
+            (isnothing(pol_bar) || map(size,Tuple(pol_bar)) == map(size,Tuple(pol))) ||
             throw(DimensionMismatch("the Enzyme workspace belongs to another grid or model layout"))
         _yee3_initialize!(state,ctx.g,nothing,true)
-        foreach(group -> foreach(a -> fill!(a,0.0),group),(state_bar...,amp_bar,pol_bar))
+        foreach(group -> foreach(a -> fill!(a,0.0),group),(state_bar...,amp_bar))
+        pole_gradients && foreach(a -> fill!(a,0.0),pol_bar)
     end
     nt = length(current)
     span = min(block_size,nt)
@@ -205,11 +212,13 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
     per = isnothing(segment_size) ? nblocks : min(segment_size ÷ span,nblocks)
     nsegments = cld(nblocks,per)
     # Outer level: the state at the start of every segment after the first.
+    # With one block per segment the working state itself holds the start of
+    # the last segment, so that state is not copied.
     for s in 1:nsegments-1
         for n in (s-1)*per*span+1:s*per*span
             _yee3_native_step!(state,amp,pol,ctx.profiles,ctx.g,src,current[n])
         end
-        _ad3_save!(boundaries,s,state)
+        per == 1 && s == nsegments-1 || _ad3_save!(boundaries,s,state)
     end
 
     pol_arg = pole_gradients ? Enzyme.Duplicated(pol,pol_bar) : Enzyme.Const(pol)
@@ -237,6 +246,8 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
             elseif s == 1
                 _yee3_initialize!(state,ctx.g,nothing,nblocks > 1)
                 state
+            elseif per == 1 && s == nsegments
+                state
             else
                 boundaries[s-1]
             end
@@ -251,7 +262,7 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
     end
     misfit = isnothing(seeds) ? _receiver_loss((ordinary,tiny)) : survey_loss
     isfinite(misfit) || throw(DomainError(misfit,"3D waveform loss exceeds Float64 range"))
-    bars = (; amp_bar...,pol_bar...)
+    bars = pole_gradients ? (; amp_bar...,pol_bar...) : (; amp_bar...)
     gradient = _ad3_material_gradient(model,bars,cells,grid.dt,Val(pole_gradients))
     _r3_rescale_gradient!(gradient,weight,fld(exponent(weight),2))
     fields = (gradient.eps_inf,gradient.sigma,gradient.strengths...,gradient.relaxation_times...)
@@ -266,38 +277,42 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
 end
 
 # Largest memory of one Enzyme shot: the states held, the shadow state and
-# shadow coefficients, and Enzyme's record of one block. The record took 3.5 to
-# 3.6 states per time step on single-pole grids of 1.2e5 and 5.1e5 cells
-# (examples/benchmark_ad3d.jl); four states per step bound it here.
-_ad3_shot_bytes(stats) = (stats.checkpoints + 3 + 4*stats.block_size)*stats.state_bytes
+# shadow coefficients, and Enzyme's record of one block. With Enzyme 0.13.221
+# the record of one block of 32 steps on 32^3 cells took 2.1 states per step
+# without poles, 3.1 with one pole and up to 4.9 with eight poles and their
+# gradients; 4 + npoles/4 states per step bound it here.
+_ad3_record_states(npoles) = 4 + npoles/4
+_ad3_shot_bytes(stats,npoles) =
+    ceil(Int,(stats.checkpoints + 3 + _ad3_record_states(npoles)*stats.block_size)*stats.state_bytes)
 
 # The same bound before the shot runs, from its schedule: blocks of `block`
 # steps in segments of `segment` steps (nothing for one level).
-function _ad3_shot_bytes(nt,block,segment,state_bytes)
+function _ad3_shot_bytes(nt,block,segment,state_bytes,npoles)
     span = min(block,nt)
     nblocks = cld(nt,span)
     per = isnothing(segment) ? nblocks : min(segment ÷ span,nblocks)
     held = cld(nblocks,per)-1 + per-1
-    return (held + 3 + 4*span)*state_bytes
+    return ceil(Int,(held + 3 + _ad3_record_states(npoles)*span)*state_bytes)
 end
 
 # Run `shot(k)` for every index in `active` and return the results in a vector of length `ns`.
 # With several threads the shots run concurrently, but only while the collector is paused: a collection
 # that starts while another thread executes Enzyme-generated code crashed Julia 1.12 with Enzyme 0.13.
 # Shots that need differently compiled code have different `variant(k)`; the first shot of every
-# variant runs alone, so that Enzyme compiles while the collector runs. The other shots run in
+# variant that is not yet in `compiled` runs alone, so that Enzyme compiles while the collector
+# runs, and the variant is added to `compiled`. A caller that differentiates the same code again,
+# as every gradient of one inversion does, passes the same set. The other shots run in
 # groups that fit in three quarters of the free memory, with `bytes(k)` the largest memory of shot
 # k. Every shot has its own shadow arrays, so the shots stay independent on the interactive threads
 # of a process with one default thread, where Enzyme generates no atomic updates (`_shot_pool`).
-function _concurrent_enzyme_shots(shot,active,ns;variant=Returns(nothing),bytes=Returns(0))
+function _concurrent_enzyme_shots(shot,active,ns;variant=Returns(nothing),bytes=Returns(0),compiled=Set{Any}())
     pool,threads = _shot_pool()
     out = Vector{Any}(nothing,ns)
     queue = collect(active)
-    compiled = Set{Any}()
     for k in active
         variant(k) in compiled && continue
-        push!(compiled,variant(k))
         out[k] = shot(k)
+        push!(compiled,variant(k))
         filter!(!=(k),queue)
     end
     while !isempty(queue)

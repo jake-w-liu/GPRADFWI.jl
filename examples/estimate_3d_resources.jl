@@ -95,13 +95,14 @@ function estimate_3d_resources(dims::NTuple{3,Int}, nt::Int; poles::Int, npml::I
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    # Preserve the physical duration of the 1028-step square-grid 2D survey
-    # with an isotropic cubic grid and the same fraction of the vacuum CFL.
+    # The extruded scene of scenes3d.jl: the 12 ns record of the 2D survey on
+    # 5 mm cubic cells with the default 3D time step (1312 steps).
     # Project 17 lines of 44 receivers and two unknowns per cell on a
     # 51 × 41 × 41 inversion region, distributed over a 2 × 2 × 2 partition.
     # One level of blocks of about sqrt(nt) steps, and the two-level default
     # of `ad_gradient3d` for this record length.
-    nt = ceil(Int, 1028 * sqrt(3/2))
+    using GPRADFWI: YeeGrid3D
+    nt = ceil(Int, 12e-9 / YeeGrid3D(200, 170, 170; spacing=0.005, npml=10).dt)
     short = max(1, round(Int, cbrt(nt/13)))
     schedules = ((ceil(Int, sqrt(nt)), nothing), (short, short * max(1, round(Int, sqrt(cld(nt, short))))))
     println("nx,ny,nz,nt,poles,active_shots,shots,receivers,parameters,npml,block_size,segment_size,px,py,pz,word_bytes,metric,estimate")

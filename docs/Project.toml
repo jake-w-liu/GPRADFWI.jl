@@ -1,6 +1,6 @@
 [deps]
 Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
-GPRADFWI = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+GPRADFWI = "ca0635dd-5ae8-450f-9be0-c839dd0c3bc6"
 
 [sources]
 GPRADFWI = {path = ".."}

@@ -135,6 +135,9 @@ end
         impedance_ratio = sqrt(4/target)
         exact = (impedance_ratio-1)/(impedance_ratio+1)
         @test row.signed_reflection ≈ exact atol=5e-6
+        # The ratio at 500 MHz carries the second-order dispersion error of the grid:
+        # 0.8 % for permittivity 2 and 1.7 % for 9 on this grid, four times smaller
+        # on cells of half the size (2026-12-08); the time integral above agrees to 1e-6.
         @test row.spectral_magnitude ≈ abs(exact) rtol=0.02
         @test sign(row.reflected_integral_V_s_m) == sign(exact)
     end

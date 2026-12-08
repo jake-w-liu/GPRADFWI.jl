@@ -251,10 +251,15 @@ end
             sigma_init, param_mask; max_iter=30, param_type=:eps_inf,
             use_ad=true, verbose=true, callback=nothing, kwargs...)
 
-Run a bounded single-source inversion with checkpointed AD on the CPU by
-default. Additional keywords, including regularization, scale and backend
-options, are forwarded to `run_fwi_multisource`. The default objective is
-the data misfit.
+Run a single-source inversion with checkpointed AD on the CPU by default.
+Additional keywords, including regularization, scale and backend options, are
+forwarded to `run_fwi_multisource`. The default objective is the data misfit.
+
+Unlike `run_fwi_multisource`, whose defaults keep ``1 ≤ ε_∞ ≤ 25`` and
+``0 ≤ σ ≤ 0.1`` S/m, `run_fwi` sets no upper bounds: ``ε_∞`` stays above the
+stability floor of the time step and ``σ`` stays nonnegative. Pass
+`lower_bound`, `upper_bound`, `lower_bound_sigma` and `upper_bound_sigma` to
+bound the search.
 
 # Arguments
 - `config`: FDTD configuration

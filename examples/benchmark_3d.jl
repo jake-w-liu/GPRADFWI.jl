@@ -52,7 +52,7 @@ function benchmark_solver3d(io,device,label,driver,device_allocated;repeats=3)
                     max(re,rs,rl) < tol || error("gradient or objective discrepancy $((re,rs,rl))")
                     (re,rs,rl,result.stats.electric_tape_bytes+result.stats.polarization_tape_bytes)
                 else
-                    ("","","",0)
+                    (NaN,NaN,NaN,0)
                 end
                 times,bytes,gc = Float64[],Int[],Float64[]
                 for _ in 1:repeats
@@ -62,7 +62,7 @@ function benchmark_solver3d(io,device,label,driver,device_allocated;repeats=3)
                     push!(bytes,trial.bytes)
                     push!(gc,trial.gctime)
                 end
-                gpu_bytes = isnothing(b) ? 0 : isnothing(device_allocated) ? "" : device_allocated(f)
+                gpu_bytes = isnothing(b) ? 0 : isnothing(device_allocated) ? NaN : device_allocated(f)
                 row = (name,T,operation,size(q.grid)...,length(q.waveform),length(q.model.strengths),
                        length(q.receivers),count(q.mask),repeats,median(times),minimum(times),median(gc),
                        Int(median(bytes)),gpu_bytes,history,err,de,ds,dl)

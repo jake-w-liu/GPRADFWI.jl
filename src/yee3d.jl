@@ -232,6 +232,21 @@ end
     return (einf-bold-loss)/denominator,(dt/eps0)/denominator,denominator
 end
 
+# The pole terms of cell `i`, pole after pole. A model may mix scalar and
+# voxel-map poles in one tuple, so the poles are walked by recursion over the
+# tuple, which compiles to straight-line code for every pole; indexing the tuple
+# with a run-time pole number would dispatch dynamically in every cell.
+@inline _yee3_pole_cell!(c1,c0,c2,deltas,i,cells,dt,::Tuple{},::Tuple{},p,einf,bold,bnew) = (einf,bold,bnew)
+@inline function _yee3_pole_cell!(c1,c0,c2,deltas,i,cells,dt,strengths::Tuple,times::Tuple,p,einf,bold,bnew)
+    de = _yee3_sample(first(strengths),i)
+    tau = _yee3_sample(first(times),i)
+    instant,a,delta,b0,b2 = _yee3_pole_terms(de,tau,dt)
+    ix = i + (p-1)*cells
+    @inbounds c1[ix],deltas[p],c0[ix],c2[ix] = a,delta,b0,b2
+    return _yee3_pole_cell!(c1,c0,c2,deltas,i,cells,dt,Base.tail(strengths),Base.tail(times),p+1,
+                            einf+instant,bold+b0,bnew+b2)
+end
+
 function _yee3_coefficients(grid,model,::Type{T}=Float64; dims=size(grid)) where T
     np = length(model.strengths)
     ca,cb = (zeros(T,dims) for _ in 1:2)
@@ -241,17 +256,8 @@ function _yee3_coefficients(grid,model,::Type{T}=Float64; dims=size(grid)) where
     @inbounds for i in eachindex(ca)
         einf = _yee3_sample(model.eps_inf,i)
         sigma = _yee3_sample(model.sigma,i)
-        bold,bnew = 0.0,0.0
-        for p in 1:np
-            de = _yee3_sample(model.strengths[p],i)
-            tau = _yee3_sample(model.relaxation_times[p],i)
-            instant,a,delta,b0,b2 = _yee3_pole_terms(de,tau,grid.dt)
-            ix = i + (p-1)*cells
-            c1[ix],deltas[p],c0[ix],c2[ix] = a,delta,b0,b2
-            einf += instant
-            bold += b0
-            bnew += b2
-        end
+        einf,bold,bnew = _yee3_pole_cell!(c1,c0,c2,deltas,i,cells,grid.dt,model.strengths,
+                                          model.relaxation_times,1,einf,0.0,0.0)
         ca[i],cb[i],denominator = _yee3_ampere_terms(einf,sigma,bold,bnew,grid.dt)
         for p in 1:np
             cp[i+(p-1)*cells] = deltas[p]/denominator

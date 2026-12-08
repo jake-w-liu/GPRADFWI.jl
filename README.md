@@ -78,7 +78,7 @@ In row `n`, the electric sample is at `n * grid.dt` in V/m and the magnetic samp
 
 ## CPU and GPU execution
 
-The CPU solver runs on Windows, Linux, and macOS. Start Julia with `julia --threads=auto` to enable CPU threading: larger 3D grids are stepped on several threads, and the shots of a 2D objective evaluation or discrete-adjoint gradient run concurrently. For Enzyme gradients, start Julia with `julia --threads=1,N` instead. Enzyme generates slower code when Julia has more than one default thread, and the shots of a 3D Enzyme gradient then run concurrently on the `N` interactive threads. For GPU execution, add the device package to your Julia environment and load it before choosing the backend.
+The CPU solver runs on Windows, Linux, and macOS. Start Julia with `julia --threads=auto` to enable CPU threading: larger 3D grids are stepped on several threads, and the shots of a 2D objective evaluation or discrete-adjoint gradient run concurrently. For Enzyme gradients, start Julia with `julia --threads=1,N` instead. Enzyme generates slower code when Julia has more than one default thread, and the shots of a 3D Enzyme gradient then run concurrently on the `N` interactive threads. For GPU execution, add the device package to your Julia environment and load it before choosing the backend. The device package must support KernelAbstractions 0.10 (CUDA.jl 6.5.1 or later, Metal.jl 1.12.1 or later); Pkg selects such a version when the package is added to the same environment as GPRADFWI.
 
 | Device | Load | Backend |
 |---|---|---|
@@ -86,6 +86,10 @@ The CPU solver runs on Windows, Linux, and macOS. Start Julia with `julia --thre
 | Apple silicon GPU | `using Metal` | `Metal.MetalBackend()` |
 
 Pass the backend with `backend=...` to the survey and inversion functions or to `forward3d`. For the single-shot 2D `run_forward!`, pass it as the first argument. GPU inversions use the discrete adjoint. Field precision defaults to `Float64` where supported and `Float32` on Metal.
+
+## Reproducing the article
+
+The folder [paper](paper) holds the scripts and the data tables behind the article on automatic differentiation for GPR full-waveform inversion in dispersive media (Computers & Geosciences). Its [README](paper/README.md) lists the commands that regenerate the inversions, the timing tables, the figures and every number quoted in the text.
 
 ## Examples and API reference
 

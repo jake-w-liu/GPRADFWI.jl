@@ -1,5 +1,5 @@
 name = "GPRADFWI"
-uuid = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+uuid = "ca0635dd-5ae8-450f-9be0-c839dd0c3bc6"
 version = "0.1.0"
 
 [deps]
@@ -14,10 +14,10 @@ Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 
 [compat]
-Enzyme = "0.13"
+Enzyme = "0.13.221"
 FileWatching = "1.11.0"
-KernelAbstractions = "0.9.45"
-PlotlySupply = "1.8.0"
+KernelAbstractions = "0.10.9"
+PlotlySupply = "2.0.1"
 julia = "~1.12"
 
 [extras]

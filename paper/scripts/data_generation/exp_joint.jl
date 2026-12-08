@@ -1,0 +1,53 @@
+# Cell-by-cell inversion of permittivity and conductivity on the primary scene.
+# Arguments: case label and, optionally, a number of iterations other than
+# the common budget. Pole parameters in the window are held at the host
+# values, or at the true values in the cases named true_poles.
+include("common.jl")
+ctx = Primary.build_full_domain_context()
+host = Primary.build_initial_model(ctx)
+physical = median(host[4][ctx.param_mask]) / median(host[1][ctx.param_mask])
+const CASES = Dict(
+    "unscaled" => (poles=:host, sigma_scale=1.0, lambda_sigma=1e4),
+    "scaled" => (poles=:host, sigma_scale=physical, lambda_sigma=1e4),
+    "scaled_lambda0" => (poles=:host, sigma_scale=physical, lambda_sigma=0.0),
+    "scaled_lambda1e2" => (poles=:host, sigma_scale=physical, lambda_sigma=1e2),
+    "scaled_lambda1e6" => (poles=:host, sigma_scale=physical, lambda_sigma=1e6),
+    "true_poles" => (poles=:true, sigma_scale=physical, lambda_sigma=1e4),
+    "true_poles_lambda0" => (poles=:true, sigma_scale=physical, lambda_sigma=0.0))
+case = first(ARGS)
+c = CASES[case]
+iterations = length(ARGS) > 1 ? parse(Int, ARGS[2]) : MAX_ITER
+label = length(ARGS) > 1 ? "$(case)_$(iterations)" : case
+poles = c.poles === :host ? (host[2], host[3]) : (ctx.deps_true, ctx.tau_true)
+target = ctx.param_mask .& (ctx.eps_inf_true .!= host[1])
+around = ctx.param_mask .& .!target
+contrast(m, bg) = mean((m .- bg)[target]) - mean((m .- bg)[around])
+trace = NamedTuple[]
+function record(state)
+    eps_now, sigma_now = copy(host[1]), copy(host[4])
+    eps_now[ctx.param_mask] .= state.params[1:2:end]
+    sigma_now[ctx.param_mask] .= state.params[2:2:end]
+    push!(trace, (; iteration=state.iteration, data=state.loss_data,
+                    eps_contrast=contrast(eps_now, host[1]), sigma_contrast=contrast(sigma_now, host[4])))
+end
+seconds = @elapsed r = run_fwi_multisource(ctx.configs, ctx.obs_datas_clean, ctx.src_waveforms,
+    host[1], poles..., host[4], ctx.param_mask; max_iter=iterations, param_type=:both,
+    gradient_backend=:checkpointed, lambda=1.0, lambda_sigma=c.lambda_sigma, eps_scale=1.0,
+    sigma_scale=c.sigma_scale, verbose=false, callback=record)
+row = (; case, assumed_poles=c.poles, sigma_scale=c.sigma_scale, lambda_sigma=c.lambda_sigma,
+         iterations=r.n_iter, data_reduction_pct=reduction_pct(r.loss_data_history),
+         true_sigma_contrast=contrast(ctx.sigma_true, host[4]),
+         est_sigma_contrast=contrast(r.sigma_est, host[4]),
+         est_sigma_target_mean=mean(r.sigma_est[target]),
+         true_eps_contrast=contrast(ctx.eps_inf_true, host[1]),
+         est_eps_contrast=contrast(r.eps_inf_est, host[1]),
+         eps_rmse=sqrt(mean(abs2, (r.eps_inf_est .- ctx.eps_inf_true)[ctx.param_mask])),
+         sigma_rmse=sqrt(mean(abs2, (r.sigma_est .- ctx.sigma_true)[ctx.param_mask])),
+         wall_seconds=seconds)
+write_rows(joinpath(DATA, "joint_runs", "joint_$(label).csv"), [row]; comment=provenance())
+write_rows(joinpath(DATA, "joint_runs", "joint_$(label)_trace.csv"), trace)
+write_rows(joinpath(DATA, "joint_runs", "joint_$(label)_maps.csv"),
+    [(; i, j, x_m=cell_x(ctx, i), depth_m=cell_depth(ctx, j), eps_true=ctx.eps_inf_true[i, j],
+        eps_est=r.eps_inf_est[i, j], sigma_true=ctx.sigma_true[i, j], sigma_est=r.sigma_est[i, j])
+     for j in ctx.inv_y_lo:ctx.inv_y_hi for i in ctx.inv_x_lo:ctx.inv_x_hi])
+println(row)
