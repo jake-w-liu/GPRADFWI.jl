@@ -84,6 +84,20 @@ end
     @test count(s.support .& target)/count(s.support .| target) > .7
     @test s.sigma_est == fill(bg[4][1],nx,ny) .+ s.support.*(s.material[4]-bg[4][1])
     @test last(s.history).loss < .12*first(s.history).loss
+    # Here the best-ranked outline cell raises the loss eightfold while the
+    # second-ranked cell alone halves it; nested best-ranked sets alone stop at
+    # nine of thirteen support cells inside the target, with no boundary move.
+    plain=map(copy,bg)
+    for (m,p) in zip(plain,(6.,2.,.22e-9,.008))
+        m[target].=p
+    end
+    plain_obs=run_forward_survey(shots[1:2],sources[1:2],plain...)
+    plain_weights=[inv(norm(plain_obs[k]-host[k])) for k in 1:2]
+    b=fit_dispersive_inclusion(shots[1:2],plain_obs,sources[1:2],bg...,mask,init;shot_weights=plain_weights,
+                               fit_poles=false,iterations=3,refinement_steps=8,widths=(.9,.32))
+    @test count(h->h.stage==:boundary && h.iteration==0,b.history) >= 2
+    @test b.support == target
+    @test b.material[[1,4]] ≈ [6.,.008] rtol=1e-6
     @test_throws ArgumentError fit(;fixed_support=Int.(target))
     @test_throws ArgumentError fit(;sigma_profile=[-0.1])
     short=create_config(;nx,ny,dx=.012,fc=200e6,npml=3,nt=2,src_ix=11,src_iy=11,

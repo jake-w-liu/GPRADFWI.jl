@@ -116,13 +116,14 @@ coordinates and the four material values to all selected full-wave traces.
 The bounded Gauss–Newton fit uses scaled finite differences of the receiver
 traces and a damped singular-value decomposition of their QR factor. `ridge`
 is the damping relative to the largest singular value.
-The final binary update moves boundary cells using the four
-compiler-generated material gradients: it ranks the outline cells by the
-first-order decrease of the loss and tries the 16, 8, 4, 2 and 1 best-ranked
-cells together, refitting the material values after an accepted move. It stops
-at the first round in which none of these sets lowers the loss, so a cell
-ranked below one whose move would raise the loss is not tried on its own.
-Exterior properties remain fixed.
+The final binary update moves boundary cells using the material gradients
+(the four compiler-generated gradients, or the hand adjoint of permittivity and
+conductivity when `fit_poles=false`). It ranks the outline cells by the
+first-order decrease of the loss, tries the 16, 8, 4, 2 and 1 best-ranked cells
+together and then each further ranked cell on its own, and accepts the first
+set that lowers the loss, refitting the material values after each accepted
+move. It stops when no ranked cell lowers the loss. Exterior properties remain
+fixed.
 
 Pass one positive `shot_weights` multiplier per gather to weight the waveform
 residuals (e.g., inverse scattered-signal norm per frequency band). Material
@@ -297,11 +298,20 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
         edge = _support_boundary(mask,cells,support)
         candidates = findall(edge .& (gain .> 0))
         sort!(candidates;by=i->gain[i],rev=true)
-        accepted = false
+        # Nested sets of the best-ranked cells first, then each further ranked
+        # cell alone: the first-order ranking can place a cell whose move raises
+        # the loss above cells whose moves lower it.
+        trials = UnitRange{Int}[]
         nflip = min(16,length(candidates))
         while nflip > 0
+            push!(trials,1:nflip)
+            nflip ÷= 2
+        end
+        append!(trials,(k:k for k in 2:length(candidates)))
+        accepted = false
+        for range in trials
             trial = copy(support)
-            ids = @view candidates[1:nflip]
+            ids = @view candidates[range]
             trial[ids] .= .!trial[ids]
             if any(trial) && loss(model(trial,material)) < last(hist)
                 support = trial
@@ -310,7 +320,6 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
                 accepted = true
                 break
             end
-            nflip ÷= 2
         end
         accepted || break
     end
