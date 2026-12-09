@@ -27,7 +27,7 @@ end
 
 @inline function _strip_h(h, delta, scale, kappa, b, c, memory, i, j)
     @inbounds begin
-        base = h + scale * (delta / kappa)
+        base = h + (scale / kappa) * delta
         value = b * memory[i, j] + c * delta
         memory[i, j] = value
         return base + scale * value
@@ -76,19 +76,20 @@ function cell_test_step!(state, dc, cp, config, source_value, polarization=dc)
         dHx = Hx[i, j] - Hx[i, j-1]
         xlow, xhigh = i <= p, i >= nx - p + 1
         ylow, yhigh = j <= p, j >= ny - p + 1
-        dx_eff = xlow || xhigh ? cp.kappa_ex[i] * dx : dx
-        dy_eff = ylow || yhigh ? cp.kappa_ey[j] * dy : dy
-        curl = dHy / dx_eff - dHx / dy_eff
+        # Inverse effective spacings, as in the region loops of the package.
+        rx = xlow || xhigh ? inv(cp.kappa_ex[i] * dx) : inv(dx)
+        ry = ylow || yhigh ? inv(cp.kappa_ey[j] * dy) : inv(dy)
+        curl = dHy * rx - dHx * ry
         correction = 0.0
         if xlow
-            correction += _strip_e(cp.be_x[i], cp.ce_x[i], state.psi_ezx_x1, i, j, dHy) / dx
+            correction += _strip_e(cp.be_x[i], cp.ce_x[i], state.psi_ezx_x1, i, j, dHy) * inv(dx)
         elseif xhigh
-            correction += _strip_e(cp.be_x[i], cp.ce_x[i], state.psi_ezx_x2, i - (nx - p), j, dHy) / dx
+            correction += _strip_e(cp.be_x[i], cp.ce_x[i], state.psi_ezx_x2, i - (nx - p), j, dHy) * inv(dx)
         end
         if ylow
-            correction -= _strip_e(cp.be_y[j], cp.ce_y[j], state.psi_ezy_y1, i, j, dHx) / dy
+            correction -= _strip_e(cp.be_y[j], cp.ce_y[j], state.psi_ezy_y1, i, j, dHx) * inv(dy)
         elseif yhigh
-            correction -= _strip_e(cp.be_y[j], cp.ce_y[j], state.psi_ezy_y2, i, j - (ny - p), dHx) / dy
+            correction -= _strip_e(cp.be_y[j], cp.ce_y[j], state.psi_ezy_y2, i, j - (ny - p), dHx) * inv(dy)
         end
         GPRADFWI._debye_cell!(Ez, Pz, dc, polarization, i, j, curl + correction)
     end
