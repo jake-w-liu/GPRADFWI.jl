@@ -633,11 +633,15 @@ function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,rev
     if reverse && native
         _r3n_forward!(prepared,state,plan,domain.runs,tape,qtape,rec)
     elseif reverse
-        measure=_r3_record!(bk,128)
+        # The magnetic kernel of every step records the tape and the receivers of
+        # the step before (`_yee3_late!`); the last step is recorded here.
+        recorder=(;nodes=plan.nodes,components=plan.components,values=rec)
+        cells=(;cells=domain.device_cells,tape,qtape,nvoxels=prod(g.n))
         for n in 1:nt
-            _yee3_step!(prepared,state,plan.src,plan.density[n])
-            measure(state,domain.device_cells,tape,qtape,plan.nodes,plan.components,rec,n,prod(g.n);ndrange=max(nr,nc))
+            _yee3_step!(prepared,state,plan.src,plan.density[n],recorder,n;tape=cells)
         end
+        nt>0 && _r3_record!(bk,128)(state,domain.device_cells,tape,qtape,plan.nodes,plan.components,rec,nt,
+                                    prod(g.n);ndrange=max(nr,nc))
     else
         # A line-search trial needs only the forward receiver traces.
         recorder=prepared.native===Val(true) ? (;points=plan.points,values=rec) :
@@ -645,6 +649,8 @@ function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,rev
         for n in 1:nt
             _yee3_step!(prepared,state,plan.src,plan.density[n],recorder,n)
         end
+        prepared.native===Val(true) || nt==0 ||
+            prepared.gather(state.E,state.H,recorder,nt;ndrange=length(recorder.nodes))
     end
     KA.synchronize(bk)
     bk isa KA.CPU || copyto!(buffers.host_trace,1,buffers.trace,1,samples)
@@ -726,8 +732,10 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
             end
         end
         inject=_r3_inject!(bk,128)
-        electric=_r3_e_bar!(bk,(8,4,4))
-        magnetic=_r3_h_bar!(bk,(8,4,4))
+        # Workgroups of 32 cells along x, as in the forward kernels, so that a warp reads
+        # contiguous memory.
+        electric=_r3_e_bar!(bk,(32,4,2))
+        magnetic=_r3_h_bar!(bk,(32,4,2))
         for n in nt:-1:1
             inject(state,plan.nodes,plan.components,plan.group_start,plan.order,rec,n;ndrange=length(plan.group_start)-1)
             electric(state,qh,qe,dc,prepared.profiles.e,g,domain.slots,tape,qtape,grad,sens,n;ndrange=g.n)

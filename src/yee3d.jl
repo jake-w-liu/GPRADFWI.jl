@@ -487,13 +487,63 @@ end
 
 @inline _yee3_read(s,i,j,k,u) = _yee3_read_at(s.E,s.H,CartesianIndex(i,j,k),u)
 
-@kernel function _yee3_hkernel!(s,profiles,g)
+# A device step records without a kernel of its own. The magnetic kernel of
+# step n leaves E and the polarizations unchanged, so its threads record the
+# electric receivers and the reverse-sweep tape of step n-1 (`late`); the
+# electric kernel leaves H unchanged, so its threads record the magnetic
+# receivers of step n (`early`). Thread t takes entries t, t+stride, ...,
+# where stride is the number of threads (receivers may outnumber cells). The
+# caller records the last step after the loop.
+@inline _yee3_late!(::Nothing,s,t) = nothing
+@inline function _yee3_late!(late,s,t)
+    @inbounds begin
+        rec = late.rec
+        if !isnothing(rec)
+            r = t
+            while r <= length(rec.components)
+                c = rec.components[r]
+                c <= 3 && (rec.values[late.n,r] = _yee3_read_at(s.E,s.H,rec.nodes[r],c))
+                r += late.stride
+            end
+        end
+        tape = late.tape
+        if !isnothing(tape)
+            k = t
+            while k <= size(tape.tape,1)
+                cell = tape.cells[k]
+                _r3_save_component!(tape.tape,tape.qtape,s.E[1],s.Q[1],k,cell,1,late.n,tape.nvoxels)
+                _r3_save_component!(tape.tape,tape.qtape,s.E[2],s.Q[2],k,cell,2,late.n,tape.nvoxels)
+                _r3_save_component!(tape.tape,tape.qtape,s.E[3],s.Q[3],k,cell,3,late.n,tape.nvoxels)
+                k += late.stride
+            end
+        end
+    end
+    return nothing
+end
+
+@inline _yee3_early!(::Nothing,s,t) = nothing
+@inline function _yee3_early!(early,s,t)
+    @inbounds begin
+        rec = early.rec
+        r = t
+        while r <= length(rec.components)
+            c = rec.components[r]
+            c >= 4 && (rec.values[early.n,r] = _yee3_read_at(s.E,s.H,rec.nodes[r],c))
+            r += early.stride
+        end
+    end
+    return nothing
+end
+
+@kernel function _yee3_hkernel!(s,profiles,g,late)
     i,j,k = @index(Global,NTuple)
+    _yee3_late!(late,s,@index(Global,Linear))
     _yee3_hnode!(s,profiles,g,i,j,k)
 end
 
-@kernel function _yee3_ekernel!(s,dc,profiles,g,source,amplitude)
+@kernel function _yee3_ekernel!(s,dc,profiles,g,source,amplitude,early)
     i,j,k = @index(Global,NTuple)
+    _yee3_early!(early,s,@index(Global,Linear))
     _yee3_enode!(s,dc,profiles,g,source,amplitude,i,j,k)
 end
 
@@ -836,7 +886,10 @@ function _yee3_threaded_step!(s,dc,profiles,g,source,amplitude)
     return nothing
 end
 
-function _yee3_step!(ctx,s,source,amplitude,rec=nothing,n=0)
+# `rec` records the receivers of step n (native: after the step; device: see
+# `_yee3_late!`, so the caller records the last device step itself). `tape`
+# names the cells of the device reverse-sweep tape.
+function _yee3_step!(ctx,s,source,amplitude,rec=nothing,n=0;tape=nothing)
     amplitude = eltype(ctx.dc.ca)(amplitude)
     if ctx.native === Val(true)
         if ctx.threaded
@@ -850,11 +903,14 @@ function _yee3_step!(ctx,s,source,amplitude,rec=nothing,n=0)
             end
         end
     else
-        ctx.hkernel(s,ctx.profiles,ctx.g;ndrange=ctx.g.n)
-        ctx.ekernel(s,ctx.dc,ctx.profiles,ctx.g,source,amplitude;ndrange=ctx.g.n)
-        if !isnothing(rec)
-            ctx.gather(s.E,s.H,rec,n;ndrange=length(rec.nodes))
+        stride = prod(ctx.g.n)
+        if n > 1 && !(isnothing(rec) && isnothing(tape))
+            ctx.hkernel(s,ctx.profiles,ctx.g,(; rec,tape,n=n-1,stride);ndrange=ctx.g.n)
+        else
+            ctx.hkernel(s,ctx.profiles,ctx.g,nothing;ndrange=ctx.g.n)
         end
+        early = isnothing(rec) ? nothing : (; rec,n,stride)
+        ctx.ekernel(s,ctx.dc,ctx.profiles,ctx.g,source,amplitude,early;ndrange=ctx.g.n)
     end
     return nothing
 end
@@ -865,6 +921,8 @@ function _yee3_record_shot!(ctx,state,source,density,rec)
     for n in eachindex(density)
         _yee3_step!(ctx,state,source,density[n],rec,n)
     end
+    ctx.native === Val(true) || isempty(density) ||
+        ctx.gather(state.E,state.H,rec,length(density);ndrange=length(rec.nodes))
     KA.synchronize(ctx.backend)
     return nothing
 end
