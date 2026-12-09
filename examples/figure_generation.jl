@@ -1,6 +1,6 @@
 # figure_generation.jl — Generate all publication-quality results figures
 #
-# Reads CSV data from paper/data/ and generates IEEE-quality figures
+# Reads CSV data from examples/output/data/ and generates IEEE-quality figures
 # using PlotlySupply.jl (PDF export).
 #
 # Figures produced:
@@ -98,8 +98,8 @@ const IEEE_DOUBLE_COL_W = 1008  # 7.0in at 144 DPI
 const THIRD_PANEL_W = 672
 const THIRD_PANEL_FONT = 40
 
-datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
-figdir  = get(ENV, "GPR_FIGDIR", joinpath(@__DIR__, "..", "..", "paper", "figs"))
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
+figdir  = get(ENV, "GPR_FIGDIR", joinpath(@__DIR__, "output", "figs"))
 mkpath(figdir)
 
 # ══════════════════════════════════════════════════════════════════════════

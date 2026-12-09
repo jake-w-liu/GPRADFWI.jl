@@ -481,11 +481,12 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
     end
     if param_type !== :sigma
         # All shots must be stable, including one-sided finite-difference probes.
-        min_eps = maximum(c -> (c.dt / _vacuum_cfl(c.dx, c.dy))^2, configs)
+        floor_without_pole = _stable_eps_floor(configs)
         for (k, cell) in enumerate(findall(param_mask))
             idx = (k - 1) * param_stride + 1
-            instantaneous = tau_map[cell] == 0.0 ? deps_map[cell] : 0.0
-            lb_vec[idx] = max(lb_vec[idx], min_eps - instantaneous)
+            instantaneous = tau_map[cell] == 0.0 ? Float64(deps_map[cell]) : 0.0
+            floor = iszero(instantaneous) ? floor_without_pole : _stable_eps_floor(configs, instantaneous)
+            lb_vec[idx] = max(lb_vec[idx], floor)
         end
     end
     function survey(x, with_gradient)

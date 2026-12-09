@@ -20,7 +20,7 @@ using Statistics
 
 include(joinpath(@__DIR__, "revision_reduced_common.jl"))
 
-const DATADIR = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
+const DATADIR = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
 mkpath(DATADIR)
 
 function build_gradient_validation_case()

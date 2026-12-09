@@ -7,7 +7,7 @@
 using DelimitedFiles
 using Printf
 
-const DATADIR = joinpath(@__DIR__, "..", "..", "paper", "data")
+const DATADIR = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
 
 function read_convergence_metrics(path::String)
     @assert isfile(path) "Missing convergence file: $path"

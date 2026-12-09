@@ -5,7 +5,7 @@
 # 5 transmitter positions illuminate the pipe from different angles.
 # AD gradients (Enzyme) drive the L-BFGS optimizer for 50 iterations.
 #
-# Outputs to paper/data/:
+# Outputs to examples/output/data/ (or GPR_DATADIR):
 #   fwi_large_convergence.csv
 #   fwi_large_reconstruction_2d_true.csv
 #   fwi_large_reconstruction_2d_initial.csv
@@ -28,7 +28,7 @@ using Statistics
 
 Random.seed!(42)
 
-datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
 mkpath(datadir)
 
 # ══════════════════════════════════════════════════════════════════════

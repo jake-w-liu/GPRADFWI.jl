@@ -14,7 +14,7 @@ using LinearAlgebra
 using Printf
 using Statistics
 
-const DATADIR = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
+const DATADIR = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
 mkpath(DATADIR)
 
 struct SimpleTMConfig

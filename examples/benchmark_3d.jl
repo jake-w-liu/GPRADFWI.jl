@@ -65,7 +65,7 @@ function benchmark_solver3d(io,device,label,driver,device_allocated;repeats=3)
                 gpu_bytes = isnothing(b) ? 0 : isnothing(device_allocated) ? NaN : device_allocated(f)
                 row = (name,T,operation,size(q.grid)...,length(q.waveform),length(q.model.strengths),
                        length(q.receivers),count(q.mask),repeats,median(times),minimum(times),median(gc),
-                       Int(median(bytes)),gpu_bytes,history,err,de,ds,dl)
+                       round(Int,median(bytes)),gpu_bytes,history,err,de,ds,dl)
                 println(io,join(row,','))
                 flush(io)
             end

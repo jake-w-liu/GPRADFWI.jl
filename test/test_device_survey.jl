@@ -151,14 +151,18 @@ function test_2d_device_range(backend)
         @test only(run_fwi(args...;fixed...,use_ad=false,gradient_backend=:adjoint).grad_norm_history) > 0
         @test_throws ArgumentError run_forward!(backend,c,e,d,t,s,1e45w;precision=Float32)
         large = fill(1e45,size(y))
-        @test_throws DomainError device_gradient(backend,[4.],c,large,w,e,d,t,s,mask,:eps_inf;precision=Float32)
         loss = device_survey(backend,[4.],[c],[large],[w],e,d,t,s,mask,:eps_inf;precision=Float32,gradient=false)
         @test loss.misfit ≈ .5sum(abs2,large) rtol=1e-14
-        # Both the residual and source fit in Float32, but their adjoint
-        # product exceeds Float32. The Float64 objective remains representable.
+        # In the second case the residual and the source fit in Float32 but their
+        # adjoint product does not. The residual is scaled by a power of two before
+        # the Float32 transpose, so both gradients agree with Float64 to Float32 accuracy.
         strong = 1e22w
         @test all(isfinite,run_forward!(backend,c,e,d,t,s,strong;precision=Float32))
-        @test_throws DomainError device_gradient(backend,[4.],c,y,strong,e,d,t,s,mask,:eps_inf;precision=Float32)
+        for (obs,src) in ((large,w),(y,strong))
+            g32 = device_gradient(backend,[4.],c,obs,src,e,d,t,s,mask,:eps_inf;precision=Float32)
+            g64 = device_gradient(backend,[4.],c,obs,src,e,d,t,s,mask,:eps_inf;precision=Float64)
+            @test all(isfinite,g32.gradient) && isapprox(g32.gradient,g64.gradient;rtol=1e-5)
+        end
     end
 end
 

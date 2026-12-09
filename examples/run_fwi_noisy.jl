@@ -6,7 +6,7 @@
 # SNR is defined as: SNR_dB = 10 * log10(||d_obs||² / ||noise||²)
 # so noise_std = ||d_obs|| / (10^(SNR_dB/20) * sqrt(N))
 #
-# Outputs to paper/data/:
+# Outputs to examples/output/data/ (or GPR_DATADIR):
 #   fwi_noisy_snrXXdb_convergence.csv
 #   fwi_noisy_snrXXdb_reconstruction_1d.csv
 #   fwi_noisy_summary.csv
@@ -25,7 +25,7 @@ using Random
 using LinearAlgebra
 using Statistics
 
-datadir = joinpath(@__DIR__, "..", "..", "paper", "data")
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
 mkpath(datadir)
 
 # ══════════════════════════════════════════════════════════════════════

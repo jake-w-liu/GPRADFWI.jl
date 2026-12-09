@@ -301,7 +301,13 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
             offset += size(obs, 2)
         end
         nc == 0 && continue
-        payload = T === Float64 ? records : T.(records)
+        # The transpose runs in T. A residual whose peak lies in [1,2) keeps the
+        # adjoint and its products with the stored field inside the range of T at
+        # any data amplitude; the power of two is exact and is undone below, where
+        # the gradient is summed in Float64.
+        peak = maximum(abs, records)
+        extra = T === Float64 || !(peak > 0) ? 0 : -exponent(peak)
+        payload = T === Float64 ? records : T.(ldexp.(records, extra))
         all(isfinite,payload) || throw(DomainError(extrema(records),"receiver residual exceeds the adjoint precision"))
         copyto!(buf.rec, 1, payload, 1, length(payload))
         _zero_device_fields!(state)
@@ -321,14 +327,14 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
             ge = Array(@view adj.ge[:,1:length(batch)])
             stride = kind === :both ? 2 : 1
             for lane in axes(ge,2), k in 1:nc
-                gradient[(k-1)*stride+1] += ge[k,lane]
+                gradient[(k-1)*stride+1] += ldexp(Float64(ge[k,lane]), -extra)
             end
         end
         if kind !== :eps_inf
             gs = Array(@view adj.gs[:,1:length(batch)])
             stride = kind === :both ? 2 : 1
             for lane in axes(gs,2), k in 1:nc
-                gradient[k*stride] += gs[k,lane]
+                gradient[k*stride] += ldexp(Float64(gs[k,lane]), -extra)
             end
         end
     end

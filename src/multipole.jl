@@ -239,9 +239,10 @@ function run_forward_multipole!(config::FDTDConfig,
                              @view(medium.deps[:, :, 1]),
                              @view(medium.tau[:, :, 1]),
                              sigma, src_waveform)
-    _validate_material_cfl(config, minimum(@view eps_inf[2:nx-1, 2:ny-1]))
-
+    # The coefficients validate every material value first, so that an invalid
+    # eps_inf is reported as such and not as a stability violation.
     dc = init_multipole_coeffs(eps_inf, medium, sigma, config.dt, nx, ny)
+    _validate_material_cfl(config, minimum(@view eps_inf[2:nx-1, 2:ny-1]))
     state, profiles = _wave_workspace(config, (nx, ny, npoles))
     # Select the concrete loop specialization before entering the taped loop.
     if npoles == 2

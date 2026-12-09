@@ -8,7 +8,7 @@
 #
 # Uses the reduced domain (120×100, dx=5mm) with 5 sources, 40 iterations.
 #
-# Outputs to paper/data/:
+# Outputs to examples/output/data/ (or GPR_DATADIR):
 #   fwi_two_anomaly_convergence.csv
 #   fwi_two_anomaly_reconstruction_2d_true.csv
 #   fwi_two_anomaly_reconstruction_2d_initial.csv
@@ -32,7 +32,7 @@ using Statistics
 
 Random.seed!(42)
 
-datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
 mkpath(datadir)
 
 # ══════════════════════════════════════════════════════════════════════

@@ -21,8 +21,8 @@ const DASHES = ["solid", "dash", "dashdot", "dot"]
 const IEEE_SINGLE_COL_W = 504   # 3.5in at 144 DPI
 const IEEE_SINGLE_COL_H = 360   # ~2.5in at 144 DPI
 
-datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
-figdir  = get(ENV, "GPR_FIGDIR", joinpath(@__DIR__, "..", "..", "paper", "figs"))
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
+figdir  = get(ENV, "GPR_FIGDIR", joinpath(@__DIR__, "output", "figs"))
 mkpath(figdir)
 
 # ══════════════════════════════════════════════════════════════════════

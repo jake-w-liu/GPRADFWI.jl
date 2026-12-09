@@ -649,11 +649,13 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
     isnothing(saved_seed) || copyto!(saved_seed,residual)
     reverse || return (;misfit,residual_norm)
     if T!==Float64
+        # The transpose runs in T. A seed whose peak lies in [1,2) keeps the adjoint
+        # and its products with the stored fields inside the range of T at any data
+        # amplitude and shot weight. The power of two is exact and is undone in
+        # Float64 by _r3_rescale_gradient!, so in the normal range the gradient is
+        # bit-identical to that of the unscaled seed.
         peak=maximum(abs,residual)
-        extra=weight!=1 && peak>floatmax(T) ? exponent(floatmax(T))-exponent(peak)-1 : 0
-        if weight!=1 && 0<peak<floatmin(T)
-            extra=-exponent(peak)
-        end
+        extra=peak>0 ? -exponent(peak) : 0
         recorded .= ldexp.(residual,extra)
         shift+=extra
         all(isfinite,recorded) || throw(DomainError(extrema(residual),"receiver residual exceeds the adjoint precision"))

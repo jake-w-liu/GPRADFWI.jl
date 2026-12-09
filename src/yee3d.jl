@@ -372,7 +372,9 @@ function _yee3_prepare(grid,model,backend,::Type{T}; compact=false) where T
         throw(ArgumentError("grid coefficients exceed the requested field precision"))
     # Smaller grids benefit from a serial loop. For larger grids each task
     # owns one or more complete xy planes and synchronization separates curls.
-    threaded = Threads.nthreads()>1 && prod(g.n)>=256min(Threads.nthreads(),grid.nz)
+    # Below about a thousand cells per task the threaded step is slower than the
+    # serial one (two threads: 1.7x at 512 cells, 1.1x at 1728, 0.9x at 4096).
+    threaded = Threads.nthreads()>1 && prod(g.n)>=1024min(Threads.nthreads(),grid.nz)
     threads = (32,4,2)
     return (; backend=ka,native=Val(native),threaded,g,dc,profiles,
             hkernel=_yee3_hkernel!(ka,threads),ekernel=_yee3_ekernel!(ka,threads),

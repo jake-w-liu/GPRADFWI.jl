@@ -87,7 +87,9 @@ function cavity_measurement(name, ei, sigma, strengths, times, refinement)
     return (; material=name, refinement, nx=dims[1], ny=dims[2], nz=dims[3],
             dx_m=spacing[1], dy_m=spacing[2], dz_m=spacing[3], dt_s=dt, nt,
             mode_x=mode[1], mode_y=mode[2], mode_z=mode[3], eps_inf=ei, sigma_S_m=sigma,
-            strengths=join(strengths,'|'), pole_times_s=join(times,'|'), sample_stride=stride,
+            # A material without poles has no pole values: NaN, as for any missing entry.
+            strengths=isempty(strengths) ? "NaN" : join(strengths,'|'),
+            pole_times_s=isempty(times) ? "NaN" : join(times,'|'), sample_stride=stride,
             omega_rad_s=imag(measured), omega_exact_rad_s=imag(exact),
             decay_per_s=-real(measured), decay_exact_per_s=-real(exact),
             phase_rel_error=abs(imag(measured)/imag(exact)-1),

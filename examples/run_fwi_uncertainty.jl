@@ -19,7 +19,7 @@ using GPRADFWI
 include(joinpath(@__DIR__, "revision_reduced_common.jl"))
 
 const DATADIR = get(
-    ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
+    ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
 mkpath(DATADIR)
 
 function save_environment_csv(path::String, ctx)

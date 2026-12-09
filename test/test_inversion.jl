@@ -552,3 +552,29 @@ end
         @test sigma_at_lower_bound.sigma_est[10, 10] == 0.0
     end
 end
+
+@testset "Stability floor of eps_inf with an instantaneous pole" begin
+    # For this grid min_eps - deps rounds so that adding deps back falls one ulp
+    # below min_eps: the old bound failed the stability check at its own value.
+    dx, dy, fac, dep = 0.004779066003558275, 0.0024556388006611997, 0.1664275379987532, 0.009473690243618544
+    base = create_config(nx=12, ny=12, dx=dx, fc=600e6, npml=2, nt=30,
+                         src_ix=6, src_iy=6, rx_iy=4, rx_ix_list=[4, 8])
+    make(dx, dy, fac) = FDTDConfig(12, 12, dx, dy, fac * GPRADFWI._vacuum_cfl(dx, dy), 30,
+                                   base.cpml, base.source, base.rx_ix, base.rx_iy)
+    cfg = make(dx, dy, fac)
+    min_eps = (cfg.dt / GPRADFWI._vacuum_cfl(cfg.dx, cfg.dy))^2
+    @test_throws DomainError GPRADFWI._validate_material_cfl(cfg, (min_eps - dep) + dep)
+    floor = GPRADFWI._stable_eps_floor([cfg], dep)
+    @test GPRADFWI._validate_material_cfl(cfg, floor + dep) === nothing
+    @test 0 < floor - (min_eps - dep) <= 4eps(min_eps)
+    # Random grids, time steps and pole strengths, one and two shots: every floor passes.
+    rng = MersenneTwister(20261209)
+    passes = map(1:2000) do _
+        a = make(0.001 + 0.01rand(rng), 0.001 + 0.01rand(rng), 0.05 + 0.94rand(rng))
+        b = make(0.001 + 0.01rand(rng), 0.001 + 0.01rand(rng), 0.05 + 0.94rand(rng))
+        d = rand(rng) < 0.2 ? 0.0 : 0.1rand(rng)
+        f = GPRADFWI._stable_eps_floor([a, b], d)
+        all(c -> GPRADFWI._validate_material_cfl(c, f + d) === nothing, (a, b))
+    end
+    @test all(passes)
+end

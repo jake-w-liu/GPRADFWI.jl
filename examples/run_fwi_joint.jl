@@ -7,7 +7,7 @@
 # Uses the same domain/setup as run_fwi_large_domain.jl (200×170) but inverts
 # for both eps_inf and sigma simultaneously (param_type = :both).
 #
-# Outputs to paper/data/:
+# Outputs to examples/output/data/ (or GPR_DATADIR):
 #   fwi_joint_convergence.csv
 #   fwi_joint_reconstruction_2d_eps_true.csv
 #   fwi_joint_reconstruction_2d_eps_initial.csv
@@ -33,7 +33,7 @@ using Statistics
 
 Random.seed!(42)
 
-datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
 mkpath(datadir)
 
 # ══════════════════════════════════════════════════════════════════════

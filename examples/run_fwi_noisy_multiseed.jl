@@ -12,7 +12,7 @@ using Printf
 using Random
 using Statistics
 
-const DATADIR = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
+const DATADIR = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
 include("noise_cache.jl")
 
 function add_noise_to_data(clean_data::Matrix{Float64}, snr_db::Int)

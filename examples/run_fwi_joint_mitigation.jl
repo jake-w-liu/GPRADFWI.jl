@@ -2,10 +2,10 @@
 # Reduced-domain joint inversion mitigation experiment for epsilon_inf-sigma cross-talk.
 #
 # Produces:
-#   paper/data/fwi_joint_mitigation_summary.csv
-#   paper/data/fwi_joint_mitigation_baseline_convergence.csv
-#   paper/data/fwi_joint_mitigation_damped_convergence.csv
-#   paper/data/fwi_joint_mitigation_reconstruction_1d.csv
+#   examples/output/data/fwi_joint_mitigation_summary.csv
+#   examples/output/data/fwi_joint_mitigation_baseline_convergence.csv
+#   examples/output/data/fwi_joint_mitigation_damped_convergence.csv
+#   examples/output/data/fwi_joint_mitigation_reconstruction_1d.csv
 
 (VERSION.major, VERSION.minor) == (1, 12) ||
     error("joint-mitigation evidence requires Julia 1.12; found Julia $(VERSION)")
@@ -21,7 +21,7 @@ using Statistics
 
 include(joinpath(@__DIR__, "revision_reduced_common.jl"))
 
-const DATADIR = joinpath(@__DIR__, "..", "..", "paper", "data")
+const DATADIR = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
 mkpath(DATADIR)
 
 function compute_joint_metrics(ctx, result)

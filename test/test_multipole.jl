@@ -199,3 +199,22 @@ const MP = GPRADFWI
         @test relative_error < 2e-4
     end
 end
+
+@testset "Multipole forward reports an invalid eps_inf as such" begin
+    c = create_config(nx=12, ny=10, dx=0.01, fc=300e6, npml=2, src_ix=6, src_iy=5,
+                      rx_iy=5, rx_ix_list=[4], nt=20)
+    medium = GPRADFWI.MultiPoleDebyeMedium(fill(1.0, 12, 10, 2), fill(0.5e-9, 12, 10, 2))
+    sigma = fill(0.001, 12, 10)
+    w = create_source(c)
+    for bad in (NaN, -2.0, 0.0)
+        eps_inf = fill(4.0, 12, 10)
+        eps_inf[6, 5] = bad
+        err = try
+            GPRADFWI.run_forward_multipole!(c, eps_inf, medium, sigma, w)
+            nothing
+        catch e
+            e
+        end
+        @test err isa DomainError && occursin("eps_inf must be finite and positive", err.msg)
+    end
+end

@@ -158,7 +158,12 @@ function test_inverse3d_controls()
         @test_throws DimensionMismatch gradient3d(g,m,s,rx,w,zeros(1,3);mask)
         @test_throws ArgumentError gradient3d(g,m,s,rx,w,fill(NaN,1,2);mask)
         @test_throws ArgumentError gradient3d(g,m,YeePoint3D(3,3,3,:Hy),rx,w,d;mask)
-        @test_throws DomainError gradient3d(g,m,s,rx,w,fill(1e100,1,2);mask,precision=Float32)
+        # A residual beyond the Float32 range is scaled by a power of two before the
+        # Float32 transpose; the gradient agrees with the Float64 one to Float32 accuracy.
+        far32 = gradient3d(g,m,s,rx,w,fill(1e100,1,2);mask,precision=Float32)
+        far64 = gradient3d(g,m,s,rx,w,fill(1e100,1,2);mask)
+        @test only(far32.gradient.eps_inf) ≈ only(far64.gradient.eps_inf) rtol=1e-5
+        @test only(far32.gradient.sigma) ≈ only(far64.gradient.sigma) rtol=1e-5
         @test_throws ArgumentError run_fwi3d(g,m,[s],rx,[w],[d],mask;max_iter=0,shot_weights=[0.])
         @test_throws ArgumentError run_fwi3d(g,m,[s],rx,[w],[d],mask;gradient_backend=:enzyme,precision=Float32)
         @test_throws DomainError run_fwi3d(g,m,[s],rx,[w],[d],mask;lower_bound=4.)

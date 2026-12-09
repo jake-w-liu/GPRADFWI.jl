@@ -39,8 +39,8 @@ function _log_ticks!(fig; x::Bool=false, y::Bool=false)
     return fig
 end
 
-datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
-figdir  = get(ENV, "GPR_FIGDIR", joinpath(@__DIR__, "..", "..", "paper", "figs"))
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
+figdir  = get(ENV, "GPR_FIGDIR", joinpath(@__DIR__, "output", "figs"))
 mkpath(figdir)
 
 # Helper to read CSV

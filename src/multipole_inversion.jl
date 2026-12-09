@@ -33,8 +33,9 @@ function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matr
     npoles = size(medium.deps, 3)
     schedule = checkpoint_schedule(config; block_size, npoles)
     eps_inf, sigma = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind)
-    _validate_material_cfl(config, minimum(@view eps_inf[2:nx-1, 2:ny-1]))
+    # Validate the material values (in the coefficients) before the stability check.
     dc = init_multipole_coeffs(eps_inf, medium, sigma, config.dt, nx, ny)
+    _validate_material_cfl(config, minimum(@view eps_inf[2:nx-1, 2:ny-1]))
     state, profiles = _wave_workspace(config, (nx, ny, npoles))
     material = (; dc.ca, dc.cb, dc.cp)
     polarization = _multipole_polarization(dc)
@@ -164,7 +165,7 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
         end
         return g
     end
-    cfl_bound = maximum(c -> (c.dt / _vacuum_cfl(c.dx, c.dy))^2, configs)
+    cfl_bound = _stable_eps_floor(configs)
     result = _projected_lbfgs(terms, gradient, x0, fill(max(lower_bound, cfl_bound), length(x0)),
                               fill(upper_bound, length(x0)); max_iter, verbose, callback)
     estimate = copy(eps_init)

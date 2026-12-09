@@ -250,7 +250,7 @@ function loop_report(scale, path, reps, cases)
                 isnothing(out.gradient) || difference < 1e-10 || error("gradient of $loops $mode differs from the hand adjoint")
                 println(io, join((scale, loops, mode, out.nx, out.ny, out.nt, out.parameters, length(out.seconds), out.block, out.restart_states,
                                   out.state_bytes, median(out.seconds), minimum(out.seconds), median(out.seconds) / own,
-                                  median(out.seconds) / t_hand, median(out.collector), Int(median(out.bytes)),
+                                  median(out.seconds) / t_hand, median(out.collector), round(Int,median(out.bytes)),
                                   median(out.large_arrays) / out.nt, out.peak_rise, out.rss, difference, own, t_hand), ','))
                 flush(io)
             end

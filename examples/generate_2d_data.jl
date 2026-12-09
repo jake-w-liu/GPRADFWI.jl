@@ -21,7 +21,7 @@ using Random
 using LinearAlgebra
 using Statistics
 
-datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
 mkpath(datadir)
 
 # ══════════════════════════════════════════════════════════════════════════

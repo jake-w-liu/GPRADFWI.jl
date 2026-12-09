@@ -128,7 +128,7 @@ println("  Any Inf: $any_inf")
 @assert max_ez < 1e10 "Signal magnitude unreasonably large (>1e10)!"
 
 # ── Save CSV data ─────────────────────────────────────────────────────
-datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
 mkpath(datadir)
 
 # B-scan data

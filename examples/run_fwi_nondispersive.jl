@@ -5,7 +5,7 @@
 # dispersive true model. This simulates the realistic scenario where the
 # subsurface IS dispersive but the forward model ignores dispersion.
 #
-# Outputs to paper/data/:
+# Outputs to examples/output/data/ (or GPR_DATADIR):
 #   fwi_nondispersive_convergence.csv
 #   fwi_nondispersive_reconstruction_2d_estimated.csv
 #   fwi_nondispersive_reconstruction_1d.csv
@@ -26,7 +26,7 @@ using Statistics
 
 Random.seed!(42)
 
-datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
 mkpath(datadir)
 
 # ══════════════════════════════════════════════════════════════════════

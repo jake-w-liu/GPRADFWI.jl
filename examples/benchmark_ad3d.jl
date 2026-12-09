@@ -8,8 +8,8 @@
 # with the same types, so the rise of its resident memory during the first
 # full call is the memory of that call (see peak_memory.jl). The environment
 # variable GPR_BENCH_REPEATS sets the number of timed calls (default 3). On
-# the extruded grid and in the sweep of block lengths (cylinder_blocks) that
-# first full call is the only one and is also timed.
+# the extruded grids (extruded, extruded_short) that first full call is the
+# only one and is also timed.
 # Every process also times the forward solve and the hand-derived adjoint of
 # its problem (own_forward_seconds, hand_adjoint_seconds), so that the ratios
 # of a row do not compare two processes. GPR_BENCH_CPUS=<n,...> binds the
@@ -246,7 +246,7 @@ function ad3d_trial(scale,method)
     end
     println(join((scale,method,size(p.g)...,nt,count(p.mask),Threads.nthreads(:default),length(times),
                   startswith(method,"forward") || hand ? 0 : block,
-                  median(times),minimum(times),Int(median(allocs)),rise,Int(Sys.maxrss()),
+                  median(times),minimum(times),round(Int,median(allocs)),rise,Int(Sys.maxrss()),
                   state,restart,history,checkpoints,replayed,de,ds,dp,dt,something(segment,0),
                   median(forward_times),isempty(hand_times) ? NaN : median(hand_times)),','))
 end
@@ -266,7 +266,11 @@ function compare_ad3d(io,scales=keys(AD3D_METHODS))
             write(io,read(setenv(worker,processor_environment()),String))
         else
             tasks = [Threads.@spawn read(setenv(worker,processor_environment(k)),String) for k in 1:copies]
-            rows = [split(strip(fetch(t)),',') for t in tasks]
+            # Wait for every process before reporting a failure, so none is left running.
+            outputs = map(t -> try fetch(t) catch err; err end, tasks)
+            failed = findfirst(o -> o isa Exception, outputs)
+            isnothing(failed) || throw(outputs[failed])
+            rows = [split(strip(o),',') for o in outputs]
             row = copy(first(rows))
             row[2] = method
             # The references of these processes do not run together and are left out.

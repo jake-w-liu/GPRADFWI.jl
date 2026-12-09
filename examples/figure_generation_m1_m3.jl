@@ -90,8 +90,8 @@ function _map_height(x, y; width::Int=504, fontsize::Int=12)
     return round(Int, plot_h + m.t + m.b)
 end
 
-datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
-figdir  = get(ENV, "GPR_FIGDIR", joinpath(@__DIR__, "..", "..", "paper", "figs"))
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
+figdir  = get(ENV, "GPR_FIGDIR", joinpath(@__DIR__, "output", "figs"))
 mkpath(figdir)
 
 function read_csv(filepath)

@@ -10,7 +10,7 @@
 #   (b) Non-dispersive with ε_s (this script) — isolates dispersion effect
 #   (c) Non-dispersive with ε∞ (run_fwi_nondispersive.jl) — compound effect
 #
-# Outputs to paper/data/:
+# Outputs to examples/output/data/ (or GPR_DATADIR):
 #   fwi_nondispersive_eps_s_convergence.csv
 #   fwi_nondispersive_eps_s_reconstruction_1d.csv
 
@@ -30,7 +30,7 @@ using Statistics
 
 Random.seed!(42)
 
-datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "..", "..", "paper", "data"))
+datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
 mkpath(datadir)
 
 # ══════════════════════════════════════════════════════════════════════

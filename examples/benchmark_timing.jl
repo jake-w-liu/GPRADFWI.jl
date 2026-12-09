@@ -38,7 +38,7 @@ end
 
 function main()
     Random.seed!(42)
-    datadir = joinpath(@__DIR__, "..", "..", "paper", "data")
+    datadir = get(ENV, "GPR_DATADIR", joinpath(@__DIR__, "output", "data"))
     mkpath(datadir)
 
     # ── Domain setup (same as validate_gradients.jl) ──────────────────

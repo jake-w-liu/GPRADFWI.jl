@@ -185,6 +185,25 @@ end
         @test problem.mask[9, problem.config.ny - problem.config.cpml.npml + 1]
     end
 
+    @testset "first time step at the source cell" begin
+        # In the first step the field is nonzero only at the source cell, so the
+        # first reverse step adds to the gradient only there. With the source cell
+        # in the window, a sweep that skips that step disagrees with Enzyme.
+        q = problem
+        mask = copy(q.mask)
+        mask[q.config.source.ix, q.config.source.iy] = true
+        x0 = [q.eps_bg[i, j] for j in 1:q.config.ny for i in 1:q.config.nx if mask[i, j]]
+        g_hand = GPRADFWI.hand_adjoint_gradient(x0, q.config, q.obs, q.src,
+                                                q.eps_bg, q.deps, q.tau, q.sigma, mask)
+        g_ad = zeros(length(x0))
+        Enzyme.autodiff(Enzyme.Reverse, GPRADFWI.forward_misfit, Enzyme.Active,
+                        Enzyme.Duplicated(x0, g_ad), Enzyme.Const(q.config), Enzyme.Const(q.obs),
+                        Enzyme.Const(q.src), Enzyme.Const(q.eps_bg), Enzyme.Const(q.deps),
+                        Enzyme.Const(q.tau), Enzyme.Const(q.sigma), Enzyme.Const(mask),
+                        Enzyme.Const(:eps_inf))
+        @test norm(g_hand - g_ad) / norm(g_ad) < 1e-9
+    end
+
     @testset "directional finite difference" begin
         Random.seed!(20260716)
         direction = randn(length(problem.x0))

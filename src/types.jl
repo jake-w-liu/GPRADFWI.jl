@@ -113,6 +113,20 @@ function _validate_single_material_cfl(config::FDTDConfig, eps_inf, deps, tau)
     return _validate_material_cfl(config, eps_min)
 end
 
+# The least eps_inf that passes `_validate_material_cfl` for every shot when the
+# cell also holds an instantaneous pole of the given strength (zero otherwise).
+# The bound is raised by single ulps until the check's own arithmetic accepts it,
+# so an iterate on the bound never fails the check by a rounding error.
+function _stable_eps_floor(configs, instantaneous::Float64=0.0)
+    lb = maximum(c -> (c.dt / _vacuum_cfl(c.dx, c.dy))^2, configs) - instantaneous
+    for _ in 1:64
+        e = lb + instantaneous
+        e > 0.0 && all(c -> c.dt <= sqrt(e) * _vacuum_cfl(c.dx, c.dy), configs) && return lb
+        lb = nextfloat(lb)
+    end
+    error("no stable lower bound of eps_inf found near $lb")
+end
+
 function _validate_param_mask(mask::AbstractMatrix{Bool}, config::FDTDConfig)
     Base.require_one_based_indexing(mask)
     size(mask) == (config.nx, config.ny) ||
