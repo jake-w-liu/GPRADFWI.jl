@@ -16,8 +16,8 @@
 #   fwi_two_anomaly_reconstruction_1d_pipe.csv
 #   fwi_two_anomaly_reconstruction_1d_void.csv
 
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("two-anomaly FWI evidence requires Julia 1.12; found Julia $(VERSION)")
+(VERSION.major, VERSION.minor) == (1, 13) ||
+    error("two-anomaly FWI evidence requires Julia 1.13; found Julia $(VERSION)")
 
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))

@@ -12,7 +12,7 @@ Both solvers use staggered Yee grids with convolutional perfectly matched layers
 
 ## Installation
 
-In Julia 1.12, press `]` to enter package mode and run
+In Julia 1.13, press `]` to enter package mode and run
 
 ```text
 add https://github.com/jake-w-liu/GPRADFWI.jl

@@ -448,23 +448,27 @@ function _r3n_reverse!(ctx,d,transpose,plan,runs,sens,tape,qtape,rec,nt)
         _r3n_inject!(d,plan,rec,n,true)
         _r3n_hold_poles!(qtape,d.Q,runs,1:nruns,n,nvoxels)
         if tasks==1
-            _r3n_esweeps!(d,te,w,dc,profiles,g,1:nz)
-            _r3n_accumulate!(grad,w,tape,qtape,sens,runs,1:nruns,g.epsdt,n)
+            _flush_subnormals() do
+                _r3n_esweeps!(d,te,w,dc,profiles,g,1:nz)
+                _r3n_accumulate!(grad,w,tape,qtape,sens,runs,1:nruns,g.epsdt,n)
+            end
         else
+            # The subnormal mode belongs to the thread, so every task sets it.
             Threads.@threads :dynamic for t in 1:tasks
-                _r3n_esweeps!(d,te,w,dc,profiles,g,_yee3_plane_chunk(t,tasks,nz))
+                _flush_subnormals(() -> _r3n_esweeps!(d,te,w,dc,profiles,g,_yee3_plane_chunk(t,tasks,nz)))
             end
             # Every run has its own history rows and gradient entries.
             Threads.@threads :dynamic for t in 1:min(tasks,nruns)
-                _r3n_accumulate!(grad,w,tape,qtape,sens,runs,_r3n_chunk(t,min(tasks,nruns),nruns),g.epsdt,n)
+                _flush_subnormals(() -> _r3n_accumulate!(grad,w,tape,qtape,sens,runs,
+                                                         _r3n_chunk(t,min(tasks,nruns),nruns),g.epsdt,n))
             end
         end
         _r3n_inject!(d,plan,rec,n,false)
         if tasks==1
-            _r3n_hsweeps!(d,te,w,profiles,g,1:nz)
+            _flush_subnormals(() -> _r3n_hsweeps!(d,te,w,profiles,g,1:nz))
         else
             Threads.@threads :dynamic for t in 1:tasks
-                _r3n_hsweeps!(d,te,w,profiles,g,_yee3_plane_chunk(t,tasks,nz))
+                _flush_subnormals(() -> _r3n_hsweeps!(d,te,w,profiles,g,_yee3_plane_chunk(t,tasks,nz)))
             end
         end
     end
@@ -578,6 +582,21 @@ function _r3_workspace(grid,backend,np,T,nc,np_grad,nt,trace_length,native::Val=
     return (;state,tape,qtape,transpose,trace,host_trace,residual)
 end
 
+# Buffers of one shot for a staged forward solve and transpose: the tape, the
+# trace and the seed numbers belong to the shot, while the wavefield and the
+# transpose workspace are shared, because the transpose resets them.
+function _r3_shot_buffers(shared,backend,T,nc,np_grad,nt,trace_length)
+    tape = KA.zeros(backend,T,nc,3,nt+1)
+    qtape = KA.zeros(backend,T,nc,3,np_grad,nt+1)
+    trace = KA.allocate(backend,T,(trace_length,))
+    host_trace = backend isa KA.CPU ? trace : Vector{T}(undef,trace_length)
+    residual = T===Float64 ? host_trace : Vector{Float64}(undef,trace_length)
+    return (;shared.state,tape,qtape,shared.transpose,trace,host_trace,residual,seed=Ref((0,0.0,0.0)))
+end
+
+_r3_shot_buffer_bytes(T,nc,np_grad,nt,trace_length) =
+    sizeof(T)*(3nc*(nt+1)*(1+np_grad)+trace_length)+(T===Float64 ? 0 : 8trace_length)
+
 # Split a survey weight around each waveform residual using an exact binary
 # scale. This keeps a weighted loss representable even when r² alone is not.
 @inline function _r3_scaled_residual(predicted,observed,shift)
@@ -602,20 +621,15 @@ function _r3_rescale_gradient!(gradient,weight,seed_shift)
     return gradient
 end
 
-function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspace=nothing,
-                  weight::Float64=1.,saved_seed=nothing) where T
-    bk,g,dc=prepared.backend,prepared.g,prepared.dc
-    np=length(_yee3_poles(dc.cp))
-    nc=reverse ? length(domain.cells) : 0
+# The forward solve of `_r3_shot` with its receiver residual and loss; for a
+# reversed shot also the tape and the seed of the transpose, scaled for T.
+function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,reverse,native,nc,
+                            weight,saved_seed) where T
+    bk,g=prepared.backend,prepared.g
     nt,nr=size(plan.observed)
-    np_grad=reverse ? size(sens.old,2) : 0
-    fresh=isnothing(workspace)
     samples=length(plan.observed)
-    native=prepared.native===Val(true)
-    buffers=fresh ? _r3_workspace(grid,bk,np,T,nc,np_grad,nt,samples,prepared.native) : workspace
     (;state,tape,qtape)=buffers
     _yee3_initialize!(state,g,nothing,!fresh)
-    rec=reshape(view(buffers.trace,1:samples),nt,nr)
     if reverse && native
         _r3n_forward!(prepared,state,plan,domain.runs,tape,qtape,rec)
     elseif reverse
@@ -647,7 +661,7 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
     misfit=(0.5*residual_norm)*residual_norm
     isfinite(misfit) || throw(DomainError(misfit,"3D waveform loss exceeds Float64 range"))
     isnothing(saved_seed) || copyto!(saved_seed,residual)
-    reverse || return (;misfit,residual_norm)
+    reverse || return (;shift,misfit,residual_norm)
     if T!==Float64
         # The transpose runs in T. A seed whose peak lies in [1,2) keeps the adjoint
         # and its products with the stored fields inside the range of T at any data
@@ -661,6 +675,38 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
         all(isfinite,recorded) || throw(DomainError(extrema(residual),"receiver residual exceeds the adjoint precision"))
     end
     bk isa KA.CPU || copyto!(buffers.trace,1,buffers.host_trace,1,samples)
+    return (;shift,misfit,residual_norm)
+end
+
+function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspace=nothing,
+                  weight::Float64=1.,saved_seed=nothing,stage::Symbol=:full) where T
+    # stage=:forward stops after the forward solve, with the tape, the receiver seed and
+    # the numbers of the shot stored in its own buffers; stage=:transpose starts from them.
+    stage in (:full,:forward,:transpose) || throw(ArgumentError("unknown shot stage $stage"))
+    stage===:full || (reverse && !isnothing(workspace)) ||
+        throw(ArgumentError("a staged shot reverses into buffers of its own"))
+    bk,g,dc=prepared.backend,prepared.g,prepared.dc
+    np=length(_yee3_poles(dc.cp))
+    nc=reverse ? length(domain.cells) : 0
+    nt,nr=size(plan.observed)
+    np_grad=reverse ? size(sens.old,2) : 0
+    fresh=isnothing(workspace)
+    samples=length(plan.observed)
+    native=prepared.native===Val(true)
+    buffers=fresh ? _r3_workspace(grid,bk,np,T,nc,np_grad,nt,samples,prepared.native) : workspace
+    (;state,tape,qtape)=buffers
+    rec=reshape(view(buffers.trace,1:samples),nt,nr)
+    if stage===:transpose
+        shift,misfit,residual_norm=buffers.seed[]
+    else
+        (;shift,misfit,residual_norm)=_r3_forward_stage!(prepared,plan,domain,buffers,rec,T,fresh,
+                                                         reverse,native,nc,weight,saved_seed)
+        reverse || return (;misfit,residual_norm)
+        if stage===:forward
+            buffers.seed[]=(shift,misfit,residual_norm)
+            return (;misfit,residual_norm)
+        end
+    end
     # Reuse primal field and CPML storage for the identically zero terminal adjoint.
     _yee3_initialize!(state,g,nothing,true)
     grad=buffers.transpose.grad
@@ -797,7 +843,11 @@ a coordinate. `strength_scales` and `tau_scales` default to the median selected 
 value. A zero median strength uses the largest selected strength, or one if all are zero.
 `lambda_strength` and `lambda_tau` weight the same physical spatial-gradient
 penalty per pole. These scales and weights may also be scalars or per-pole lists.
-The default adjoint runs all field updates on `backend`. The optional
+The default adjoint runs all field updates on `backend`. An objective
+evaluation keeps the tape and the receiver seed of every shot when together
+they take at most `keep_forward_bytes` (default 4 GiB), and the gradient at
+the same point then runs only the transposes, which saves one forward solve
+per iteration; `keep_forward_bytes=0` recomputes the forward solves. The optional
 `:enzyme` gradient uses the CPU Float64 implementation. With more than one
 Julia thread it runs the shots of one gradient concurrently, as many as fit
 in three quarters of the free memory, and pauses garbage collection while they run.
@@ -830,7 +880,9 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
                    shot_weights=ones(length(sources)),backend=nothing,
                    precision::Type=_field_precision(backend),gradient_backend::Symbol=:adjoint,
                    block_size::Union{Nothing,Integer}=nothing,
-                   segment_size::Union{Nothing,Integer}=nothing,callback=nothing,verbose::Bool=true)
+                   segment_size::Union{Nothing,Integer}=nothing,callback=nothing,verbose::Bool=true,
+                   keep_forward_bytes::Integer=4*2^30)
+    keep_forward_bytes>=0 || throw(ArgumentError("keep_forward_bytes must be nonnegative"))
     param_type in (:eps_inf,:sigma,:both,:material) || throw(ArgumentError("unknown 3D parameter type: $param_type"))
     fit_material = param_type === :material
     pole_options = (strength_bounds,tau_bounds,strength_scales,tau_scales,lambda_strength,lambda_tau)
@@ -895,6 +947,21 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     workspace = _r3_workspace(grid,bk,length(initial.strengths),precision,adjoint_cells,
                               adjoint_cells>0 ? length(strengths) : 0,active_nt,trace_length,
                               Val(isnothing(backend)))
+    # Staged shots: an objective evaluation keeps the forward stage of every shot,
+    # and the gradient at the same point (the accepted trial, and the start) runs
+    # only the transposes, when the tapes fit in keep_forward_bytes.
+    np_fit = adjoint_cells>0 ? length(strengths) : 0
+    kept_bytes = sum(shot_weights[k]>0 ? _r3_shot_buffer_bytes(precision,adjoint_cells,np_fit,
+                     length(waveforms[k]),length(plans[k].observed)) : 0 for k in 1:ns)
+    keep = gradient_backend===:adjoint && adjoint_cells>0 && kept_bytes<=keep_forward_bytes
+    shot_buffers = keep ? [shot_weights[k]>0 ? _r3_shot_buffers(workspace,bk,precision,adjoint_cells,np_fit,
+                           length(waveforms[k]),length(plans[k].observed)) : nothing for k in 1:ns] : nothing
+    staged = Ref(false)
+    # Only the first objective evaluation after a gradient (and the start) is staged:
+    # most iterations accept it, and backtracking trials run plain forward solves.
+    stage_next = Ref(true)
+    # The coefficients and pole sensitivities of the last point, for a gradient at that point.
+    last_x, last_parts = Float64[], Ref{Any}(nothing)
     # DebyeModel3D owns its maps. Only cells in the inversion mask change
     # between line-search trials, so the full-volume buffers can be reused.
     working = DebyeModel3D(fields[1],fields[2];strengths=fit_material ? strengths : initial.strengths,
@@ -917,12 +984,33 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     compiled_variants = Set{Any}()
     strength_history, tau_history = typeof(zero_poles)[], typeof(zero_poles)[]
     function evaluate(x,reverse)
-        m=material(x)
         use_enzyme = reverse && gradient_backend === :enzyme
-        # Every Enzyme shot of one gradient reads the same voxel coefficients.
-        prepared = use_enzyme ? _yee3_prepare(grid,m,nothing,Float64) :
-                                _yee3_prepare(grid,m,backend,precision;compact=true)
-        sens = fit_poles && reverse && !use_enzyme ? _r3_pole_sens(grid,m,cells,bk,precision,true) : fixed_sens
+        same_point = !use_enzyme && !isnothing(last_parts[]) && last_x == x
+        transpose_only = keep && reverse && staged[] && same_point
+        staged[] = false
+        stage_now = keep && !reverse && stage_next[]
+        stage_next[] = reverse
+        needs_sens = fit_poles && !use_enzyme && (reverse || stage_now)
+        if same_point
+            # The material of this point is already in `working`.
+            m = working
+            prepared = last_parts[].prepared
+            sens = !needs_sens ? fixed_sens :
+                   !isnothing(last_parts[].sens) ? last_parts[].sens : _r3_pole_sens(grid,m,cells,bk,precision,true)
+        else
+            m=material(x)
+            # Every Enzyme shot of one gradient reads the same voxel coefficients.
+            prepared = use_enzyme ? _yee3_prepare(grid,m,nothing,Float64) :
+                                    _yee3_prepare(grid,m,backend,precision;compact=true)
+            sens = needs_sens ? _r3_pole_sens(grid,m,cells,bk,precision,true) : fixed_sens
+            if use_enzyme
+                # Enzyme coefficients are of another kind; the next point builds its own.
+                last_parts[] = nothing
+            else
+                resize!(last_x,length(x)) .= x
+                last_parts[] = (;prepared,sens=needs_sens ? sens : nothing)
+            end
+        end
         loss_parts=(0.0,0.0)
         g=reverse ? zeros(length(x)) : nothing
         # Enzyme shots share only read-only inputs, so they can run on separate threads.
@@ -960,6 +1048,12 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
             iszero(weight) && continue
             out=if use_enzyme
                 enzyme_out[k]
+            elseif transpose_only
+                _r3_shot(grid,prepared,plans[k],domain,sens,precision;reverse=true,stage=:transpose,
+                         workspace=shot_buffers[k],weight)
+            elseif stage_now
+                _r3_shot(grid,prepared,plans[k],domain,sens,precision;reverse=true,stage=:forward,
+                         workspace=shot_buffers[k],weight,saved_seed=seed_cache[k])
             else
                 _r3_shot(grid,prepared,plans[k],domain,sens,precision;reverse,workspace,weight,saved_seed=seed_cache[k])
             end
@@ -973,6 +1067,8 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
                 end
             end
         end
+        # Every shot of this objective evaluation stored its forward stage.
+        stage_now && (staged[] = true)
         total=_receiver_loss(loss_parts)
         reg = zeros(length(fields))
         for (slot,field) in pairs(selected)
@@ -993,9 +1089,10 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
                             x0,lower,upper; max_iter,verbose,scale=scales,
                             callback=fit_material ? record_material : callback)
     model=material(result.x)
-    out = (;model,eps_inf_est=model.eps_inf,sigma_est=model.sigma,n_iter=length(result.loss_history)-1,result...)
-    return fit_material ? (;out...,gradient=current[].gradient,loss_reg_strength_history=strength_history,
-                           loss_reg_tau_history=tau_history) : out
+    # A name of its own: `evaluate` assigns `out` for every shot.
+    fitted = (;model,eps_inf_est=model.eps_inf,sigma_est=model.sigma,n_iter=length(result.loss_history)-1,result...)
+    return fit_material ? (;fitted...,gradient=current[].gradient,loss_reg_strength_history=strength_history,
+                           loss_reg_tau_history=tau_history) : fitted
 end
 
 _r3_channels(e,s,strengths,times) = (e,s,Iterators.flatten(zip(strengths,times))...)

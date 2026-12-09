@@ -91,12 +91,15 @@ using Test, LinearAlgebra, GPRADFWI
     @test_throws ArgumentError ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=3,segment_size=0)
     @test_throws ArgumentError ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=3,segment_size=7)
     # Without a block length the schedule of least memory is used: for 37 steps,
-    # blocks of round(cbrt(37/13)) = 1 step in segments of round(sqrt(37)) = 6.
+    # blocks of round(cbrt(37/5)) = 2 steps in segments of 2*round(sqrt(19)) = 8
+    # steps, so the 19 blocks fall into 5 segments.
     automatic = ad_gradient3d(grid,model,source,rx,wave,obs;mask)
-    same(automatic,ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=1,segment_size=6))
-    @test (automatic.stats.block_size,automatic.stats.segment_size,automatic.stats.nsegments) == (1,6,7)
-    @test GPRADFWI._ad3_schedule(560,nothing,nothing) == (4,48)
-    @test GPRADFWI._ad3_schedule(1312,nothing,nothing) == (5,80)
+    same(automatic,ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=2,segment_size=8))
+    @test (automatic.stats.block_size,automatic.stats.segment_size,automatic.stats.nsegments) == (2,8,5)
+    # 560 steps: round(cbrt(112)) = 5 and 5*round(sqrt(112)) = 55; 1312 steps:
+    # round(cbrt(262.4)) = 6 and 6*round(sqrt(219)) = 90.
+    @test GPRADFWI._ad3_schedule(560,nothing,nothing) == (5,55)
+    @test GPRADFWI._ad3_schedule(1312,nothing,nothing) == (6,90)
     @test GPRADFWI._ad3_schedule(1,nothing,nothing) == (1,1)
     @test GPRADFWI._ad3_schedule(560,24,nothing) == (24,nothing)
     @test_throws ArgumentError ad_gradient3d(grid,model,source,rx,wave,obs;mask,segment_size=6)

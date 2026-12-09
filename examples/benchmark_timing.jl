@@ -3,8 +3,8 @@
 # Measures wall-clock times on the gradient verification domain (60×50, 300 steps)
 # to quantify the AD gradient overhead relative to one forward solve.
 
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("timing benchmark requires Julia 1.12; found Julia $(VERSION)")
+(VERSION.major, VERSION.minor) == (1, 13) ||
+    error("timing benchmark requires Julia 1.13; found Julia $(VERSION)")
 
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))

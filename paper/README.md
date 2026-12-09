@@ -14,19 +14,20 @@ in dispersive media: measured cost and synthetic tests in 2D and 3D*
 
 ## Running
 
-From this folder, with Julia 1.12 installed through juliaup (the launchers call
-`julia +1.12`):
+From this folder, with Julia 1.13 installed through juliaup (the launchers call
+`julia +1.13`):
 
 ```sh
 unzip data.zip                              # creates data/
 export GPR_PACKAGE="$(cd .. && pwd)"        # this repository
 export GPR_FIGS="$PWD/figs" GPR_PAPER="$PWD/out"
 mkdir -p figs out
-julia +1.12 --project=scripts/plotting -e 'using Pkg; Pkg.instantiate()'
-julia +1.12 --project=scripts/plotting scripts/plotting/fig_primary.jl   # one figure from the tables
-julia +1.12 scripts/numbers.jl                                           # the quoted numbers, in out/numbers.tex
+julia +1.13 --project=scripts/plotting -e 'using Pkg; Pkg.instantiate()'
+julia +1.13 --project=scripts/plotting scripts/plotting/fig_primary.jl   # one figure from the tables
+julia +1.13 scripts/numbers.jl                                           # the quoted numbers, in out/numbers.tex
 bash scripts/data_generation/run_all.sh 12   # the 2D inversions, twelve at a time (many hours)
-bash scripts/data_generation/run_3d.sh       # 3D inversions and fits; the GPU runs need CUDA.jl
+julia +1.13 --project=scripts/data_generation/gpu -e 'using Pkg; Pkg.instantiate()'   # the package and CUDA.jl
+bash scripts/data_generation/run_3d.sh       # 3D inversions and fits; the GPU runs use scripts/data_generation/gpu
 GPR_BENCH_CPUS=0,1,2,3,4 bash scripts/data_generation/run_benchmarks.sh   # timing tables; five idle cores
 ```
 

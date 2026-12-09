@@ -231,6 +231,13 @@ function run_forward_multipole!(config::FDTDConfig,
                                 medium::MultiPoleDebyeMedium,
                                 sigma::AbstractMatrix{<:Real},
                                 src_waveform::AbstractVector{<:Real})
+    return _flush_subnormals(() -> _run_forward_multipole!(config, eps_inf, medium, sigma, src_waveform))
+end
+
+# The time loop of `run_forward_multipole!` without the switch of the subnormal
+# mode: the multipole `forward_misfit`, which Enzyme differentiates, calls it.
+function _run_forward_multipole!(config::FDTDConfig, eps_inf, medium::MultiPoleDebyeMedium,
+                                 sigma, src_waveform)
     nx = config.nx
     ny = config.ny
     npoles = size(medium.deps, 3)
@@ -300,5 +307,5 @@ function forward_misfit(params::Vector{Float64}, config::FDTDConfig,
                                @view(medium.deps[:,:,1]), @view(medium.tau[:,:,1]),
                                sigma_bg, mask, kind)
     eps_inf, sigma = _unpack_material_maps(params, eps_bg, sigma_bg, mask, kind)
-    return compute_misfit(run_forward_multipole!(config, eps_inf, medium, sigma, waveform), observed)
+    return compute_misfit(_run_forward_multipole!(config, eps_inf, medium, sigma, waveform), observed)
 end

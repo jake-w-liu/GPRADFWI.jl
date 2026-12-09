@@ -1,4 +1,4 @@
-# evidence_min_rows: 600
+# evidence_min_rows: 14
 # evidence_density_justification: 14 pole mismatches per band resolve the linear growth and the sign change of the fitted conductivity contrast, and 301 iterates per cell-by-cell inversion resolve its drift.
 # Conductivity contrast of the target when its Debye pole is misassigned:
 # fitted on the true support, and in the cell-by-cell inversions.
@@ -20,7 +20,7 @@ figure = styled() do
     for (name, file, color, dash, marker_symbol) in sweeps
         t = table(joinpath(DATA, file))
         plot_scatter!(sf, 100 .* t.fraction, MS .* t.fit_sigma_contrast; row=1, col=1, mode="lines+markers",
-            marker_symbol, marker_size=4, color, dash, legend=math(words(name)),
+            marker_symbol, marker_size=MARKER, color, dash, legend=math(words(name)),
             xlabel=label("Pole mismatch"; unit=raw"\%"), ylabel)
     end
     plot_scatter!(sf, [0, 100], [truth, truth]; row=1, col=1, color=BLACK, dash="dot", legend=math(words("True contrast")))

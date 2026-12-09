@@ -1,8 +1,8 @@
 # run_fwi_uncertainty.jl
 # Reduced-domain uncertainty stress tests for revision item C2.
 
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("uncertainty evidence requires Julia 1.12; found Julia $(VERSION)")
+(VERSION.major, VERSION.minor) == (1, 13) ||
+    error("uncertainty evidence requires Julia 1.13; found Julia $(VERSION)")
 
 if abspath(PROGRAM_FILE) == @__FILE__
     using Pkg

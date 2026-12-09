@@ -1,5 +1,17 @@
-# evidence_min_rows: 15000
-# evidence_density_justification: the two upper maps show every cell of the 111 x 81 window of the two-target scene and the three lower maps every cell of the 51 x 41 window of the primary scene.
+# evidence_min_rows: 2091
+# evidence_density_justification: each map shows every cell of its inversion window.
+# figure_evidence_begin
+# figure_outputs: fig_examples_two_targets.pdf
+# evidence_min_rows: 8991
+# evidence_density_justification: the two maps show every cell of the 111 x 81 window of the two-target scene.
+# evidence_sources: two_targets_convergence_maps.csv
+# figure_evidence_end
+# figure_evidence_begin
+# figure_outputs: fig_examples_windows.pdf
+# evidence_min_rows: 2091
+# evidence_density_justification: the three maps show every cell of the 51 x 41 window of the primary scene.
+# evidence_sources: twopole_two_pole_maps.csv, background_wrong_host_maps.csv, background_estimated_host_maps.csv
+# figure_evidence_end
 # Further 2D inversions: a scene with two targets, a medium with two Debye
 # poles, and a host model that is wrong or estimated from the data.
 using PlotlySupply

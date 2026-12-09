@@ -14,7 +14,7 @@ out="$data/bench"
 logs="$data/logs"
 mkdir -p "$out" "$logs"
 export GPR_BENCH_CPUS="${GPR_BENCH_CPUS:-19,18,9,8,7}"
-julia_run() { julia +1.12 --startup-file=no --threads=1 --project="$pkg" "$@"; }
+julia_run() { julia +1.13 --startup-file=no --threads=1 --project="$pkg" "$@"; }
 [ "$#" -gt 0 ] || set -- loops fine blocks gradients cache ad3d
 failed=0
 for stage in "$@"; do
@@ -22,7 +22,7 @@ for stage in "$@"; do
     loops)     julia_run "$pkg/examples/benchmark_loop_structure.jl" primary "$out/loops_primary.csv" 5 ;;
     fine)      julia_run "$pkg/examples/benchmark_loop_structure.jl" fine "$out/loops_fine.csv" 3 ;;
     blocks)    julia_run "$pkg/examples/benchmark_checkpoint_blocks.jl" primary "$out/blocks_primary.csv" 3 \
-                         2 4 8 16 23 33 48 64 96 128 192 257 514 nt ;;
+                         2 4 8 16 24 33 48 64 96 128 192 257 514 nt ;;
     gradients) julia_run "$pkg/examples/benchmark_gradients.jl" primary "$out/gradients_primary.csv" 3 ;;
     # One process, bound to the first processor of the list.
     cache)     GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" julia_run "$pkg/examples/benchmark_cache.jl" "$out/cache_primary.csv" 3 4 ;;

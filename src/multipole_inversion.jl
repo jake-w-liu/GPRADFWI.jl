@@ -13,20 +13,20 @@ end
 
 """
     checkpointed_gradient(x, config, obs, waveform, eps_bg, medium, sigma_bg, mask,
-                          kind=:eps_inf; block_size=ceil(Int, sqrt(config.nt)))
+                          kind=:eps_inf; block_size)
 
 Checkpointed compiler AD for any positive number of Debye poles. Every
 boundary includes all polarization fields and all CPML memories. The public
 return fields and parameter packing match the single-pole overload. Gradients
 are with respect to `:eps_inf`, `:sigma` or interleaved `:both` while the pole
-strengths and times remain fixed. `scratch` keeps restart and shadow arrays
-for the next call as in the single-pole method.
+strengths and times remain fixed. The default `block_size` and `scratch`, which
+keeps restart and shadow arrays for the next call, are those of the single-pole method.
 """
 function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matrix{Float64},
                                waveform::Vector{Float64}, eps_bg::Matrix{Float64},
                                medium::MultiPoleDebyeMedium, sigma_bg::Matrix{Float64},
                                mask::BitMatrix, kind::Symbol=:eps_inf;
-                               block_size::Int=ceil(Int, sqrt(config.nt)), scratch=nothing)
+                               block_size::Int=_default_block_size(config.nt), scratch=nothing)
     _validate_objective_inputs(x, config, obs, waveform, eps_bg, @view(medium.deps[:,:,1]),
                                @view(medium.tau[:,:,1]), sigma_bg, mask, kind)
     nx, ny = config.nx, config.ny
@@ -145,7 +145,7 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
         for k in eachindex(configs)
             if gradient_backend === :checkpointed
                 config = configs[k]
-                steps = isnothing(block_size) ? ceil(Int, sqrt(config.nt)) : block_size
+                steps = isnothing(block_size) ? _default_block_size(config.nt) : block_size
                 g .+= checkpointed_gradient(x, config, observations[k], waveforms[k],
                                             eps_init, medium, sigma, mask; block_size=steps, scratch).gradient
             else

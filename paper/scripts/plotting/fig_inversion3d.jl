@@ -1,5 +1,11 @@
-# evidence_min_rows: 35000
+# evidence_min_rows: 35972
 # evidence_density_justification: the sections show every voxel of the 46 x 34 x 23 inversion window on three planes through the target, so the extent and the amplitude of the recovered cylinder can be read against its true outline.
+# figure_evidence_begin
+# figure_outputs: fig_inversion3d_horizontal.pdf, fig_inversion3d_vertical.pdf
+# evidence_min_rows: 35972
+# evidence_density_justification: the sections show every voxel of the 46 x 34 x 23 inversion window of the GPU run with lambda = 0.001 (the default of GPR_INVERSION3D).
+# evidence_sources: inversion3d_cuda_lambda0.001_model.csv
+# figure_evidence_end
 # 3D inversion of an oblique cylinder: true and inverted permittivity on three sections.
 using PlotlySupply
 # Figures go to the manuscript; GPR_FIGS names another folder.

@@ -389,12 +389,25 @@ end
         @test run.line_search_backtracks[end] >= 1
         @test run.loss_history[end] <= 1 - 1e-4 * only(run.x)
 
-        # For this curvature an initial descent step must have alpha < 2e-8.
-        # All 24 trials from alpha=1 fail. The fallback restarts at 0.01.
+        # For this curvature a descent step must have alpha < 2e-8. Without curvature
+        # information the first step is f/|g|^2 = 5e-9, accepted at the first trial.
         stiff_cost(x) = terms(5e7 * x[1]^2)
         stiff_gradient(x) = [1e8 * x[1]]
         initial = [1e-8]
-        retry = GPRADFWI._projected_lbfgs(stiff_cost, stiff_gradient, initial, [-1.0], [1.0];
+        first = GPRADFWI._projected_lbfgs(stiff_cost, stiff_gradient, initial, [-1.0], [1.0];
+                                          max_iter=1, verbose=false)
+        @test length(first.loss_history) == 2
+        @test first.line_search_backtracks[end] == 0
+        @test first.step_alpha_history[end] ≈ 5e-9
+        @test only(first.x) ≈ 5e-9
+        @test first.loss_history[end] == stiff_cost(first.x).total < stiff_cost(initial).total
+
+        # When every trial of the first search fails (here the objective reports an
+        # unstable model for those 24 trials), the search restarts along steepest
+        # descent from min(0.01, 1/|g|) and finds a step that satisfies Armijo.
+        calls = Ref(0)
+        unstable_first(x) = (calls[] += 1; 2 <= calls[] <= 25 ? throw(DomainError(x, "unstable")) : stiff_cost(x))
+        retry = GPRADFWI._projected_lbfgs(unstable_first, stiff_gradient, initial, [-1.0], [1.0];
                                           max_iter=1, verbose=false)
         @test length(retry.loss_history) == 2
         @test retry.line_search_backtracks[end] >= 24
@@ -402,6 +415,14 @@ end
         @test 0 < alpha < 2e-8
         @test only(retry.x) ≈ only(initial) - alpha
         @test retry.loss_history[end] == stiff_cost(retry.x).total < stiff_cost(initial).total
+
+        # An objective that is negative at the start has no zero to aim for: the
+        # first step is the unit step, and its quadratic interpolation lands on the
+        # minimum at x = 2 after one backtrack.
+        shifted = GPRADFWI._projected_lbfgs(x -> terms((x[1] - 2)^2 - 10), x -> [2(x[1] - 2)],
+                                            [0.0], [-10.0], [10.0]; max_iter=1, verbose=false)
+        @test only(shifted.x) == 2
+        @test shifted.line_search_backtracks[end] == 1
     end
 
     # ── Category D: Single-cell inversion ─────────────────────────────────
@@ -577,4 +598,29 @@ end
         all(c -> GPRADFWI._validate_material_cfl(c, f + d) === nothing, (a, b))
     end
     @test all(passes)
+end
+
+@testset "Subnormal flushing stays inside the numerical work" begin
+    # The helper flushes inside and restores the caller's mode, also after an error.
+    @test !get_zero_subnormals()
+    @test GPRADFWI._flush_subnormals(get_zero_subnormals)
+    @test !get_zero_subnormals()
+    @test_throws ErrorException GPRADFWI._flush_subnormals(() -> error("inside"))
+    @test !get_zero_subnormals()
+    # Public calls leave the mode as they found it. The default lower bound of
+    # run_fwi, nextfloat(0.0), is subnormal, so bound checks and callbacks must
+    # not run with subnormal inputs read as zero.
+    c = create_config(nx=24, ny=20, dx=0.01, fc=600e6, npml=4, nt=80, src_ix=8, src_iy=6,
+                      rx_iy=6, rx_ix_list=[6, 12, 18])
+    e, d, t, s = fill(4.0, 24, 20), fill(1.2, 24, 20), fill(0.4e-9, 24, 20), fill(0.002, 24, 20)
+    w = create_source(c)
+    truth = copy(e); truth[11:14, 10:13] .= 6.0
+    obs = run_forward!(c, truth, d, t, s, w)
+    @test !get_zero_subnormals()
+    mask = falses(24, 20); mask[10:15, 9:14] .= true
+    modes = Bool[]
+    r = run_fwi(c, obs, w, e, d, t, s, mask; max_iter=2, verbose=false, gradient_backend=:adjoint,
+                callback=state -> push!(modes, get_zero_subnormals()))
+    @test r.n_iter > 0 && !isempty(modes) && !any(modes)
+    @test !get_zero_subnormals()
 end

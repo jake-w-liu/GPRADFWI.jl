@@ -119,8 +119,8 @@ are held instead of `nt/block_size`. Both schedules return the same gradient
 bit for bit.
 
 By default the two levels are used with the block and segment lengths of least
-memory, `round(cbrt(nt/13))` steps and about `sqrt(nt*block_size)` steps, for
-the measured record of about 3.6 states per time step.
+memory, `round(cbrt(nt/5))` steps and about `sqrt(nt*block_size)` steps, for
+the measured record of about 2.2 states per time step.
 
 `stats.checkpoints` counts the states held, and `stats.checkpoint_bytes` their
 payload; Enzyme's record of one block is not included. `stats.replayed_steps`
@@ -139,13 +139,14 @@ end
 
 # Block and segment lengths of the reverse sweep. The states held and the
 # record of one block, nt/S + S/B + r*B states for blocks of B steps in
-# segments of S steps, are fewest at B = cbrt(nt/r^2) and S = sqrt(nt*B). The
-# record took r = 3.5 to 3.6 states per step (examples/benchmark_ad3d.jl), so
-# r^2 = 13. A caller that names a block length chooses the levels itself.
+# segments of S steps, are fewest at B = cbrt(nt/r^2) and S = sqrt(nt*B). With
+# one Debye pole the record took r = 2.0 to 2.4 states per step on the grids of
+# 100x80x64 and 200x170x170 cells of the manuscript (Enzyme 0.13.221, Julia
+# 1.13), so r^2 = 5. A caller that names a block length chooses the levels itself.
 function _ad3_schedule(nt,block_size,segment_size)
     isnothing(block_size) || return Int(block_size),segment_size
     isnothing(segment_size) || throw(ArgumentError("segment_size needs an explicit block_size"))
-    block = max(1,round(Int,cbrt(nt/13)))
+    block = max(1,round(Int,cbrt(nt/5)))
     return block,block*max(1,round(Int,sqrt(cld(nt,block))))
 end
 
@@ -214,11 +215,13 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
     # Outer level: the state at the start of every segment after the first.
     # With one block per segment the working state itself holds the start of
     # the last segment, so that state is not copied.
-    for s in 1:nsegments-1
-        for n in (s-1)*per*span+1:s*per*span
-            _yee3_native_step!(state,amp,pol,ctx.profiles,ctx.g,src,current[n])
+    _flush_subnormals() do
+        for s in 1:nsegments-1
+            for n in (s-1)*per*span+1:s*per*span
+                _yee3_native_step!(state,amp,pol,ctx.profiles,ctx.g,src,current[n])
+            end
+            per == 1 && s == nsegments-1 || _ad3_save!(boundaries,s,state)
         end
-        per == 1 && s == nsegments-1 || _ad3_save!(boundaries,s,state)
     end
 
     pol_arg = pole_gradients ? Enzyme.Duplicated(pol,pol_bar) : Enzyme.Const(pol)
@@ -233,11 +236,13 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
         if head < tail && s < nsegments
             s == 1 ? _yee3_initialize!(state,ctx.g,nothing,true) : _copy_arrays!(state,boundaries[s-1])
         end
-        for b in head:tail-1
-            for n in (b-1)*span+1:b*span
-                _yee3_native_step!(state,amp,pol,ctx.profiles,ctx.g,src,current[n])
+        _flush_subnormals() do
+            for b in head:tail-1
+                for n in (b-1)*span+1:b*span
+                    _yee3_native_step!(state,amp,pol,ctx.profiles,ctx.g,src,current[n])
+                end
+                b < tail-1 && _ad3_save!(boundaries,nsegments+b-head,state)
             end
-            b < tail-1 && _ad3_save!(boundaries,nsegments+b-head,state)
         end
         for b in tail:-1:head
             # The reverse of a block overwrites its start state, which is not needed again.
@@ -251,11 +256,13 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
             else
                 boundaries[s-1]
             end
-            Enzyme.autodiff(Enzyme.Reverse,_ad3_block!,Enzyme.Active,
-                Enzyme.Duplicated(start,state_bar), Enzyme.Duplicated(amp,amp_bar), pol_arg,
-                Enzyme.Const(ctx.profiles), Enzyme.Const(ctx.g), Enzyme.Const(src),
-                Enzyme.Const(points), Enzyme.Const(current), Enzyme.Const(observed),
-                Enzyme.Const((b-1)*span+1), Enzyme.Const(min(b*span,nt)), Enzyme.Const(loss_parts),Enzyme.Const(seeds))
+            _flush_subnormals() do
+                Enzyme.autodiff(Enzyme.Reverse,_ad3_block!,Enzyme.Active,
+                    Enzyme.Duplicated(start,state_bar), Enzyme.Duplicated(amp,amp_bar), pol_arg,
+                    Enzyme.Const(ctx.profiles), Enzyme.Const(ctx.g), Enzyme.Const(src),
+                    Enzyme.Const(points), Enzyme.Const(current), Enzyme.Const(observed),
+                    Enzyme.Const((b-1)*span+1), Enzyme.Const(min(b*span,nt)), Enzyme.Const(loss_parts),Enzyme.Const(seeds))
+            end
             ordinary += loss_parts[1]
             tiny += loss_parts[2]
         end
@@ -278,9 +285,10 @@ end
 
 # Largest memory of one Enzyme shot: the states held, the shadow state and
 # shadow coefficients, and Enzyme's record of one block. With Enzyme 0.13.221
-# the record of one block of 32 steps on 32^3 cells took 2.1 states per step
-# without poles, 3.1 with one pole and up to 4.9 with eight poles and their
-# gradients; 4 + npoles/4 states per step bound it here.
+# on Julia 1.13 the record on 32^3 cells took 1.6 states per step without
+# poles, 1.9 with one pole (2.1 with its gradients) and 3.3 with eight poles
+# (4.3 with their gradients); on the grids of the manuscript, 2.0 to 2.4 with
+# one pole (2.3 to 3.4 with its gradients). 4 + npoles/4 states per step bound it here.
 _ad3_record_states(npoles) = 4 + npoles/4
 _ad3_shot_bytes(stats,npoles) =
     ceil(Int,(stats.checkpoints + 3 + _ad3_record_states(npoles)*stats.block_size)*stats.state_bytes)

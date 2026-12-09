@@ -1,9 +1,16 @@
 using Enzyme
 
+# Default block length of the 2D reverse sweep. One level of saved states holds
+# nt/B + r*B states for blocks of B steps, fewest at B = sqrt(nt/r). Enzyme
+# records r = 1.8 states per step of the one-pole Debye-CPML step (Enzyme
+# 0.13.221 on Julia 1.13, 200x170 cells with 10-cell CPML).
+_default_block_size(nt::Integer) = max(1, round(Int, sqrt(nt / 1.8)))
+
 """
-    checkpoint_schedule(config; block_size=ceil(Int, sqrt(config.nt)), npoles=1)
+    checkpoint_schedule(config; block_size, npoles=1)
 
 Return the storage and recomputation counts for a Debye block adjoint.
+The default `block_size` is that of [`checkpointed_gradient`](@ref).
 The step count of the last block can be smaller than `block_size`. The first
 pass stops at the start of that block. Its preceding steps are replayed once.
 `state_bytes` counts three field components, one polarization per pole and
@@ -11,7 +18,7 @@ eight compact CPML strips. `checkpoint_bytes` is the payload of the saved block 
 It excludes the shared coefficients, adjoint workspace and Enzyme's temporary
 tape for one block. A one-block solve saves no boundary and replays no steps.
 """
-function checkpoint_schedule(config::FDTDConfig; block_size::Int=ceil(Int, sqrt(config.nt)),
+function checkpoint_schedule(config::FDTDConfig; block_size::Int=_default_block_size(config.nt),
                              npoles::Int=1)
     _validate_config(config)
     block_size > 0 || throw(ArgumentError("block_size must be positive"))
@@ -77,9 +84,11 @@ tape is live at a time.
 
 Return `(; misfit, gradient, schedule, stats)`. The `stats` counters record
 the payload of the allocated restart arrays and the number of augmented-forward
-steps repeated during the reverse sweep. The default block length is
-`ceil(Int, sqrt(config.nt))`; larger values reduce boundary storage and increase
-the longest local tape. See [`checkpoint_schedule`](@ref) for the byte counts.
+steps repeated during the reverse sweep. Blocks of B steps hold nt/B saved
+states and a record of about 1.8B states, so the default block length,
+`round(Int, sqrt(config.nt/1.8))` steps, holds the fewest; larger values reduce
+boundary storage and lengthen the record. See [`checkpoint_schedule`](@ref) for
+the byte counts.
 An initially empty `scratch::Vector{Any}` keeps the restart and shadow arrays
 for the next call. The inversion drivers share one between the shots of a survey.
 """
@@ -88,7 +97,7 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
                                eps_bg::Matrix{Float64}, deps::Matrix{Float64},
                                tau::Matrix{Float64}, sigma_bg::Matrix{Float64},
                                mask::BitMatrix, param_type::Symbol=:eps_inf;
-                               block_size::Int=ceil(Int, sqrt(config.nt)), scratch=nothing)
+                               block_size::Int=_default_block_size(config.nt), scratch=nothing)
     _validate_objective_inputs(params_flat, config, obs, waveform, eps_bg,
                                deps, tau, sigma_bg, mask, param_type)
     schedule = checkpoint_schedule(config; block_size)
@@ -142,16 +151,18 @@ function _checkpoint_blocks(step!, state, material, polarization, profiles, conf
     foreach(a -> fill!(a, 0.0), dstate)
     foreach(a -> fill!(a, 0.0), dmaterial)
     checkpoints = Vector{typeof(state)}(undef, schedule.checkpoints)
-    for b in eachindex(checkpoints)
-        for n in ((b - 1) * schedule.block_size + 1):(b * schedule.block_size)
-            step!(state, material, profiles, config, waveform[n], polarization)
-        end
-        if b == length(checkpoints)
-            # The last boundary can take ownership of the forward workspace.
-            checkpoints[b] = state
-        else
-            checkpoints[b] = _reuse!(scratch, b + 2, state)
-            _copy_arrays!(checkpoints[b], state)
+    _flush_subnormals() do
+        for b in eachindex(checkpoints)
+            for n in ((b - 1) * schedule.block_size + 1):(b * schedule.block_size)
+                step!(state, material, profiles, config, waveform[n], polarization)
+            end
+            if b == length(checkpoints)
+                # The last boundary can take ownership of the forward workspace.
+                checkpoints[b] = state
+            else
+                checkpoints[b] = _reuse!(scratch, b + 2, state)
+                _copy_arrays!(checkpoints[b], state)
+            end
         end
     end
 
@@ -169,13 +180,15 @@ function _checkpoint_blocks(step!, state, material, polarization, profiles, conf
         end
         lo = (b - 1) * schedule.block_size + 1
         hi = lo + min(schedule.block_size - 1, config.nt - lo)
-        Enzyme.autodiff(
-            Enzyme.Reverse, _wave_block_loss!, Enzyme.Active,
-            Enzyme.Const(step!),
-            Enzyme.Duplicated(start, dstate), Enzyme.Duplicated(material, dmaterial),
-            Enzyme.Const(polarization), Enzyme.Const(profiles), Enzyme.Const(config),
-            Enzyme.Const(waveform), Enzyme.Const(obs), Enzyme.Const(lo), Enzyme.Const(hi),
-            Enzyme.Const(block_parts))
+        _flush_subnormals() do
+            Enzyme.autodiff(
+                Enzyme.Reverse, _wave_block_loss!, Enzyme.Active,
+                Enzyme.Const(step!),
+                Enzyme.Duplicated(start, dstate), Enzyme.Duplicated(material, dmaterial),
+                Enzyme.Const(polarization), Enzyme.Const(profiles), Enzyme.Const(config),
+                Enzyme.Const(waveform), Enzyme.Const(obs), Enzyme.Const(lo), Enzyme.Const(hi),
+                Enzyme.Const(block_parts))
+        end
         loss_parts = (loss_parts[1] + block_parts[1], loss_parts[2] + block_parts[2])
         if b < schedule.nblocks
             replayed_steps += hi - lo + 1

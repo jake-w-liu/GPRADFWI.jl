@@ -1,6 +1,6 @@
 # Shared definitions for the manuscript experiments.
 # Run every script with the package as the active project, as the launchers do:
-#   julia +1.12 --project=$GPR_PACKAGE <script>.jl
+#   julia +1.13 --project=$GPR_PACKAGE <script>.jl
 using GPRADFWI, LinearAlgebra, Statistics, Random, Printf
 
 const PKG = dirname(dirname(pathof(GPRADFWI)))
@@ -27,15 +27,17 @@ function write_rows(path, rows; comment=nothing)
     return path
 end
 
-# The commit of the package checkout, where it is a git repository.
-function package_commit()
-    commit = try
-        readchomp(pipeline(`git -C $PKG rev-parse --short HEAD`; stderr=devnull))
+# The commit of the package checkout, where it is a git repository, read once
+# when the package is loaded, so that a commit made during a long run does not
+# change the record; "-dirty" marks uncommitted changes.
+const PACKAGE_COMMIT = let commit = try
+        readchomp(pipeline(`git -C $PKG describe --always --dirty --abbrev=7`; stderr=devnull))
     catch
         ""
     end
-    return isempty(commit) ? "unknown" : commit
+    isempty(commit) ? "unknown" : commit
 end
+package_commit() = PACKAGE_COMMIT
 # Threads in the notation of --threads: default pool, interactive pool.
 provenance() = "Julia $VERSION, Enzyme $(pkgversion(GPRADFWI.Enzyme)), GPRADFWI $(pkgversion(GPRADFWI)) " *
                "($(package_commit())), $(Sys.cpu_info()[1].model), " *

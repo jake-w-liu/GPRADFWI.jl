@@ -7,8 +7,8 @@
 #   4. fig_results_noise_robustness_1d.pdf                — 1D reconstruction at 3 SNR levels
 #   5. fig_results_noise_robustness_convergence.pdf       — Convergence at 3 SNR levels
 
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("revision figure generation requires Julia 1.12; found Julia $(VERSION)")
+(VERSION.major, VERSION.minor) == (1, 13) ||
+    error("revision figure generation requires Julia 1.13; found Julia $(VERSION)")
 
 using PlotlySupply
 import PlotlySupply: savefig

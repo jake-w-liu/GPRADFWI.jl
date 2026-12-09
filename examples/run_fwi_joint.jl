@@ -17,8 +17,8 @@
 #   fwi_joint_reconstruction_2d_sigma_estimated.csv
 #   fwi_joint_reconstruction_1d.csv
 
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("joint FWI evidence requires Julia 1.12; found Julia $(VERSION)")
+(VERSION.major, VERSION.minor) == (1, 13) ||
+    error("joint FWI evidence requires Julia 1.13; found Julia $(VERSION)")
 
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))

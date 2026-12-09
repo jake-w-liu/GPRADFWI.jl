@@ -47,6 +47,15 @@ using Test, LinearAlgebra, GPRADFWI
         @test_throws ArgumentError checkpoint_schedule(cfg; npoles=0)
         two_poles = checkpoint_schedule(cfg; npoles=2, block_size=9)
         @test two_poles.state_bytes == sched.state_bytes + sizeof(Float64) * nx * ny
+        # The default block length holds the fewest states, nt/B + 1.8B. For 37
+        # steps B = round(sqrt(37/1.8)) = 5 (16.40 states, against 16.45 for 4 and
+        # 16.97 for 6) in 8 blocks; for 1028 steps B = 24 (86.03, against 86.10
+        # for 23 and 86.12 for 25).
+        @test checkpoint_schedule(cfg).block_size == 5
+        @test checkpoint_schedule(cfg).checkpoints == 7
+        long = create_config(nx=nx, ny=ny, dx=0.012, fc=750e6, npml=3,
+                             src_ix=8, src_iy=6, rx_ix_list=[4], rx_iy=6, nt=1028)
+        @test checkpoint_schedule(long).block_size == 24
     end
 
     @testset "Source, duplicate receivers, CPML and parameter packing" begin

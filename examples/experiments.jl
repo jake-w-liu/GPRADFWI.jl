@@ -1,5 +1,5 @@
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("package smoke experiment requires Julia 1.12; found Julia $(VERSION)")
+(VERSION.major, VERSION.minor) == (1, 13) ||
+    error("package smoke experiment requires Julia 1.13; found Julia $(VERSION)")
 
 using GPRADFWI
 using Enzyme

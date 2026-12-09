@@ -98,9 +98,21 @@ end
     end
     # A fresh call allocates every stored boundary but the last and a shadow
     # of the wavefield. A warmed scratch already holds them.
+    # 64 steps in default blocks of round(sqrt(64/1.8)) = 6 steps: 11 blocks, 10 stored boundaries.
     schedule = single(1).schedule
-    @test schedule.checkpoints == 7
+    @test schedule.checkpoints == 10
     saved = (@allocated single(1)) - (@allocated single(1;scratch))
+    @test saved >= schedule.checkpoints*schedule.state_bytes
+    # The four-property gradient keeps the same arrays in its own scratch.
+    material_scratch = Any[]
+    debye(k;kw...) = debye_gradient(shots[k],obs[k],waves[k],eps_bg,deps,tau,sigma,mask;kw...)
+    for k in (1,2,1)
+        a,b = debye(k;scratch=material_scratch),debye(k)
+        @test a.misfit == b.misfit
+        @test a.gradient == b.gradient
+        @test a.stats == b.stats
+    end
+    saved = (@allocated debye(1)) - (@allocated debye(1;scratch=material_scratch))
     @test saved >= schedule.checkpoints*schedule.state_bytes
 end
 

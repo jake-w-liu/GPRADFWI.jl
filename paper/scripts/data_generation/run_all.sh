@@ -48,7 +48,7 @@ run_one() {
   set -- $1
   settings=()
   while [[ "$1" == *=* ]]; do settings+=("$1"); shift; done
-  ( cd "$here" && env "${settings[@]}" julia +1.12 --startup-file=no --threads=1 --project="$pkg" "$@" >"$logs/$name.log" 2>&1 )
+  ( cd "$here" && env "${settings[@]}" julia +1.13 --startup-file=no --threads=1 --project="$pkg" "$@" >"$logs/$name.log" 2>&1 )
   status=$?
   printf '%s\n' "$status" >"$logs/$name.exit.part" && mv "$logs/$name.exit.part" "$logs/$name.exit"
 }

@@ -105,7 +105,9 @@ define("numSecondPoleEps", sig(1.0 / (1 + (2π * FC * 2e-9)^2), 1))
 
 # ---------------------------------------------------------------- inversions of the permittivity
 from("numCpuModel", "numJuliaVersion", "numEnzymeVersion") do
-    m = match(r"Julia ([\d.]+), Enzyme ([\d.]+), GPRADFWI [\d.]+, (.*), threads", comment(joinpath(DATA, "primary_summary.csv")))
+    line = comment(joinpath(DATA, "primary_summary.csv"))
+    m = match(r"Julia ([\d.]+), Enzyme ([\d.]+), GPRADFWI [\d.]+(?: \([^)]*\))?, (.*), threads", line)
+    isnothing(m) && error("unrecognized provenance line: $line")
     define("numJuliaVersion", m[1]); define("numEnzymeVersion", m[2])
     define("numCpuModel", strip(replace(m[3], "(R)" => "", "(TM)" => "")))
 end
@@ -259,7 +261,7 @@ end
 
 # ---------------------------------------------------------------- host model
 from("numWrongHostMisfitRatio", "numWrongHostReduction", "numWrongHostPeak", "numWrongHostRmse", "numHoldoutFactor",
-     "numUpperLayerError", "numLowerEpsEstimate", "numEstHostReduction", "numEstHostRmse") do
+     "numUpperLayerError", "numLowerEpsEstimate", "numEstInterfaceCm", "numEstHostReduction", "numEstHostRmse") do
     t = table(joinpath(DATA, "background_summary.csv"))
     wrong, est = row(t, :case, "wrong_host"), row(t, :case, "estimated_host")
     define("numWrongHostMisfitRatio", sig(wrong.data_initial / first(table(joinpath(DATA, "primary_history.csv")).data), 2))
@@ -269,6 +271,10 @@ from("numWrongHostMisfitRatio", "numWrongHostReduction", "numWrongHostPeak", "nu
     worst = 100 * maximum(abs, (est.eps_upper / 4 - 1, est.strength_scale - 1, est.tau_scale - 1, est.sigma_scale - 1))
     define("numUpperLayerError", sig(worst, 1))
     define("numLowerEpsEstimate", fixed(est.eps_lower, 2))
+    # How far the estimated interface lies above the true one, read from the "true host" note of the table.
+    truth = match(r"true host \(([\d.]+), ([\d.]+), ([\d.]+) m", comment(joinpath(DATA, "background_summary.csv")))
+    isnothing(truth) && error("background_summary.csv states no true host")
+    define("numEstInterfaceCm", fixed(100 * (parse(Float64, truth[3]) - est.interface_depth_m), 1))
     define("numEstHostReduction", fixed(est.data_reduction_pct, 1)); define("numEstHostRmse", fixed(est.rmse, 2))
     for (key, name, r) in (("wrong_host", "Wrong host model", wrong), ("estimated_host", "Estimated host model", est))
         maps = table(joinpath(DATA, "background_$(key)_maps.csv"))
@@ -324,7 +330,8 @@ from("numSignChangeOne", "numSignChangeTwo", "numSweepFullOne", "numSweepFullTwo
     define("numSweepFullOne", signed(1e3 * last(one.fit_sigma_contrast), 2))
     define("numSweepFullTwo", signed(1e3 * last(two.fit_sigma_contrast), 2))
 end
-from("numObjectSigmaContrast", "numObjectEps", "numObjectStrength", "numObjectTau", "numObjectHeldout", "numObjectSigmaContrastNoise") do
+from("numObjectSigmaContrast", "numObjectEps", "numObjectStrength", "numObjectTau", "numObjectHeldout", "numObjectHeldoutLow",
+     "numObjectHeldoutHigh", "numObjectSigmaContrastNoise") do
     metric(case) = only_row(table(joinpath(DATA, "dispersive_joint", "primary_$(case)_metrics.csv")))
     m = metric("four_material")
     define("numObjectSigmaContrast", "\$" * fixed(1e3 * m.est_sigma_contrast_Spm, 2) * "\$")
@@ -334,6 +341,9 @@ from("numObjectSigmaContrast", "numObjectEps", "numObjectStrength", "numObjectTa
     value(key) = (v = unique(getproperty(model, key)[fitted]); length(v) == 1 ? only(v) : error("the fitted object is not uniform in $key"))
     define("numObjectEps", fixed(value(:eps), 1)); define("numObjectStrength", fixed(value(:deps), 1))
     define("numObjectTau", fixed(1e9 * value(:tau_s), 2)); define("numObjectHeldout", sig(100 * m.heldout_clean_relative, 1))
+    # The held-out error of each band: the lowest and the highest of the three.
+    bands = (m.heldout_low_relative, m.heldout_nominal_relative, m.heldout_high_relative)
+    define("numObjectHeldoutLow", sig(100 * minimum(bands), 1)); define("numObjectHeldoutHigh", sig(100 * maximum(bands), 1))
     define("numObjectSigmaContrastNoise", "\$" * fixed(1e3 * metric("four_material_noise").est_sigma_contrast_Spm, 2) * "\$")
 end
 
@@ -435,7 +445,8 @@ from("numSingleSweepGB", "numBlockSize", "numRestartStates", "numStateMB", "numB
     t = table(joinpath(BENCH, "blocks_primary.csv"))
     ad = [at(t, k) for k in findall(==("ad"), t.mode)]
     sweep = only(filter(r -> r.block_size == r.nt, ad))
-    usual = only(filter(r -> r.block_size == ceil(Int, sqrt(r.nt)), ad))
+    # The default block length of the package, round(sqrt(nt/1.8)) (checkpoint.jl).
+    usual = only(filter(r -> r.block_size == round(Int, sqrt(r.nt / 1.8)), ad))
     best = ad[argmin([r.peak_memory_rise_bytes for r in ad])]
     # Every block length up to the usual one.
     short = filter(r -> r.block_size <= usual.block_size, ad)

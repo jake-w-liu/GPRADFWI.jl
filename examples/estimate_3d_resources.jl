@@ -101,10 +101,9 @@ if abspath(PROGRAM_FILE) == @__FILE__
     # 51 × 41 × 41 inversion region, distributed over a 2 × 2 × 2 partition.
     # One level of blocks of about sqrt(nt) steps, and the two-level default
     # of `ad_gradient3d` for this record length.
-    using GPRADFWI: YeeGrid3D
+    using GPRADFWI: YeeGrid3D, _ad3_schedule
     nt = ceil(Int, 12e-9 / YeeGrid3D(200, 170, 170; spacing=0.005, npml=10).dt)
-    short = max(1, round(Int, cbrt(nt/13)))
-    schedules = ((ceil(Int, sqrt(nt)), nothing), (short, short * max(1, round(Int, sqrt(cld(nt, short))))))
+    schedules = ((ceil(Int, sqrt(nt)), nothing), _ad3_schedule(nt, nothing, nothing))
     println("nx,ny,nz,nt,poles,active_shots,shots,receivers,parameters,npml,block_size,segment_size,px,py,pz,word_bytes,metric,estimate")
     for npoles in (1, 2), active in (1, 5), (block, segment) in schedules
         values = estimate_3d_resources((200,170,170), nt; poles=npoles, npml=10,

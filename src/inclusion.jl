@@ -46,8 +46,11 @@ function _inclusion_seed(image, host_eps, cells, aspect)
         seed = best
         cx,cy = center(seed)
         if !(CartesianIndex(round(Int,cx),round(Int,cy)) in eligible) || !projected(cx,cy,radius(seed))
-            nearest = argmin(I->hypot(I[1]-cx,aspect*(I[2]-cy)),seed)
-            cx,cy = Tuple(nearest)
+            # `let` gives the closure its own binding of the center, which is reassigned.
+            nearest = let x = cx, y = cy
+                argmin(I->hypot(I[1]-x,aspect*(I[2]-y)),seed)
+            end
+            cx,cy = Float64.(Tuple(nearest))
         end
     end
     return [cx,cy,radius(seed),zeros(6)...],mean(image[seed])
@@ -251,7 +254,11 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
             any(initial) || error("the fitted contour and its initial contour miss every eligible cell")
             push!(candidates,initial)
         end
-        support = argmin(q->loss(_inclusion_maps(bg,cells,q,material,active)),candidates)
+        # `let` gives the closure its own binding; a captured variable that is
+        # reassigned later would be boxed.
+        support = let props = material
+            argmin(q->loss(_inclusion_maps(bg,cells,q,props,active)),candidates)
+        end
     else
         fixed_support isa AbstractMatrix{Bool} || throw(ArgumentError("fixed support must be boolean"))
         size(fixed_support) == size(mask) || throw(DimensionMismatch("fixed support must match the grid"))
@@ -267,6 +274,8 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
                                       lower,upper,max(20,iterations),ridge,h)
     material,hist = fit_properties(support,material)
     record!(:binary,0.,hist)
+    # Restart and shadow arrays shared by the four-property gradients of every shot.
+    debye_scratch = Any[]
     for _ in 1:(isnothing(fixed_support) ? refinement_steps : 0)
         last(hist) <= (1e-10*norm(observed))^2 && break
         m = model(support,material)
@@ -275,7 +284,8 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
         g = zeros(length(cells))
         for k in 1:n
             if fit_poles
-                bars = debye_gradient(configs[k],observations[k],waveforms[k],m...,mask).gradient
+                bars = debye_gradient(configs[k],observations[k],waveforms[k],m...,mask;
+                                      scratch=debye_scratch).gradient
                 for f in active
                     @inbounds for i in eachindex(cells)
                         g[i] += shot_weights[k]^2 * bars[f][i] * (material[f] - bg[f][cells[i]])
@@ -327,10 +337,13 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
         material[2] = median(bg[2][cells[support]])
         material[3] = median(bg[3][cells[support]])
     end
+    # The closures below capture the final support and properties under names
+    # assigned once, so that they are not boxed.
+    final_support, final_material = support, material
     reduced(z) = begin
-        m = copy(material)
+        m = copy(final_material)
         m[active] = z
-        responses(support,m)
+        responses(final_support,m)
     end
     _,J = TraceFit.trace_jacobian(reduced, material[active], pscale[active], lower[active], upper[active];h)
     singular_values = svdvals(J)
@@ -344,9 +357,9 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     sigma_independent_fraction = iszero(norm(sigma_column)) ? 0.0 :
         norm(sigma_column - basis*(basis'*sigma_column))/norm(sigma_column)
     profile = map(collect(sigma_profile)) do sigma
-        p = copy(material)
-        p[4] = sigma
-        estimate,history = _fit_subset(z->responses(support,z),observed,p,active[1:end-1],
+        start = copy(final_material)
+        start[4] = sigma
+        estimate,history = _fit_subset(z->responses(final_support,z),observed,start,active[1:end-1],
                                        pscale,lower,upper,max(20,iterations),ridge,h)
         (;sigma,material=estimate,loss=last(history))
     end

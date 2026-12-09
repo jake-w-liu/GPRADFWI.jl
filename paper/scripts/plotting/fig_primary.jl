@@ -1,5 +1,18 @@
-# evidence_min_rows: 34000
+# evidence_min_rows: 2091
 # evidence_density_justification: the scene map shows every cell of the 200 x 170 grid, the two zooms every cell of the 51 x 41 window and the profiles one point per window cell.
+# figure_evidence_begin
+# figure_outputs: fig_primary_maps.pdf
+# evidence_min_rows: 34000
+# evidence_density_justification: the scene map shows every cell of the 200 x 170 grid and the two zooms every cell of the 51 x 41 window; the antenna positions are drawn from the acquisition geometry.
+# evidence_sources: primary_maps.csv
+# evidence_aux_sources: primary_geometry.csv
+# figure_evidence_end
+# figure_evidence_begin
+# figure_outputs: fig_primary_profiles.pdf
+# evidence_min_rows: 2091
+# evidence_density_justification: the profiles take one point per cell of the 51 x 41 window along the row and the column through the target centre, for the true, host and two inverted models.
+# evidence_sources: primary_maps.csv, primary_lambda0.1_convergence_maps.csv
+# figure_evidence_end
 # The primary inversion: scene and acquisition, target and recovered image in
 # the inversion window, and profiles through the target centre.
 using PlotlySupply

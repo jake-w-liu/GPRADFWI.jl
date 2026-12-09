@@ -88,6 +88,9 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
     direction = similar(x)
     displacement = similar(x)
     a = zeros(5)
+    # Curvature scale s'y/y'y of the last pair. A memory reset (a change of the
+    # active bounds) keeps it, so that the next step is scaled like the last ones.
+    last_gamma = NaN
     for iter in 1:max_iter
         projected_norm <= 1e-10 * initial_norm && break
         copyto!(q, scaled_g)
@@ -100,17 +103,25 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
             yy = dot(y_hist[end], y_hist[end])
             if iszero(yy) || !isfinite(yy)
                 ynorm = norm(y_hist[end])
-                q .*= (sy / ynorm) / ynorm
+                last_gamma = (sy / ynorm) / ynorm
             else
-                q .*= sy / yy
+                last_gamma = sy / yy
             end
+            q .*= last_gamma
+        elseif isfinite(last_gamma)
+            q .*= last_gamma
         end
         for j in eachindex(rho)
             axpy!(a[j] - rho[j] * dot(y_hist[j], q), s_hist[j], q)
         end
         @. direction = -q * scale
         accepted = false
-        alpha = 1.0
+        # Without curvature information (the first iteration) the step is the one
+        # that a linear model of the objective predicts to reach zero, f/|g|^2 in
+        # scaled coordinates: the misfits and penalties are sums of squares, bounded
+        # below by zero. An objective without that bound keeps the unit step.
+        polyak = f.total / dot(q, q)
+        alpha = isempty(rho) && !isfinite(last_gamma) && polyak > 0 ? min(1.0, polyak) : 1.0
         backtracks = 0
         new_terms = f
         for attempt in 1:3
@@ -130,6 +141,7 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
                 @. trial = clamp(x + alpha * direction, lower, upper)
                 @. displacement = trial - x
                 slope = dot(g, displacement)
+                shrink = 0.5
                 if slope < 0
                     candidate = try
                         terms(trial)
@@ -143,10 +155,19 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
                         accepted = true
                         break
                     end
+                    # The next step minimizes the quadratic through the objective, its
+                    # slope along the step and the rejected value, within [0.1, 0.5] of
+                    # the step; an unstable or nonfinite trial shrinks it tenfold.
+                    if candidate === nothing || !isfinite(candidate.total)
+                        shrink = 0.1
+                    else
+                        curvature = candidate.total - f.total - slope
+                        shrink = curvature > 0 ? clamp(-slope / (2curvature), 0.1, 0.5) : 0.5
+                    end
                 end
                 backtracks += 1
                 all(iszero, displacement) && break
-                alpha *= 0.5
+                alpha *= shrink
             end
             accepted && break
         end

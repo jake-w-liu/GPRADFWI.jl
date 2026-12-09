@@ -1,5 +1,5 @@
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("documentation build requires Julia 1.12; found Julia $(VERSION)")
+(VERSION.major, VERSION.minor) == (1, 13) ||
+    error("documentation build requires Julia 1.13; found Julia $(VERSION)")
 
 using Pkg
 

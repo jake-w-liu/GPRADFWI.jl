@@ -12,8 +12,8 @@
 #   fwi_large_reconstruction_2d_estimated.csv
 #   fwi_large_reconstruction_1d.csv
 
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("large-domain FWI requires Julia 1.12; found Julia $(VERSION)")
+(VERSION.major, VERSION.minor) == (1, 13) ||
+    error("large-domain FWI requires Julia 1.13; found Julia $(VERSION)")
 
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))

@@ -4,8 +4,8 @@
 # 2. Runs a simple FWI inversion on a 1D layered model
 # 3. Saves CSV data and generates plots
 
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("gradient validation requires Julia 1.12; found Julia $(VERSION)")
+(VERSION.major, VERSION.minor) == (1, 13) ||
+    error("gradient validation requires Julia 1.13; found Julia $(VERSION)")
 
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))

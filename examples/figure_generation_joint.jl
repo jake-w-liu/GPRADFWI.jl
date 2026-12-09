@@ -15,8 +15,8 @@
 #   fig_results_joint_reconstruction_2d_sigma_initial.pdf
 #   fig_results_joint_reconstruction_2d_sigma_estimated.pdf
 
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("revision figure generation requires Julia 1.12; found Julia $(VERSION)")
+(VERSION.major, VERSION.minor) == (1, 13) ||
+    error("revision figure generation requires Julia 1.13; found Julia $(VERSION)")
 
 using PlotlySupply
 import PlotlySupply: savefig

@@ -9,3 +9,5 @@ println("threads ", Threads.nthreads())
 println("misfit ", reinterpret(UInt64, r.misfit))
 println("gradient ", hash(map(v -> reinterpret(UInt64, v), (r.gradient.eps_inf, r.gradient.sigma,
                                                             r.gradient.strengths..., r.gradient.relaxation_times...))))
+include(joinpath(@__DIR__, "flushed_threads.jl"))
+println("flushed threads ", flushed_threads())

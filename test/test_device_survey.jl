@@ -158,9 +158,11 @@ function test_2d_device_range(backend)
         # the Float32 transpose, so both gradients agree with Float64 to Float32 accuracy.
         strong = 1e22w
         @test all(isfinite,run_forward!(backend,c,e,d,t,s,strong;precision=Float32))
+        # The Float64 reference runs on a backend with Float64 (Metal has none).
+        reference = KA.supports_float64(backend) ? backend : KA.CPU()
         for (obs,src) in ((large,w),(y,strong))
             g32 = device_gradient(backend,[4.],c,obs,src,e,d,t,s,mask,:eps_inf;precision=Float32)
-            g64 = device_gradient(backend,[4.],c,obs,src,e,d,t,s,mask,:eps_inf;precision=Float64)
+            g64 = device_gradient(reference,[4.],c,obs,src,e,d,t,s,mask,:eps_inf;precision=Float64)
             @test all(isfinite,g32.gradient) && isapprox(g32.gradient,g64.gradient;rtol=1e-5)
         end
     end

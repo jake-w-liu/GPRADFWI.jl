@@ -48,3 +48,5 @@ catch err
     string(typeof(err))
 end
 println("failed shot raises ", failed)
+include(joinpath(@__DIR__, "flushed_threads.jl"))
+println("flushed threads ", flushed_threads())

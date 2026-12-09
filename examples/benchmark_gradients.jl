@@ -119,7 +119,7 @@ function benchmark_worker(method, scale, reps, block_size, path, shared_observat
         ctx = (; ctx..., obs)
     end
     cfg = first(ctx.configs)
-    isnothing(block_size) && (block_size = ceil(Int, sqrt(cfg.nt)))
+    isnothing(block_size) && (block_size = GPRADFWI._default_block_size(cfg.nt))
     small = compilation_context()
     survey_evaluation(method, small, small.x, 6)
     # Compile the sampler itself before observing the real survey.
@@ -202,7 +202,7 @@ end
 function write_gradient_report(path, scale, block_size, methods, outputs,
                                data_sha=observation_hash(benchmark_context(scale).obs))
     forward, hand = outputs[1:2]
-    isnothing(block_size) && (block_size = ceil(Int, sqrt(forward.metadata.nt)))
+    isnothing(block_size) && (block_size = GPRADFWI._default_block_size(forward.metadata.nt))
     fd, fd_half = forward.fd
     t_forward = median(row.warm_seconds for row in forward.rows)
     previous = findfirst(==(:previous_direct), methods)

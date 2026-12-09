@@ -12,6 +12,8 @@ const PX_PER_MM = 96 / 25.4
 const SINGLE, WIDE, FULL = 90 * PX_PER_MM, 140 * PX_PER_MM, 165 * PX_PER_MM
 const BLUE, VERMILION, GREEN, PURPLE = "#0072B2", "#D55E00", "#009E73", "#CC79A7"
 const BLACK, ORANGE, GREY = "#000000", "#E69F00", "#888888"
+# Marker sizes of every line figure: filled markers on a line, and open markers without one.
+const MARKER, OPEN_MARKER = 5, 6
 
 # The journal preset fixes sizes and line weights. Each label, legend entry,
 # annotation and tick label is one math string, so MathJax sets all text in

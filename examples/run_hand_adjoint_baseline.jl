@@ -1,8 +1,8 @@
 # run_hand_adjoint_baseline.jl
 # Nondispersive TM comparison with fixed electric boundaries.
 
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("hand-adjoint baseline requires Julia 1.12; found Julia $(VERSION)")
+(VERSION.major, VERSION.minor) == (1, 13) ||
+    error("hand-adjoint baseline requires Julia 1.13; found Julia $(VERSION)")
 
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))

@@ -113,6 +113,37 @@ function _validate_single_material_cfl(config::FDTDConfig, eps_inf, deps, tau)
     return _validate_material_cfl(config, eps_min)
 end
 
+# Field values ahead of a wavefront decay through the subnormal range, and
+# subnormal arithmetic is many times slower on x86 processors (3D forward in
+# Float32: 2.35x). The time stepping of the forward and adjoint solvers on the
+# processor therefore runs with subnormal results and inputs flushed to zero, a
+# change below floatmin of the precision (1.2e-38 in Float32, 2.2e-308 in
+# Float64). The mode belongs to the thread: it is set for the call and the
+# previous mode is restored. A flushed region must not wait for other tasks:
+# the thread could then run unrelated code in that mode, or the task could
+# resume on another thread and restore the wrong one. Threaded steps therefore
+# set the mode inside every task. Residuals, misfits and bound checks keep the
+# caller's mode, since flushed inputs would read a subnormal bound such as
+# nextfloat(0.0) as zero and flushed results would lose a misfit below floatmin.
+# The switch is a foreign call, so code that Enzyme differentiates must not
+# contain it.
+@inline function _flush_subnormals(f::F) where {F}
+    previous = get_zero_subnormals()
+    previous || set_zero_subnormals(true)
+    try
+        return f()
+    finally
+        previous || set_zero_subnormals(false)
+    end
+end
+
+# Run the body of a method under `_flush_subnormals`.
+macro _flushing(def)
+    Meta.isexpr(def, :function) || throw(ArgumentError("@_flushing expects a long-form method definition"))
+    def.args[2] = :(_flush_subnormals(() -> $(def.args[2])))
+    return esc(def)
+end
+
 # The least eps_inf that passes `_validate_material_cfl` for every shot when the
 # cell also holds an instantaneous pole of the given strength (zero otherwise).
 # The bound is raised by single ulps until the check's own arithmetic accepts it,

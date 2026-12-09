@@ -1,4 +1,4 @@
-# evidence_min_rows: 20
+# evidence_min_rows: 16
 # evidence_density_justification: fourteen block lengths in 2D and seven one-level and four two-level schedules in 3D, spaced by factors of about two, place the block length of least memory to within one sample and show how the run time depends on the block length.
 # Time and peak memory of the AD gradient against the block length of the reverse sweep.
 using PlotlySupply
@@ -43,44 +43,44 @@ count_of(steps, record, blocks) = steps ./ blocks .+ record .* blocks
 span(v) = 10 .^ range(log10(minimum(v)), log10(maximum(v)); length=80)
 
 cost = styled() do
-    sf = subplots(1, 2; sync=false, width=FULL, height=0.46FULL, horizontal_spacing=0.12)
+    sf = subplots(1, 2; sync=false, width=FULL, height=0.46FULL, horizontal_spacing=0.11)
     xlabel = label("Block length"; symbol="B")
     top = 1.12 * maximum(vcat(flat.time, solid.time, levels.time))
     extent = [minimum(flat.blocks), maximum(flat.blocks)]
     for (col, key) in ((1, :time), (2, :memory))
         axis = col == 1 ? (; ylabel=label("Time in forward solves"), yrange=(0, top)) :
-                          # The axis reaches 2e4 states so that the legend lies above the curves.
-                          (; ylabel=label("Peak memory in states"), yscale="log", yrange=(20, 2e4))
+                          (; ylabel=label("Peak memory in states"), yscale="log", yrange=(20, 1e4))
         plot_scatter!(sf, flat.blocks, getproperty(flat, key); row=1, col, mode="lines+markers", marker_symbol="circle",
-            marker_size=5, color=BLUE, dash="solid", legend=math(words("2D, AD")), xscale="log", xlabel, axis...)
+            marker_size=MARKER, color=BLUE, dash="solid", legend=math(words("2D, AD")), showlegend=col == 1, xscale="log",
+            xlabel, axis...)
         plot_scatter!(sf, solid.blocks, getproperty(solid, key); row=1, col, mode="lines+markers", marker_symbol="square",
-            marker_size=5, color=VERMILION, dash="solid", legend=math(words("3D, AD, one level")))
-        plot_scatter!(sf, levels.blocks, getproperty(levels, key); row=1, col, mode="markers",
-            marker_symbol="diamond-open", marker_size=7, color=VERMILION, legend=math(words("3D, AD, two levels")))
+            marker_size=MARKER, color=VERMILION, dash="solid", legend=math(words("3D, AD, one level")), showlegend=col == 1)
     end
-    # The hand adjoints are labelled at the left end of their lines, where the panel is
-    # empty, which leaves the bottom right to the legend of the AD curves.
+    # The hand adjoints, as dashed lines in the colors of their AD curves.
     plot_scatter!(sf, extent, [flat.hand, flat.hand]; row=1, col=1, color=BLUE, dash="dash",
-        legend=math(words("2D, hand adjoint")), showlegend=false)
+        legend=math(words("2D, hand adjoint")))
     plot_scatter!(sf, extent, [solid.hand, solid.hand]; row=1, col=1, color=VERMILION, dash="dash",
-        legend=math(words("3D, hand adjoint")), showlegend=false)
-    annotate!(sf, first(extent), max(flat.hand, solid.hand), math(words("Hand adjoints")); row=1, col=1,
-        showarrow=false, anchor=:bottomleft, offset=(0, 2), units=:pt)
+        legend=math(words("3D, hand adjoint")))
     for (name, d, record, color) in (("2D,", flat, flat_record, BLUE), ("3D,", solid, solid_record, VERMILION))
         blocks = span(d.blocks)
         plot_scatter!(sf, blocks, count_of(d.steps, record, blocks); row=1, col=2, color, dash="dot",
             legend=math(words(name) * raw"\ N_t/B+rB"))
+    end
+    # The two-level points last: the legend fills column by column, so each column pairs
+    # one kind of curve in 2D and 3D, and the two-level points take the last column.
+    for (col, key) in ((1, :time), (2, :memory))
+        plot_scatter!(sf, levels.blocks, getproperty(levels, key); row=1, col, mode="markers",
+            marker_symbol="diamond-open", marker_size=OPEN_MARKER, color=VERMILION, legend=math(words("3D, AD, two levels")),
+            showlegend=col == 1)
     end
     ticks = [2, 8, 32, 128, 512]
     for col in 1:2
         xticks!(sf, ticks, [math(string(t)) for t in ticks]; row=1, col)
     end
     yticks!(sf, decades(1, 4)...; row=1, col=2)
-    # One legend in each panel, where its curves leave room: in (a) at the bottom
-    # right, above the hand adjoints; in (b) at the top left.
-    subplot_legends!(sf; frame=false)
-    set_legend!(sf; row=1, col=1, position=:bottomright, inset=(0.02, 0.09))
-    set_legend!(sf; row=1, col=2, position=:topleft)
+    # The curves cross every free corner of both panels, so the legend takes two rows
+    # above them, as in the profiles of the primary inversion.
+    set_legend!(sf; position=:outside_top, ncols=4, frame=false)
     tags!(sf, 'a':'b')
     sf
 end

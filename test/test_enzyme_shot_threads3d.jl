@@ -17,4 +17,6 @@
     @test value("mixed weights model difference") < 1e-9
     @test occursin("warm-up before batches true", output)
     @test occursin("failed shot raises DomainError", output)
+    # No thread keeps the subnormal mode of the solvers after they return.
+    @test occursin("flushed threads 0", output)
 end

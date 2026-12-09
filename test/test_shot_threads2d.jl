@@ -22,4 +22,5 @@
         @test line(output, "model") == line(serial, "model")
     end
     @test all(output -> line(output, "failed shot raises") == "failed shot raises ArgumentError", outputs)
+    @test all(output -> line(output, "flushed threads") == "flushed threads 0", outputs)
 end

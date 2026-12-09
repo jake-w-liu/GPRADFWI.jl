@@ -338,7 +338,8 @@ threads.
   reverse derivative when true. An explicit `gradient_backend` takes precedence.
 - `gradient_backend`: `:checkpointed` (default CPU AD), `:enzyme` (monolithic AD),
   `:adjoint`, or `:finite_difference`. The optional `block_size` selects time steps
-  per replayed Enzyme block. Float32 finite differences multiply `cbrt(eps(Float32))`
+  per replayed Enzyme block; the default is that of [`checkpointed_gradient`](@ref).
+  Float32 finite differences multiply `cbrt(eps(Float32))`
   by `max(1, |ε∞|)` for permittivity or `max(|σ|, ω ε₀ Re[ε(ω)])` for conductivity.
   Here `ω` is 2π times the RMS nominal source frequency and `Re[ε(ω)]` is
   `ε∞ + Δε/(1 + (ωτ)^2)`. The cube-root factor balances second-order truncation
@@ -462,9 +463,10 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
     lam_d = lambda_damp
     lam_d_sig = lambda_damp_sigma < 0 ? lambda_damp : lambda_damp_sigma
 
+    # Each bound vector is assigned once: the objective closures capture them.
+    lb_vec = Vector{Float64}(undef, (param_type == :both ? 2 : 1) * n_cells)
+    ub_vec = similar(lb_vec)
     if param_type == :both
-        lb_vec = Vector{Float64}(undef, 2 * n_cells)
-        ub_vec = Vector{Float64}(undef, 2 * n_cells)
         for k in 1:n_cells
             lb_vec[2*(k-1)+1] = lower_bound
             ub_vec[2*(k-1)+1] = upper_bound
@@ -472,8 +474,8 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
             ub_vec[2*(k-1)+2] = upper_bound_sigma
         end
     else
-        lb_vec = fill(param_type == :sigma ? lower_bound_sigma : lower_bound, n_cells)
-        ub_vec = fill(param_type == :sigma ? upper_bound_sigma : upper_bound, n_cells)
+        fill!(lb_vec, param_type == :sigma ? lower_bound_sigma : lower_bound)
+        fill!(ub_vec, param_type == :sigma ? upper_bound_sigma : upper_bound)
     end
     scale = fill(param_type === :sigma ? sigma_scale : eps_scale, length(x0))
     if param_type === :both
@@ -494,8 +496,42 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                              deps_map, tau_map, sigma_init, param_mask, param_type;
                              precision, batch_size, gradient=with_gradient)
     end
+    # With the hand adjoint on the processor, the first objective evaluation after
+    # each gradient (and the start) keeps the forward stage of every shot. Most
+    # iterations accept that first trial, and its gradient then runs only the
+    # reverse stages. Backtracking trials run plain forward solves, since the
+    # history costs more than it saves when several trials are rejected.
+    hand_cache = gradient_backend === :adjoint && backend === nothing ?
+        (; x=Float64[], shots=Any[], valid=Ref(false), record=Ref(true), runs=_hand_cell_runs(param_mask),
+           histories=Vector{Matrix{Float64}}(undef, length(configs))) : nothing
     function data_loss(x)
         backend === nothing || return survey(x, false).misfit
+        hand_cache === nothing || (hand_cache.valid[] = false)
+        if hand_cache !== nothing && hand_cache.record[]
+            hand_cache.record[] = false
+            eps_inf, sigma = _unpack_material_maps(x, eps_inf_init, sigma_init, param_mask, param_type)
+            runs, ncells = hand_cache.runs
+            histories = hand_cache.histories
+            shots = _map_shots(length(configs)) do k
+                # A history buffer serves every recorded trial of its shot.
+                history = isassigned(histories, k) ? histories[k] :
+                          Matrix{Float64}(undef, ncells, configs[k].nt + 1)
+                _hand_shot_forward(configs[k], obs_datas[k], src_waveforms[k], eps_inf, deps_map,
+                                   tau_map, sigma, runs, ncells; traces=history)
+            end
+            for (k, shot) in enumerate(shots)
+                histories[k] = shot.traces
+            end
+            parts = (0.0, 0.0)
+            for shot in shots
+                parts = map(+, parts, shot.parts)
+            end
+            resize!(hand_cache.x, length(x)) .= x
+            empty!(hand_cache.shots)
+            append!(hand_cache.shots, shots)
+            hand_cache.valid[] = true
+            return _receiver_loss(parts)
+        end
         return _native_survey_misfit(run_forward!, x, configs, obs_datas, src_waveforms,
                                      eps_inf_init, (deps_map,tau_map), sigma_init, param_mask, param_type)
     end
@@ -563,6 +599,19 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
         shot(k) = (x, configs[k], obs_datas[k], src_waveforms[k], eps_inf_init, deps_map, tau_map,
                    sigma_init, param_mask, param_type)
         if gradient_backend === :adjoint
+            # The next objective evaluation is the first trial of a line search.
+            hand_cache === nothing || (hand_cache.record[] = true)
+            if hand_cache !== nothing && hand_cache.valid[] && hand_cache.x == x
+                # The forward stages of this point are stored; each serves one gradient.
+                hand_cache.valid[] = false
+                runs, ncells = hand_cache.runs
+                parts = _map_shots(k -> _hand_shot_reverse(configs[k], hand_cache.shots[k], runs, ncells,
+                                                           param_type), length(configs))
+                for part in parts
+                    g .+= part
+                end
+                return g
+            end
             # The shots share only inputs that they read. Their sum keeps the shot order.
             for part in _map_shots(k -> hand_adjoint_gradient(shot(k)...), length(configs))
                 g .+= part
@@ -575,7 +624,7 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                 Enzyme.autodiff(Enzyme.Reverse, forward_misfit, Enzyme.Active,
                                 Enzyme.Duplicated(x, g), Enzyme.Const.(Base.tail(args))...)
             else
-                steps = isnothing(block_size) ? ceil(Int, sqrt(configs[k].nt)) : block_size
+                steps = isnothing(block_size) ? _default_block_size(configs[k].nt) : block_size
                 g .+= checkpointed_gradient(args...; block_size=steps, scratch).gradient
             end
         end

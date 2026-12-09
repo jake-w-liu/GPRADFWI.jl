@@ -1,5 +1,11 @@
-# evidence_min_rows: 400
-# evidence_density_justification: seven convergence histories of 188 to 300 iterations each resolve where the data misfit stalls, and 60 noisy inversions (ten seeds at each of six noise levels) resolve the level at which the image fails.
+# evidence_min_rows: 1
+# evidence_density_justification: fig_noise shows 60 noisy inversions, ten seeds at each of six noise levels, one summary row each in data/noise_runs, which resolve the noise level at which the image fails; the clean inversion and the host model give its reference lines.
+# figure_evidence_begin
+# figure_outputs: fig_convergence.pdf
+# evidence_min_rows: 174
+# evidence_density_justification: seven convergence histories of 173 to 300 iterations, one row per iteration, resolve where the data misfit of each inversion stalls.
+# evidence_sources: primary_history.csv, two_targets_convergence.csv, twopole_two_pole_history.csv, background_estimated_host_history.csv, twopole_one_pole_history.csv, background_wrong_host_history.csv, physics_effective_history.csv
+# figure_evidence_end
 # Data misfit of the 2D inversions, and the primary inversion with noisy data.
 using PlotlySupply
 # Figures go to the manuscript; GPR_FIGS names another folder.
@@ -50,10 +56,10 @@ noise = styled() do
               (2, [only(r.rmse) for r in runs], clean.rmse, label("Permittivity RMSE")))
     for (col, values, reference, ylabel) in panels
         named(text) = col == 1 ? math(words(text)) : ""
-        plot_scatter!(sf, snr, values; row=1, col, mode="markers", marker_symbol="circle-open", marker_size=4,
+        plot_scatter!(sf, snr, values; row=1, col, mode="markers", marker_symbol="circle-open", marker_size=OPEN_MARKER,
             color=GREY, legend=named("Realizations"), showlegend=col == 1, xlabel=label("SNR"; unit="dB"), ylabel)
         plot_scatter!(sf, levels, mean_at(values); row=1, col, mode="lines+markers", marker_symbol="circle",
-            marker_size=5, color=BLUE, dash="solid", legend=named("Mean"), showlegend=col == 1)
+            marker_size=MARKER, color=BLUE, dash="solid", legend=named("Mean"), showlegend=col == 1)
         plot_scatter!(sf, [extrema(levels)...], [reference, reference]; row=1, col, color=BLACK, dash="dot",
             legend=named("Noise-free"), showlegend=col == 1)
     end

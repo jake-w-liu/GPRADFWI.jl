@@ -5,8 +5,8 @@
 #   2. Sampled source waveform and vertical material profile
 #   3. Summary of the run and its receiver data
 
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("forward validation requires Julia 1.12; found Julia $(VERSION)")
+(VERSION.major, VERSION.minor) == (1, 13) ||
+    error("forward validation requires Julia 1.13; found Julia $(VERSION)")
 
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))

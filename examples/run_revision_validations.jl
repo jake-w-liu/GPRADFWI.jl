@@ -3,8 +3,8 @@
 #   R2: FD step-size sweep for dispersive gradient verification
 #   R3: Full-physics (Debye+CPML) AD-vs-FD comparator under matched budget
 
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("revision validation requires Julia 1.12; found Julia $(VERSION)")
+(VERSION.major, VERSION.minor) == (1, 13) ||
+    error("revision validation requires Julia 1.13; found Julia $(VERSION)")
 
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))

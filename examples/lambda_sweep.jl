@@ -4,8 +4,8 @@
 # the data misfit vs regularization breakdown.
 # Uses identical setup to run_fwi_large_domain.jl.
 
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("regularization sweep requires Julia 1.12; found Julia $(VERSION)")
+(VERSION.major, VERSION.minor) == (1, 13) ||
+    error("regularization sweep requires Julia 1.13; found Julia $(VERSION)")
 
 using Pkg
 Pkg.activate(joinpath(@__DIR__, ".."))

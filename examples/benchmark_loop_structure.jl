@@ -174,7 +174,7 @@ function loop_worker(scale, loops, mode, block, reps, path)
     p = loop_problem(scale)
     step! = loops == "regions" ? GPRADFWI._wave_step! : cell_test_step!
     nt = p.cfg.nt
-    span(n) = block == "auto" ? ceil(Int, sqrt(n)) : block == "nt" ? n : min(parse(Int, block), n)
+    span(n) = block == "auto" ? GPRADFWI._default_block_size(n) : block == "nt" ? n : min(parse(Int, block), n)
     forward(q) = forward_with(step!, q)
     hand(q) = hand_adjoint_gradient(q.x, q.cfg, q.obs, q.wave, q.e, q.d, q.t, q.s, q.mask; return_value=true)
     work(q) = mode == "forward" ? forward(q) : mode == "hand" ? hand(q) : gradient_with(step!, q, span(q.cfg.nt))

@@ -1,8 +1,8 @@
 # revision_reduced_common.jl
 # Shared reduced-domain setup for revision experiments (uncertainty + multi-seed noise).
 
-(VERSION.major, VERSION.minor) == (1, 12) ||
-    error("reduced-domain revision experiments require Julia 1.12; found Julia $(VERSION)")
+(VERSION.major, VERSION.minor) == (1, 13) ||
+    error("reduced-domain revision experiments require Julia 1.13; found Julia $(VERSION)")
 
 using GPRADFWI
 using Printf

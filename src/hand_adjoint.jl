@@ -113,7 +113,7 @@ function run_forward_hand_tape(config::FDTDConfig,
         # Hx: bottom and top CPML operate on y-directed E differences.
         for j in 1:ny-1, i in 1:nx
             dE = tape.Ez[i, j + 1, n] - tape.Ez[i, j, n]
-            h = tape.Hx[i, j, n] - ay * dE / cpml.kappa_hy[j]
+            h = tape.Hx[i, j, n] - (ay / cpml.kappa_hy[j]) * dE
             if j <= p
                 qnew = cpml.bh_y[j] * tape.psi_hxy_y1[i, j, n] + cpml.ch_y[j] * dE
                 tape.psi_hxy_y1[i, j, n1] = qnew
@@ -131,7 +131,7 @@ function run_forward_hand_tape(config::FDTDConfig,
         # Hy: left and right CPML operate on x-directed E differences.
         for j in 1:ny, i in 1:nx-1
             dE = tape.Ez[i + 1, j, n] - tape.Ez[i, j, n]
-            h = tape.Hy[i, j, n] + ax * dE / cpml.kappa_hx[i]
+            h = tape.Hy[i, j, n] + (ax / cpml.kappa_hx[i]) * dE
             if i <= p
                 qnew = cpml.bh_x[i] * tape.psi_hyx_x1[i, j, n] + cpml.ch_x[i] * dE
                 tape.psi_hyx_x1[i, j, n1] = qnew
@@ -150,31 +150,31 @@ function run_forward_hand_tape(config::FDTDConfig,
         for j in 2:ny-1, i in 2:nx-1
             dHy = tape.Hy[i, j, n1] - tape.Hy[i - 1, j, n1]
             dHx = tape.Hx[i, j, n1] - tape.Hx[i, j - 1, n1]
-            curl_h = dHy / (cpml.kappa_ex[i] * dx) -
-                     dHx / (cpml.kappa_ey[j] * dy)
+            curl_h = dHy * inv(cpml.kappa_ex[i] * dx) -
+                     dHx * inv(cpml.kappa_ey[j] * dy)
             curl_cpml = 0.0
 
             if i <= p
                 qnew = cpml.be_x[i] * tape.psi_ezx_x1[i, j, n] + cpml.ce_x[i] * dHy
                 tape.psi_ezx_x1[i, j, n1] = qnew
-                curl_cpml += qnew / dx
+                curl_cpml += qnew * inv(dx)
             end
             ii = i - (nx - p)
             if 1 <= ii <= p
                 qnew = cpml.be_x[i] * tape.psi_ezx_x2[ii, j, n] + cpml.ce_x[i] * dHy
                 tape.psi_ezx_x2[ii, j, n1] = qnew
-                curl_cpml += qnew / dx
+                curl_cpml += qnew * inv(dx)
             end
             if j <= p
                 qnew = cpml.be_y[j] * tape.psi_ezy_y1[i, j, n] + cpml.ce_y[j] * dHx
                 tape.psi_ezy_y1[i, j, n1] = qnew
-                curl_cpml -= qnew / dy
+                curl_cpml -= qnew * inv(dy)
             end
             jj = j - (ny - p)
             if 1 <= jj <= p
                 qnew = cpml.be_y[j] * tape.psi_ezy_y2[i, jj, n] + cpml.ce_y[j] * dHx
                 tape.psi_ezy_y2[i, jj, n1] = qnew
-                curl_cpml -= qnew / dy
+                curl_cpml -= qnew * inv(dy)
             end
 
             eold = tape.Ez[i, j, n]
@@ -227,9 +227,9 @@ function _hand_cell_runs(mask::AbstractMatrix{Bool})
     return reshape(runs, 3, :), ncells
 end
 
-function _hand_forward_traces(config, dc, source, runs, ncells)
+@_flushing function _hand_forward_traces(config, dc, source, runs, ncells;
+                              traces=Matrix{Float64}(undef, ncells, config.nt + 1))
     state, profiles = _wave_workspace(config)
-    traces = Matrix{Float64}(undef, ncells, config.nt + 1)
     fill!(view(traces, :, 1), 0.0)
     synthetic = Matrix{Float64}(undef, config.nt, length(config.rx_ix))
     Ez = state.Ez
@@ -673,7 +673,7 @@ end
 # `state` is a wave workspace whose bulk arrays become the adjoint fields.
 # Returns the permittivity and conductivity sums over the selected cells. The
 # vector of a parameter that is not requested is empty.
-function _hand_pullback(config, dc, state, profiles, residual, traces, runs, ncells, param_type)
+@_flushing function _hand_pullback(config, dc, state, profiles, residual, traces, runs, ncells, param_type)
     nx, ny, p = config.nx, config.ny, config.cpml.npml
     g = (; nx, ny, p, regions=p == 0 || min(nx, ny) >= 2p + 2)
     f = _hand_reverse_workspace(config, state, g.regions)
@@ -730,11 +730,11 @@ function hand_adjoint_gradient(config::FDTDConfig, obs::Matrix{Float64},
         state, profiles = _wave_workspace(config)
         sums = _hand_pullback(config, dc, state, profiles, synthetic .- obs, traces,
                               every_cell, size(traces, 1), param_type)
-        gradient = reshape(_checked_material_gradient(_hand_pack(sums...)), stride, :)
-        field(k) = reshape(gradient[k, :], config.nx, config.ny)
+        every = reshape(_checked_material_gradient(_hand_pack(sums...)), stride, :)
+        field(k) = reshape(every[k, :], config.nx, config.ny)
         gradient_map = stride == 1 ? field(1) : (eps_inf=field(1), sigma=field(2))
         selected = findall(vec(mask))
-        diagnostics_result = (; gradient=vec(gradient[:, selected]), gradient_map,
+        diagnostics_result = (; gradient=vec(every[:, selected]), gradient_map,
                                 synthetic, tape, store_all_bytes=hand_adjoint_store_all_bytes(config))
         return return_value ? (; diagnostics_result..., misfit=_checked_waveform_loss(compute_misfit(synthetic, obs))) :
                               diagnostics_result
@@ -746,6 +746,29 @@ function hand_adjoint_gradient(config::FDTDConfig, obs::Matrix{Float64},
     sums = _hand_pullback(config, dc, state, profiles, synthetic, traces, runs, ncells, param_type)
     gradient = _checked_material_gradient(_hand_pack(sums...))
     return return_value ? (; misfit, gradient) : gradient
+end
+
+# One shot of the hand adjoint in two stages. An inversion driver keeps the forward
+# stage of each objective evaluation and runs only the reverse stage when the
+# gradient is requested at the same point, which saves one forward solve per
+# iteration. The stages run the calls of `hand_adjoint_gradient` in the same
+# order, so misfit and gradient are bit-identical to it.
+function _hand_shot_forward(config, obs, wave, eps_inf, deps, tau, sigma, runs, ncells;
+                            traces=Matrix{Float64}(undef, ncells, config.nt + 1))
+    _validate_forward_inputs(config, eps_inf, deps, tau, sigma, wave)
+    dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
+    # The history is overwritten from column two; the reverse stage only reads it.
+    synthetic, traces, state, profiles = _hand_forward_traces(config, dc, wave, runs, ncells; traces)
+    parts = _accumulate_receiver_loss((0.0, 0.0), synthetic, obs)
+    synthetic .-= obs
+    return (; parts, dc, residual=synthetic, traces, state, profiles)
+end
+
+# The reverse stage overwrites the stored fields: each forward stage serves one gradient.
+function _hand_shot_reverse(config, shot, runs, ncells, param_type)
+    sums = _hand_pullback(config, shot.dc, shot.state, shot.profiles, shot.residual,
+                          shot.traces, runs, ncells, param_type)
+    return _checked_material_gradient(_hand_pack(sums...))
 end
 
 function hand_adjoint_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
