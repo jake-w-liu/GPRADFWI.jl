@@ -263,7 +263,9 @@ function compare_ad3d(io,scales=keys(AD3D_METHODS))
         base,copies = isnothing(together) ? (method,1) : (together[1],parse(Int,together[2]))
         worker = `$(Base.julia_cmd()) --startup-file=no --threads=1,1 --project=$project $(@__FILE__) --trial $scale $base`
         if copies == 1
-            write(io,read(setenv(worker,processor_environment()),String))
+            # The trial's error output goes to a file of its own, so that a crash leaves a trace.
+            errlog = joinpath(get(ENV,"GPR_BENCH_LOGS",tempdir()),"ad3d_trial_$(scale)_$(base).stderr")
+            write(io,read(pipeline(setenv(worker,processor_environment());stderr=errlog),String))
         else
             tasks = [Threads.@spawn read(setenv(worker,processor_environment(k)),String) for k in 1:copies]
             # Wait for every process before reporting a failure, so none is left running.
