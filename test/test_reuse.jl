@@ -69,6 +69,22 @@ warmed_count(f) = (f(); @allocations f())
     @test_throws ArgumentError run_fwi3d(grid,model,sources,rx,waves,obs,mask;block_size=5,max_iter=0,verbose=false)
     @test_throws ArgumentError run_fwi3d(grid,model,sources,rx,waves,obs,mask;gradient_backend=:enzyme,
                                          block_size=0,max_iter=0,verbose=false)
+    # The states that a sweep reports as held are the boundaries that it stored and its
+    # working state, for one and two levels, one block, one step per block and a short record.
+    for (block,segment) in ((5,nothing),(5,15),(4,4),(3,12),(37,nothing),(1,6),(40,nothing))
+        counted = GPRADFWI._ad3_workspace(ctx,1)
+        sweep = GPRADFWI._ad3_gradient(grid,model,sources[1],rx[1],waves[1],obs[1],mask,true,block,nothing,1.,0.;
+                                       segment_size=segment,workspace=counted,prepared=ctx)
+        @test length(counted.boundaries) == max(sweep.stats.checkpoints-1,0)
+    end
+    # Without kept forward stages every hand-adjoint gradient runs its own forward solve and
+    # reverses into the shared workspace. The iterates are those of the kept stages bit for bit.
+    kept(bytes) = run_fwi3d(grid,model,sources,rx,waves,obs,mask;param_type=:both,shot_weights=weights,
+                            max_iter=3,verbose=false,keep_forward_bytes=bytes)
+    stored,recomputed = kept(4*2^30),kept(0)
+    @test stored.n_iter == 3
+    @test stored.x == recomputed.x && stored.loss_history == recomputed.loss_history &&
+          stored.grad_norm_history == recomputed.grad_norm_history
 end
 
 @testset "Reused 2D block scratch" begin
@@ -114,6 +130,45 @@ end
     end
     saved = (@allocated debye(1)) - (@allocated debye(1;scratch=material_scratch))
     @test saved >= schedule.checkpoints*schedule.state_bytes
+end
+
+@testset "Kept 2D forward stages" begin
+    nx,ny,nt = 60,60,400
+    shots = [create_config(;nx,ny,dx=0.01,fc=600e6,npml=5,nt,src_ix=20+5k,src_iy=10,rx_iy=10,
+                           rx_ix_list=collect(10:5:50)) for k in 1:4]
+    eps_bg = fill(4.0,nx,ny); deps = fill(1.5,nx,ny); tau = fill(0.3e-9,nx,ny); sigma = fill(3e-3,nx,ny)
+    truth = copy(eps_bg); truth[25:35,25:35] .= 6.0
+    waves = map(create_source,shots)
+    obs = [run_forward!(c,truth,deps,tau,sigma,w) for (c,w) in zip(shots,waves)]
+    mask = falses(nx,ny); mask[6:55,6:55] .= true
+    fit(n=2;kw...) = run_fwi_multisource(shots[1:n],obs[1:n],waves[1:n],eps_bg,deps,tau,sigma,mask;
+                                         gradient_backend=:adjoint,lambda=1e-3,verbose=false,kw...)
+    same(a,b) = a.eps_inf_est == b.eps_inf_est && a.loss_history == b.loss_history &&
+                a.grad_norm_history == b.grad_norm_history &&
+                isequal(a.step_alpha_history,b.step_alpha_history)   # the first step length is NaN
+    # The stages kept between an objective and its gradient reproduce the plain
+    # solves bit for bit. A rejected first trial leaves no stage for its iterate,
+    # whose gradient then runs both stages in the kept history buffers.
+    kept,plain = fit(;max_iter=6),fit(;max_iter=6,keep_forward_bytes=0)
+    @test same(kept,plain)
+    @test kept.n_iter == 6 && any(>(0),kept.line_search_backtracks)
+    # The budget counts the stages of all shots together.
+    stage = GPRADFWI._hand_stage_bytes(shots[1],count(mask))
+    trajectory = sizeof(Float64)*count(mask)*(nt+1)
+    @test trajectory < stage < trajectory + 10*sizeof(Float64)*nx*ny + sizeof(Float64)*nt*9
+    @test same(fit(;max_iter=2,keep_forward_bytes=2stage),fit(;max_iter=2,keep_forward_bytes=2stage-1))
+    @test_throws ArgumentError fit(;max_iter=0,keep_forward_bytes=-1)
+    # Live memory after the first objective and gradient. Without kept stages it
+    # does not grow with the number of shots; with them every further shot adds
+    # its trajectory, which is the documented price of the saved forward solve.
+    function live(n;kw...)
+        bytes = Ref(0)
+        fit(n;max_iter=0,callback=_ -> (GC.gc(true); bytes[] = Base.gc_live_bytes()),kw...)
+        return bytes[]
+    end
+    growth(;kw...) = (live(1;kw...); live(4;kw...); live(4;kw...) - live(1;kw...))
+    @test growth(;keep_forward_bytes=0) < trajectory ÷ 2
+    @test 2.5trajectory < growth() < 4trajectory
 end
 
 @testset "Time steps and boundary copies allocate nothing" begin
@@ -163,4 +218,44 @@ end
     # Boxed iterates cost about ninety.
     per_iteration = (warmed_count(() -> solve(16)) - warmed_count(() -> solve(6))) / 10
     @test per_iteration <= 16
+end
+
+@testset "L-BFGS beyond its memory of five pairs" begin
+    # A strictly convex quadratic far inside wide bounds. The reference is the textbook two-loop
+    # recursion with the last five pairs and unit steps, which the test requires the solver to accept.
+    n = 12
+    a = collect(range(1.0, 6.0; length=n))
+    b = [sin(1.7k) for k in 1:n]
+    value(x) = 0.5 * sum(a .* (x .- b) .^ 2)
+    grad(x) = a .* (x .- b)
+    terms(x) = (v = value(x); (total=v, data=v, reg_eps=0.0, reg_sigma=0.0))
+    iterates = Vector{Float64}[]
+    fit = GPRADFWI._projected_lbfgs(terms, grad, zeros(n), fill(-1e3, n), fill(1e3, n); max_iter=12, verbose=false,
+                                    callback=r -> push!(iterates, r.params))
+    @test length(iterates) == 13 && all(iszero, fit.line_search_backtracks)
+    x = zeros(n)
+    g = grad(x)
+    S, Y = Vector{Float64}[], Vector{Float64}[]
+    for k in 1:12
+        q = copy(g)
+        alphas = zeros(length(S))
+        for j in length(S):-1:1
+            alphas[j] = dot(S[j], q) / dot(S[j], Y[j])
+            q .-= alphas[j] .* Y[j]
+        end
+        isempty(S) || (q .*= dot(S[end], Y[end]) / dot(Y[end], Y[end]))
+        for j in 1:length(S)
+            q .+= (alphas[j] - dot(Y[j], q) / dot(S[j], Y[j])) .* S[j]
+        end
+        # First step: the length at which a linear model of the objective reaches zero, at most one.
+        step = isempty(S) ? min(1.0, value(x) / dot(g, g)) : 1.0
+        xn = x .- step .* q
+        gn = grad(xn)
+        push!(S, xn .- x); push!(Y, gn .- g)
+        length(S) > 5 && (popfirst!(S); popfirst!(Y))
+        x, g = xn, gn
+        @test iterates[k+1] ≈ x atol=1e-12
+    end
+    # Seven of the twelve steps use a memory from which older pairs were dropped.
+    @test value(x) < 1e-8 * value(zeros(n))
 end

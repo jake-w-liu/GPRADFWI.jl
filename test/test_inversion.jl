@@ -624,3 +624,60 @@ end
     @test r.n_iter > 0 && !isempty(modes) && !any(modes)
     @test !get_zero_subnormals()
 end
+
+@testset "Penalty and damping terms of the joint 2D objective" begin
+    nx, ny = 30, 26
+    shots = [create_config(; nx, ny, dx=0.01, fc=600e6, npml=4, src_ix=sx, src_iy=7, rx_iy=7, rx_ix_list=[9, 13, 17, 21], nt=60)
+             for sx in (10, 19)]
+    e = [4.0 + 0.01i - 0.02j for i in 1:nx, j in 1:ny]
+    d = fill(1.5, nx, ny); tau = fill(0.3e-9, nx, ny)
+    s = [3e-3 + 1e-5 * i + 2e-5 * j for i in 1:nx, j in 1:ny]
+    mask = falses(nx, ny); mask[13:16, 12:14] .= true
+    truth = copy(e); truth[mask] .+= 0.7
+    waves = map(create_source, shots)
+    obs = [run_forward!(c, truth, d, tau, s .* 1.5, w) for (c, w) in zip(shots, waves)]
+    lam, lam_s, damp, damp_s, sigma_scale = 30.0, 4e7, 11.0, 9e6, 2e-3
+    records = Any[]
+    fit = run_fwi_multisource(shots, obs, waves, e, d, tau, s, mask; param_type=:both, gradient_backend=:adjoint,
+                              lambda=lam, lambda_sigma=lam_s, lambda_damp=damp, lambda_damp_sigma=damp_s,
+                              sigma_scale, max_iter=3, verbose=false, callback=r -> push!(records, r))
+    @test length(records) == 4
+    x0 = records[1].params
+    # Independent forms on the 4 x 3 window: column-major cells, permittivity then conductivity in each cell.
+    maps(x) = (reshape(x[1:2:end], 4, 3), reshape(x[2:2:end], 4, 3))
+    rough(a) = sum(abs2, diff(a; dims=1)) + sum(abs2, diff(a; dims=2))
+    function rough_gradient(a)
+        g = zero(a)
+        dx, dy = diff(a; dims=1), diff(a; dims=2)
+        g[1:end-1, :] .-= 2 .* dx; g[2:end, :] .+= 2 .* dx
+        g[:, 1:end-1] .-= 2 .* dy; g[:, 2:end] .+= 2 .* dy
+        return g
+    end
+    for r in records
+        x = r.params
+        xe, xs = maps(x)
+        de, ds = maps(x .- x0)
+        @test r.loss_reg_eps ≈ lam * rough(xe) + damp * sum(abs2, de) rtol=1e-12
+        @test r.loss_reg_sigma ≈ lam_s * rough(xs) + damp_s * sum(abs2, ds) rtol=1e-12
+        data = sum(hand_adjoint_gradient(x, c, o, w, e, d, tau, s, mask, :both) for (c, o, w) in zip(shots, obs, waves))
+        ge = lam .* rough_gradient(xe) .+ 2damp .* de
+        gs = lam_s .* rough_gradient(xs) .+ 2damp_s .* ds
+        total = data .+ vec(permutedims(hcat(vec(ge), vec(gs))))
+        @test r.grad_norm ≈ norm(total) rtol=1e-11
+        # Each term matters to this norm, so a wrong sign or factor in one of them fails the test.
+        @test abs(norm(total) - norm(data)) > 1e-6 * norm(total)
+    end
+    @test norm(records[end].params .- x0) > 0
+    # The first step follows the gradient in the scaled coordinates: each unknown moves by the
+    # same multiple of its gradient times its squared scale (1 for permittivity).
+    r0 = records[1]
+    xe, xs = maps(x0)
+    data = sum(hand_adjoint_gradient(x0, c, o, w, e, d, tau, s, mask, :both) for (c, o, w) in zip(shots, obs, waves))
+    g0 = data .+ vec(permutedims(hcat(vec(lam .* rough_gradient(xe)), vec(lam_s .* rough_gradient(xs)))))
+    step = records[2].params .- x0
+    scales = repeat([1.0, sigma_scale], 12)
+    ratio = step ./ (g0 .* scales .^ 2)
+    @test fit.line_search_backtracks[2] >= 0
+    @test all(isapprox.(ratio, ratio[1]; rtol=1e-8))
+    @test ratio[1] < 0
+end

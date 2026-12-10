@@ -144,3 +144,13 @@
         @test abs(src[1]) < 0.01  # first sample well before wavelet peak
     end
 end
+
+@testset "The source is sampled halfway between electric updates" begin
+    c = create_config(nx=30, ny=26, dx=0.01, fc=600e6, npml=4, src_ix=10, src_iy=7, rx_iy=7, rx_ix_list=[9], nt=37)
+    t = ((1:c.nt) .- 0.5) .* c.dt
+    a = (pi * c.source.fc .* (t .- 1.5 / c.source.fc)) .^ 2
+    @test create_source(c) ≈ (1 .- 2 .* a) .* exp.(-a) rtol=1e-12
+    # A shift by half a step changes the samples by far more than this tolerance.
+    @test !isapprox(create_source(c), (1 .- 2 .* (pi * c.source.fc .* (t .+ c.dt / 2 .- 1.5 / c.source.fc)) .^ 2) .*
+                                      exp.(-(pi * c.source.fc .* (t .+ c.dt / 2 .- 1.5 / c.source.fc)) .^ 2); rtol=1e-3)
+end

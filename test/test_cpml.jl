@@ -245,3 +245,56 @@
         @test all(isfinite, rec)
     end
 end
+
+@testset "CPML profiles mirror each other and scale with their own axis" begin
+    b0 = create_config(nx=40, ny=33, dx=0.01, fc=300e6, npml=6, src_ix=20, src_iy=16, rx_iy=16, rx_ix_list=[20], nt=10)
+    c = FDTDConfig(b0.nx, b0.ny, b0.dx, 1.7 * b0.dy, b0.dt, b0.nt, b0.cpml, b0.source, b0.rx_ix, b0.rx_iy)
+    p = GPRADFWI.init_cpml(c)
+    n = c.cpml.npml
+    for (be, ce, ke, bh, ch, kh, N) in ((p.be_x, p.ce_x, p.kappa_ex, p.bh_x, p.ch_x, p.kappa_hx, c.nx),
+                                        (p.be_y, p.ce_y, p.kappa_ey, p.bh_y, p.ch_y, p.kappa_hy, c.ny))
+        # Electric node i mirrors node N+1-i, and the magnetic half-cell i mirrors half-cell N-i.
+        for v in (be, ce, ke)
+            @test v[1:n] == reverse(v[N-n+1:N])
+        end
+        for v in (bh, ch, kh)
+            @test v[1:n] == reverse(v[N-n:N-1])
+        end
+        @test all(iszero, ce[n+1:N-n]) && all(iszero, ch[n+1:N-n-1])
+        @test all(isone, ke[n+1:N-n]) && all(isone, kh[n+1:N-n-1])
+    end
+    # Outermost electric node of a y layer: depth 1, so sigma = 1.2*4/(2 eta0 dy), kappa = 11 and alpha = 0.
+    sy = 1.2 * 4 / (2 * eta0 * c.dy)
+    by = exp(-(sy / 11) * c.dt / eps0)
+    @test p.be_y[1] ≈ by rtol=1e-14
+    @test p.ce_y[1] ≈ (by - 1) / 11 rtol=1e-12
+    # First magnetic half-cell of the high x layer: depth 0.5/6 of the layer.
+    d = 0.5 / 6
+    sx, kx, ax = 1.2 * 4 / (2 * eta0 * c.dx) * d^3, 1 + 10 * d^3, 0.05 * (1 - d)
+    bx = exp(-(sx / kx + ax) * c.dt / eps0)
+    @test p.bh_x[c.nx-n] ≈ bx rtol=1e-14
+    @test p.ch_x[c.nx-n] ≈ sx * (bx - 1) / (sx * kx + kx^2 * ax) rtol=1e-12
+    @test p.kappa_hx[c.nx-n] ≈ kx rtol=1e-14
+end
+
+@testset "A ten-cell CPML returns less than 0.2% of a pulse" begin
+    # The reference is the same source and receiver in a box of 501 cells, whose walls lie 250
+    # cells away: the shortest echo path of 485 cells is longer than the 420 cells that light
+    # travels in the 600 steps of the record. The echo is the difference from that trace.
+    function trace(n, npml; soil=false)
+        s = (n + 1) ÷ 2
+        c = create_config(nx=n, ny=n, dx=0.01, fc=500e6, npml=npml, src_ix=s, src_iy=s, rx_iy=s, rx_ix_list=[s + 15], nt=600)
+        e, d, t, g = soil ? (4.0, 4.0, 0.3e-9, 0.005) : (1.0, 0.0, 0.0, 0.0)
+        return run_forward!(c, fill(e, n, n), fill(d, n, n), fill(t, n, n), fill(g, n, n), create_source(c))[:, 1]
+    end
+    for soil in (false, true)
+        reference = trace(501, 0; soil)
+        echo(npml) = norm(trace(81, npml; soil) - reference) / norm(reference)
+        # Measured 4.5e-4 in vacuum and 2.2e-4 in the Debye soil (-67 and -73 dB); the layer of
+        # five cells returns 1.4e-2 and 5.8e-3, and bare walls 2.0 and 0.11.
+        @test echo(10) < 2e-3
+        @test echo(5) < 5e-2
+        @test echo(10) < echo(5) / 10
+        @test echo(0) > (soil ? 0.05 : 1.0)
+    end
+end
