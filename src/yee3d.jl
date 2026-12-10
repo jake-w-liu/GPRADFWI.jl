@@ -782,7 +782,8 @@ end
 # advance that edge without the current. Its electric field, polarization
 # and CPML memories are then restored and the edge is advanced once more with
 # the current density subtracted inside the curl, in the order of the device
-# kernels. The native and device paths therefore agree bit for bit.
+# kernels. The native and device paths therefore agree bit for bit while no
+# field value is subnormal (the native loops flush such values to zero).
 @inline function _yee3_strip_slot(g,::Val{A},i,j,k) where A
     slot = _yee3_pml_active(g.pml_axes,Val(A)) ?
            _estrip(A==1 ? i : (A==2 ? j : k),g.n[A],g.p[A]) : 0

@@ -122,9 +122,11 @@ end
 # previous mode is restored. A flushed region must not wait for other tasks:
 # the thread could then run unrelated code in that mode, or the task could
 # resume on another thread and restore the wrong one. Threaded steps therefore
-# set the mode inside every task. Residuals, misfits and bound checks keep the
-# caller's mode, since flushed inputs would read a subnormal bound such as
-# nextfloat(0.0) as zero and flushed results would lose a misfit below floatmin.
+# set the mode inside every task. Residuals, misfits and bound checks of the
+# drivers keep the caller's mode, since flushed inputs would read a subnormal
+# bound such as nextfloat(0.0) as zero and flushed results would lose a misfit
+# below floatmin. (The block objective of a reverse-mode sweep is formed inside
+# the flushed region; it keeps tiny residuals in a scaled sum for that reason.)
 # The switch is a foreign call, so code that Enzyme differentiates must not
 # contain it.
 @inline function _flush_subnormals(f::F) where {F}

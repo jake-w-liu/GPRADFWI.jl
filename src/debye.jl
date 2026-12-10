@@ -14,12 +14,12 @@
 #   c1 = (2τ - dt) / (2τ + dt)
 #   c2 = 2 ε₀ Δε dt / (2τ + dt)
 #
-# E-field update incorporating Debye:
-#   D^{n+1} = D^n + dt * (curl H - σE^n)
-#   E^{n+1} = (D^{n+1} - P^{n+1}) / (ε₀ ε∞)
+# E-field update incorporating Debye, with the conduction current averaged
+# over the step:
+#   ε₀ε∞ (E^{n+1} - E^n) + (P^{n+1} - P^n) + σ dt (E^n + E^{n+1})/2 = dt * curl H
 #
-# For AD-friendliness, we avoid the D-field entirely and write an
-# equivalent direct E-field update with polarization correction.
+# For AD-friendliness, we avoid the D-field entirely and solve this balance
+# for E^{n+1}: a direct E-field update with polarization correction.
 
 """
     DebyeCoeffs

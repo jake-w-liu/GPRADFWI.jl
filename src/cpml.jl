@@ -61,7 +61,8 @@ function init_cpml(config::FDTDConfig)
     alpha_max = config.cpml.alpha_max
     sigma_fac = config.cpml.sigma_fac
 
-    # Optimal sigma for the given PML thickness
+    # Peak conductivity of the graded layers, sigma_fac*(order+1)/(2*eta0*spacing).
+    # A ten-cell layer with the defaults returns less than 0.1% of a pulse (test_cpml.jl).
     sigma_opt_x = sigma_fac * (order + 1.0) / (2.0 * eta0 * dx)
     sigma_opt_y = sigma_fac * (order + 1.0) / (2.0 * eta0 * dy)
 
