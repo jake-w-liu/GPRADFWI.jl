@@ -53,12 +53,17 @@ end
 # for the benchmark processes: a driver gives one of them to each process it
 # starts, and the process binds its computing thread to it.
 
-"Environment of the `k`-th process started at the same time, with its processor in GPR_BENCH_CPU."
-function processor_environment(k=1)
-    listed = split(get(ENV, "GPR_BENCH_CPUS", ""), ','; keepempty=false)
-    isempty(listed) && return copy(ENV)
-    k <= length(listed) || error("GPR_BENCH_CPUS names $(length(listed)) processors and $k processes run together")
+"""
+Environment of the `k`-th process started at the same time, with its processor in GPR_BENCH_CPU.
+Processes that run `together` do not wait for a quiet machine themselves, since each of them
+keeps the others busy; their driver does.
+"""
+function processor_environment(k=1; together=false)
     environment = copy(ENV)
+    together && delete!(environment, "GPR_BENCH_MAX_OTHER_LOAD")
+    listed = split(get(ENV, "GPR_BENCH_CPUS", ""), ','; keepempty=false)
+    isempty(listed) && return environment
+    k <= length(listed) || error("GPR_BENCH_CPUS names $(length(listed)) processors and $k processes run together")
     environment["GPR_BENCH_CPU"] = listed[k]
     return environment
 end
@@ -88,8 +93,9 @@ end
 # do not fit in the processor cache. A benchmark process therefore reports how
 # many processors the rest of the machine kept busy while it measured. With
 # GPR_BENCH_MAX_OTHER_LOAD=<processors> a driver also waits until the machine
-# is that quiet before it starts a process, and repeats a measurement during
-# which it was not.
+# is that quiet before it starts a process, the process waits again when it
+# has compiled, just before its timed calls, and the driver repeats a
+# measurement during which the machine was not quiet.
 
 "Busy and total processor time of the whole machine since it started, in one unit, and its number of processors."
 function machine_times()
@@ -108,6 +114,12 @@ function with_other_load(f; own=1)
     return value, busy_processors(before, machine_times()) - own
 end
 
+"The limit on the other load in GPR_BENCH_MAX_OTHER_LOAD, or `nothing` without one."
+other_load_limit() = tryparse(Float64, get(ENV, "GPR_BENCH_MAX_OTHER_LOAD", ""))
+
+"Wait for a quiet machine when GPR_BENCH_MAX_OTHER_LOAD sets a limit. The calling process must be idle meanwhile."
+wait_for_quiet() = (limit = other_load_limit(); isnothing(limit) || wait_for_quiet(limit); nothing)
+
 "Wait until the machine kept at most `limit` processors busy in `windows` consecutive windows of `window` seconds."
 function wait_for_quiet(limit; window=5.0, windows=3)
     quiet = 0
@@ -125,7 +137,7 @@ the limit in GPR_BENCH_MAX_OTHER_LOAD, and wait for the machine before each call
 variable `measure()` runs once.
 """
 function measure_quietly(measure, load)
-    limit = tryparse(Float64, get(ENV, "GPR_BENCH_MAX_OTHER_LOAD", ""))
+    limit = other_load_limit()
     isnothing(limit) && return measure()
     while true
         wait_for_quiet(limit)

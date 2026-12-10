@@ -224,6 +224,8 @@ function ad3d_trial(scale,method)
     # which it compiles at the first such workspace; the grid of a few cells has none.
     GPRADFWI.KA.zeros(GPRADFWI.KA.CPU(),Float64,2^17+1)
     GC.gc()
+    # Compilation is over; the full calls start on a quiet machine.
+    wait_for_quiet()
     machine = machine_times()
     first_call = @timed with_peak_memory(() -> evaluate(p,nt,block))
     first_call.compile_time < 0.1 ||
@@ -310,7 +312,7 @@ function compare_ad3d(io,scales=keys(AD3D_METHODS))
             # Each of the processes counts the others as other work.
             other_load(rows) = median(parse.(Float64,last.(rows))) - (copies-1)
             rows = measure_quietly(other_load) do
-                tasks = [Threads.@spawn read(setenv(worker,processor_environment(k)),String) for k in 1:copies]
+                tasks = [Threads.@spawn read(setenv(worker,processor_environment(k;together=true)),String) for k in 1:copies]
                 # Wait for every process before reporting a failure, so none is left running.
                 outputs = map(t -> try fetch(t) catch err; err end, tasks)
                 failed = findfirst(o -> o isa Exception, outputs)

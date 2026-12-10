@@ -202,6 +202,8 @@ function loop_worker(scale, loops, mode, block, reps, path)
         error("the first full call compiled for $(first_call.compile_time) s, so its memory is not that of the method")
     first_result, peak_rise = first_call.value
     forward_seconds, hand_seconds = Float64[], Float64[]
+    # Compilation is over; the timed calls start on a quiet machine.
+    wait_for_quiet()
     rows, other_load = with_other_load() do
         map(1:reps) do _
             GC.gc()
