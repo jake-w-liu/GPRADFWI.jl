@@ -482,3 +482,30 @@ end
         @test_throws DimensionMismatch compute_misfit(zeros(1, 2), zeros(2, 2))
     end
 end
+
+@testset "Forward solves and misfit check a subnormal relaxation time alike" begin
+    # The time loop flushes subnormal numbers, the checks of the inputs do not: a relaxation time
+    # of 5e-324 s is a stiff pole for every entry point, and not an instantaneous one for some.
+    cfg = create_config(nx=30, ny=28, dx=0.01, fc=600e6, npml=5, src_ix=15, src_iy=9, rx_iy=9,
+                        rx_ix_list=[10, 20], nt=40)
+    w = create_source(cfg)
+    deps = fill(0.75, cfg.nx, cfg.ny); tau = fill(5e-324, cfg.nx, cfg.ny); sigma = fill(1e-3, cfg.nx, cfg.ny)
+    mask = falses(cfg.nx, cfg.ny); mask[12:18, 12:18] .= true
+    obs = zeros(cfg.nt, 2)
+    medium(d, t) = GPRADFWI.MultiPoleDebyeMedium(reshape(copy(d), cfg.nx, cfg.ny, 1), reshape(copy(t), cfg.nx, cfg.ny, 1))
+    # Below the stability floor of eps_inf alone, which the stiff pole does not raise.
+    low = fill(0.25, cfg.nx, cfg.ny)
+    @test_throws DomainError run_forward!(cfg, low, deps, tau, sigma, w)
+    @test_throws DomainError run_forward_snapshots(cfg, low, deps, tau, sigma, w, [10])
+    @test_throws DomainError forward_misfit(low[mask], cfg, obs, w, low, deps, tau, sigma, mask, :eps_inf)
+    @test_throws DomainError hand_adjoint_gradient(low[mask], cfg, obs, w, low, deps, tau, sigma, mask)
+    @test_throws DomainError GPRADFWI.run_forward_multipole!(cfg, low, medium(deps, tau), sigma, w)
+    # Above it, the flushed drivers return the traces of the loop that the misfit differentiates.
+    e = fill(4.0, cfg.nx, cfg.ny)
+    traces = run_forward!(cfg, e, deps, tau, sigma, w)
+    @test traces == GPRADFWI._run_forward!(cfg, e, deps, tau, sigma, w)
+    @test first(run_forward_snapshots(cfg, e, deps, tau, sigma, w, [10])) == traces
+    @test GPRADFWI.run_forward_multipole!(cfg, e, medium(deps, tau), sigma, w) ==
+          GPRADFWI._run_forward_multipole!(cfg, e, medium(deps, tau), sigma, w)
+    @test maximum(abs, traces) > 0
+end

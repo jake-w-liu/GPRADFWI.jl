@@ -123,14 +123,25 @@ function run_forward!(config::FDTDConfig,
                       tau::AbstractMatrix{<:Real},
                       sigma::AbstractMatrix{<:Real},
                       src_waveform::AbstractVector{<:Real})
-    return _flush_subnormals(() -> _run_forward!(config, eps_inf, deps, tau, sigma, src_waveform))
+    # The inputs are checked and the coefficients built in the caller's floating-point mode,
+    # as for the misfit and the gradients: with subnormal numbers flushed, a subnormal
+    # relaxation time would be read as zero and checked as another medium.
+    _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
+    dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
+    return _flush_subnormals(() -> _forward_traces(config, dc, src_waveform))
 end
 
-# The time loop of `run_forward!` without the switch of the subnormal mode:
-# `forward_misfit`, which Enzyme differentiates, calls this method.
+# `run_forward!` without the switch of the subnormal mode: `forward_misfit`,
+# which Enzyme differentiates, calls this method.
 function _run_forward!(config::FDTDConfig, eps_inf, deps, tau, sigma, src_waveform)
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
+    return _forward_traces(config, dc, src_waveform)
+end
+
+# The time loop of the forward solve. It is inlined, so that the reverse pass
+# of `forward_misfit` sees one function, as before the loop had a name.
+@inline function _forward_traces(config::FDTDConfig, dc, src_waveform)
     state, profiles = _wave_workspace(config)
     nrx = length(config.rx_ix)
     rec_data = Matrix{Float64}(undef, config.nt, nrx)
@@ -374,16 +385,21 @@ not used by the AD objective.
 - `rec_data::Matrix{Float64}`: recorded Ez at receivers (nt × nrx)
 - `snapshots::Vector{Matrix{Float64}}`: Ez snapshots in order of snap_steps (each nx × ny)
 """
-@_flushing function run_forward_snapshots(config::FDTDConfig,
+function run_forward_snapshots(config::FDTDConfig,
                                eps_inf::AbstractMatrix{<:Real},
                                deps::AbstractMatrix{<:Real},
                                tau::AbstractMatrix{<:Real},
                                sigma::AbstractMatrix{<:Real},
                                src_waveform::AbstractVector{<:Real},
                                snap_steps::AbstractVector{<:Integer})
+    # Checks and coefficients in the caller's floating-point mode, as in `run_forward!`.
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
     _validate_snapshot_steps(snap_steps, config.nt)
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
+    return _snapshot_traces(config, dc, src_waveform, snap_steps)
+end
+
+@_flushing function _snapshot_traces(config::FDTDConfig, dc, src_waveform, snap_steps)
     state, profiles = _wave_workspace(config)
     rec_data = Matrix{Float64}(undef, config.nt, length(config.rx_ix))
     snapshots = Vector{Matrix{Float64}}(undef, length(snap_steps))
