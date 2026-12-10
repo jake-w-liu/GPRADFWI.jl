@@ -3,16 +3,22 @@
 # record with the block length, and the effect of the loop structure.
 #   julia --project=. examples/benchmark_ad3d.jl [output.csv] [small|medium|large|cylinder|cylinder_blocks|extruded|extruded_short ...]
 # Each row is measured in a fresh process with one computing thread. The model
-# differs from voxel to voxel, as an inversion iterate does, so every method
-# reads full coefficient arrays. A process compiles on a grid of a few cells
-# with the same types, so the rise of its resident memory during the first
-# full call is the memory of that call (see peak_memory.jl). The environment
+# differs from voxel to voxel, as an inversion iterate does (inside the window
+# on the two scenes of the manuscript), so every method reads full coefficient
+# arrays. A process compiles on a grid of a few cells with the same types and
+# the same coefficient storage, so the rise of its resident memory during the
+# first full call is the memory of that call (see peak_memory.jl). The environment
 # variable GPR_BENCH_REPEATS sets the number of timed calls (default 3). On
 # the extruded grids (extruded, extruded_short) that first full call is the
 # only one and is also timed.
 # Every process also times the forward solve and the hand-derived adjoint of
 # its problem (own_forward_seconds, hand_adjoint_seconds), so that the ratios
-# of a row do not compare two processes. GPR_BENCH_CPUS=<n,...> binds the
+# of a row do not compare two processes. These are medians; the fastest
+# repetition of the row and of the two references is written as well, because
+# other work on the machine can only lengthen a call. Every row also gives the
+# processors that the rest of the machine kept busy during its timed calls
+# (other_load_processors), and GPR_BENCH_MAX_OTHER_LOAD=<x> repeats a row with
+# more than x (see peak_memory.jl). GPR_BENCH_CPUS=<n,...> binds the
 # computing thread of each process to one of the listed logical processors.
 using GPRADFWI, Enzyme, LinearAlgebra, Random, Statistics
 include(joinpath(@__DIR__, "peak_memory.jl"))
@@ -27,7 +33,7 @@ const AD3D_SCALES = (small=((27,23,19),112,3), medium=((60,50,40),200,3),
 # `_poles` methods also return the gradients of the pole strengths and
 # relaxation times.
 const AD3D_METHODS = (small=("forward","forward_cell_tests","hand_adjoint","one_block",
-                             "checkpointed","one_block_cell_tests"),
+                             "checkpointed","one_block_poles","one_block_cell_tests"),
                       medium=("forward","hand_adjoint","checkpointed","block_4","block_8",
                               "block_30","block_60","block_100","one_block",
                               "hand_adjoint_poles","checkpointed_poles"),
@@ -57,7 +63,7 @@ function ad3d_problem(scale)
         src = s.sources[cld(length(s.sources),2) + (cylinder ? 2 : 0)]
         w = scale == :extruded_short ? s.wave[1:AD3D_SHORT_STEPS] : s.wave
         data = forward3d(s.grid,s.truth,src,s.receivers,w)
-        return (; g=s.grid,m=s.host,src,rx=s.receivers,mask=s.window,w,data)
+        return (; g=s.grid,m=iterate_like(s.host,s.window),src,rx=s.receivers,mask=s.window,w,data)
     end
     dims,nt,npml = AD3D_SCALES[scale]
     g = YeeGrid3D(dims...;spacing=(.012,.010,.011),npml)
@@ -79,12 +85,28 @@ function ad3d_problem(scale)
     return (; g,m=medium(base),src,rx,mask,w,data)
 end
 
-# A problem of a few cells with the types and field components of `p`.
+# The host of a scene with its permittivity changed from voxel to voxel inside
+# the window, by parts in 10^6, as the iterates of an inversion are. A layered
+# host has three materials, which the forward solve and the hand-derived adjoint
+# would read through one byte per voxel, whereas an iterate, like the AD
+# gradient, reads full coefficient arrays.
+function iterate_like(host,window)
+    eps_inf = copy(host.eps_inf)
+    eps_inf[window] .*= 1 .+ 1e-6 .* rand(MersenneTwister(2026),count(window))
+    return DebyeModel3D(eps_inf,host.sigma;strengths=host.strengths,relaxation_times=host.relaxation_times)
+end
+
+# Coefficient storage that the forward solve and the hand-derived adjoint select for a model.
+coefficient_storage(q) = typeof(GPRADFWI._yee3_prepare(q.g,q.m,nothing,Float64;compact=true).dc)
+
+# A problem of a few cells with the types, field components and coefficient
+# storage of `p`: its maps are those of `p` sampled at evenly spaced voxels.
 function compile_problem(p)
     npml = p.g.npml
     dims = 2 .* npml .+ 10
     g = YeeGrid3D(dims...;spacing=p.g.spacing,npml)
-    shrink(a::AbstractArray) = fill(first(a),dims)
+    pick(axis) = round.(Int,range(1,size(p.g)[axis];length=dims[axis]))
+    shrink(a::AbstractArray) = a[pick(1),pick(2),pick(3)]
     shrink(a::Tuple) = map(shrink,a)
     shrink(a) = a
     m = DebyeModel3D(shrink(p.m.eps_inf),shrink(p.m.sigma);strengths=shrink(p.m.strengths),
@@ -112,8 +134,7 @@ function cell_test_step!(s,dc,profiles,g,source,amplitude)
     return nothing
 end
 
-function cell_test_loss!(state,amp,pol,profiles,g,source,receivers,current,observations)
-    dc = merge(amp,pol)
+function cell_test_loss!(state,dc,profiles,g,source,receivers,current,observations)
     loss = 0.0
     @inbounds for n in eachindex(current)
         cell_test_step!(state,dc,profiles,g,source,current[n])
@@ -130,32 +151,32 @@ function cell_test_setup(p,nt)
     w,data = p.w[1:nt],p.data[1:nt,:]
     src,points = G._r3_inputs(p.g,p.src,p.rx,w,data)
     ctx = G._yee3_prepare(p.g,p.m,nothing,Float64)
-    amp = (; ctx.dc.ca,ctx.dc.cb,ctx.dc.cp)
-    pol = (; ctx.dc.c1,ctx.dc.c0,ctx.dc.c2)
     state = G._yee3_state(ctx.backend,ctx.g,length(p.m.strengths),Float64)
     current = G._yee3_density(w,prod(p.g.spacing),Float64)
-    return (; ctx,amp,pol,state,src,points,current,observed=Matrix{Float64}(data))
+    return (; ctx,state,src,points,current,observed=Matrix{Float64}(data))
 end
 
 function cell_test_forward(p,nt=length(p.w))
     s = cell_test_setup(p,nt)
-    return cell_test_loss!(s.state,s.amp,s.pol,s.ctx.profiles,s.ctx.g,s.src,s.points,
+    return cell_test_loss!(s.state,s.ctx.dc,s.ctx.profiles,s.ctx.g,s.src,s.points,
                            s.current,s.observed)
 end
 
-# One reverse sweep over the whole time loop, with the same active and
-# constant arguments as the region-loop gradient.
+# One reverse sweep over the whole time loop. The update of an edge reads all
+# its coefficients from one named tuple, which a reverse sweep cannot divide
+# into active and constant arrays. The coefficients of the pole recurrence are
+# therefore active here, as in the `_poles` methods of the region loops, and
+# `one_block_poles` is the region-loop gradient with the same active arrays.
 function cell_test_gradient(p,nt=length(p.w))
     G = GPRADFWI
     s = cell_test_setup(p,nt)
     state_bar = map(group -> map(zero,group),s.state)
-    amp_bar = map(zero,s.amp)
+    bars = map(zero,s.ctx.dc)
     _,misfit = Enzyme.autodiff(Enzyme.ReverseWithPrimal,cell_test_loss!,Enzyme.Active,
-        Enzyme.Duplicated(s.state,state_bar),Enzyme.Duplicated(s.amp,amp_bar),
-        Enzyme.Const(s.pol),Enzyme.Const(s.ctx.profiles),Enzyme.Const(s.ctx.g),
+        Enzyme.Duplicated(s.state,state_bar),Enzyme.Duplicated(s.ctx.dc,bars),
+        Enzyme.Const(s.ctx.profiles),Enzyme.Const(s.ctx.g),
         Enzyme.Const(s.src),Enzyme.Const(s.points),Enzyme.Const(s.current),
         Enzyme.Const(s.observed))
-    bars = (; amp_bar...,map(zero,s.pol)...)
     gradient = G._ad3_material_gradient(p.m,bars,G._r3_mask_cells(p.g,p.mask),p.g.dt,Val(false))
     return (; misfit,gradient,stats=(; checkpoint_bytes=0,checkpoints=0,replayed_steps=0))
 end
@@ -190,13 +211,23 @@ function ad3d_trial(scale,method)
     own_forward(q) = endswith(method,"_cell_tests") ? cell_test_forward(q) : forward3d(q.g,q.m,q.src,q.rx,q.w)
     reference(q) = gradient3d(q.g,q.m,q.src,q.rx,q.w,q.data;q.mask,pole_gradients=poles)
     small = compile_problem(p)
+    # A model with another storage would leave the first full call to compile.
+    coefficient_storage(small) == coefficient_storage(p) ||
+        error("the compile problem has another coefficient storage than the measured problem")
     for _ in 1:2
         isnothing(segment) ? evaluate(small,6,block>=nt ? 6 : min(block,3)) : evaluate(small,6,2,4)
         own_forward(small)
         reference(small)
     end
+    with_peak_memory(() -> own_forward(small))
+    # The CPU backend of KernelAbstractions fills a workspace above 1 MiB with zeros through a kernel,
+    # which it compiles at the first such workspace; the grid of a few cells has none.
+    GPRADFWI.KA.zeros(GPRADFWI.KA.CPU(),Float64,2^17+1)
     GC.gc()
+    machine = machine_times()
     first_call = @timed with_peak_memory(() -> evaluate(p,nt,block))
+    first_call.compile_time < 0.1 ||
+        error("the first full call compiled for $(first_call.compile_time) s, so its memory is not that of the method")
     result,rise = first_call.value
     times,allocs = Float64[],Int[]
     if single
@@ -215,12 +246,16 @@ function ad3d_trial(scale,method)
     hand_times = hand ? times : Float64[]
     state = restart = history = checkpoints = replayed = 0
     de = ds = dp = dt = NaN
+    ref = result
     if !startswith(method,"forward")
-        ref = result
         for _ in 1:(hand ? 0 : samples)
             GC.gc()
             push!(hand_times,@elapsed(ref = reference(p)))
         end
+    end
+    # Processors that the rest of the machine kept busy during the calls above; this process computes on one.
+    other_load = busy_processors(machine,machine_times()) - 1
+    if !startswith(method,"forward")
         # The relative difference is undefined (NaN) where the reference gradient is zero, as on
         # the short extruded record, which ends before the wave reaches the window; there the two
         # gradients must be equal. 5e-11 bounds the rounding of two transposes of the same steps.
@@ -248,15 +283,18 @@ function ad3d_trial(scale,method)
                   startswith(method,"forward") || hand ? 0 : block,
                   median(times),minimum(times),round(Int,median(allocs)),rise,Int(Sys.maxrss()),
                   state,restart,history,checkpoints,replayed,de,ds,dp,dt,something(segment,0),
-                  median(forward_times),isempty(hand_times) ? NaN : median(hand_times)),','))
+                  median(forward_times),isempty(hand_times) ? NaN : median(hand_times),
+                  minimum(forward_times),isempty(hand_times) ? NaN : minimum(hand_times),
+                  round(other_load;digits=2)),','))
 end
 
 function compare_ad3d(io,scales=keys(AD3D_METHODS))
     bound = haskey(ENV,"GPR_BENCH_CPUS") ? " bound to one of the logical processors $(ENV["GPR_BENCH_CPUS"])" : ""
     println(io,"# One shot per row, fresh processes with one computing thread$bound; Julia $VERSION, Enzyme $(Base.pkgversion(GPRADFWI.Enzyme)), $(Sys.cpu_info()[1].model), $(Sys.KERNEL).")
-    println(io,"# own_forward_seconds and hand_adjoint_seconds are the forward solve and the hand-derived adjoint timed in the process of the row.")
+    println(io,"# own_forward_seconds and hand_adjoint_seconds are the forward solve and the hand-derived adjoint timed in the process of the row (medians); the minimum columns give the fastest repetition.")
+    println(io,"# other_load_processors is the number of processors that the rest of the machine kept busy during the calls of the row.")
     println(io,"# peak_memory_rise_bytes is the rise of the resident memory during the first full call; hand_history_bytes is the forward history kept by the hand-derived adjoint.")
-    println(io,"scale,method,nx,ny,nz,nt,mask_voxels,threads,repeats,block_size,median_seconds,minimum_seconds,julia_allocated_bytes,peak_memory_rise_bytes,process_high_water_bytes,state_bytes,restart_bytes,hand_history_bytes,restart_states,replayed_steps,eps_gradient_relative_l2,sigma_gradient_relative_l2,strength_gradient_relative_l2,relaxation_gradient_relative_l2,segment_size,own_forward_seconds,hand_adjoint_seconds")
+    println(io,"scale,method,nx,ny,nz,nt,mask_voxels,threads,repeats,block_size,median_seconds,minimum_seconds,julia_allocated_bytes,peak_memory_rise_bytes,process_high_water_bytes,state_bytes,restart_bytes,hand_history_bytes,restart_states,replayed_steps,eps_gradient_relative_l2,sigma_gradient_relative_l2,strength_gradient_relative_l2,relaxation_gradient_relative_l2,segment_size,own_forward_seconds,hand_adjoint_seconds,own_forward_minimum_seconds,hand_adjoint_minimum_seconds,other_load_processors")
     project = dirname(Base.active_project())
     for scale in scales, method in AD3D_METHODS[scale]
         together = match(r"^(.*)_x([1-9][0-9]*)$",method)
@@ -265,22 +303,30 @@ function compare_ad3d(io,scales=keys(AD3D_METHODS))
         if copies == 1
             # The trial's error output goes to a file of its own, so that a crash leaves a trace.
             errlog = joinpath(get(ENV,"GPR_BENCH_LOGS",tempdir()),"ad3d_trial_$(scale)_$(base).stderr")
-            write(io,read(pipeline(setenv(worker,processor_environment());stderr=errlog),String))
+            write(io,measure_quietly(row -> parse(Float64,last(split(strip(row),',')))) do
+                read(pipeline(setenv(worker,processor_environment());stderr=errlog),String)
+            end)
         else
-            tasks = [Threads.@spawn read(setenv(worker,processor_environment(k)),String) for k in 1:copies]
-            # Wait for every process before reporting a failure, so none is left running.
-            outputs = map(t -> try fetch(t) catch err; err end, tasks)
-            failed = findfirst(o -> o isa Exception, outputs)
-            isnothing(failed) || throw(outputs[failed])
-            rows = [split(strip(o),',') for o in outputs]
+            # Each of the processes counts the others as other work.
+            other_load(rows) = median(parse.(Float64,last.(rows))) - (copies-1)
+            rows = measure_quietly(other_load) do
+                tasks = [Threads.@spawn read(setenv(worker,processor_environment(k)),String) for k in 1:copies]
+                # Wait for every process before reporting a failure, so none is left running.
+                outputs = map(t -> try fetch(t) catch err; err end, tasks)
+                failed = findfirst(o -> o isa Exception, outputs)
+                isnothing(failed) || throw(outputs[failed])
+                [split(strip(o),',') for o in outputs]
+            end
             row = copy(first(rows))
             row[2] = method
             # The references of these processes do not run together and are left out.
-            row[end-1] = row[end] = "NaN"
-            # Columns 11 to 15: median and minimum time, Julia allocation, memory rise and high-water mark.
+            row[end-4:end-1] .= "NaN"
+            # Columns 11 to 15: median and minimum time, Julia allocation, memory rise and high-water mark,
+            # as medians over the processes.
             for k in 11:15
                 row[k] = string(median(parse.(Float64,getindex.(rows,k))))
             end
+            row[end] = string(round(other_load(rows);digits=2))
             println(io,join(row,','))
         end
         flush(io)

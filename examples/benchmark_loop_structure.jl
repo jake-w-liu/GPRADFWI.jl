@@ -13,8 +13,14 @@
 # resident memory during the first full gradient is the memory of that
 # gradient (see peak_memory.jl). Every process also times the forward solve of
 # its loop structure and the hand-derived adjoint, in alternation with the
-# measured call, and the two time ratios of a row refer to these. With
-# GPR_BENCH_CPUS=<n> the computing thread is bound to logical processor n.
+# measured call, and the two time ratios of a row refer to these. Other work
+# on the machine can only lengthen a call, most of all the reverse-mode
+# gradient, whose record does not fit in the processor cache; the fastest of
+# the repetitions of every call is therefore written next to the median, and
+# every row gives the processors that the rest of the machine kept busy during
+# its timed calls (other_load_processors; GPR_BENCH_MAX_OTHER_LOAD=<x> repeats
+# a row with more than x, see peak_memory.jl). With GPR_BENCH_CPUS=<n> the
+# computing thread is bound to logical processor n.
 using GPRADFWI, Enzyme, LinearAlgebra, Serialization, Statistics
 include(joinpath(@__DIR__, "peak_memory.jl"))
 
@@ -143,13 +149,18 @@ function gradient_with(step!, p, block_size)
     return (; reverse.misfit, gradient)
 end
 
+# The time loop runs with subnormal numbers flushed to zero, as `run_forward!`
+# and both gradients of the package do, so that a row and its forward solve
+# are timed in the same floating-point mode.
 function forward_with(step!, p)
     G = GPRADFWI
     eps_inf, sigma = G._unpack_material_maps(p.x, p.e, p.s, p.mask, :eps_inf)
     dc = G._forward_coefficients(p.cfg, eps_inf, p.d, p.t, sigma)
     state, profiles = G._wave_workspace(p.cfg)
-    for n in 1:p.cfg.nt
-        step!(state, dc, profiles, p.cfg, p.wave[n], dc)
+    G._flush_subnormals() do
+        for n in 1:p.cfg.nt
+            step!(state, dc, profiles, p.cfg, p.wave[n], dc)
+        end
     end
     return state
 end
@@ -186,24 +197,29 @@ function loop_worker(scale, loops, mode, block, reps, path)
         f(small)
     end
     GC.gc()
-    first_result, peak_rise = with_peak_memory(() -> work(p))
+    first_call = @timed with_peak_memory(() -> work(p))
+    first_call.compile_time < 0.1 ||
+        error("the first full call compiled for $(first_call.compile_time) s, so its memory is not that of the method")
+    first_result, peak_rise = first_call.value
     forward_seconds, hand_seconds = Float64[], Float64[]
-    rows = map(1:reps) do _
-        GC.gc()
-        push!(forward_seconds, @elapsed forward(p))
-        GC.gc()
-        push!(hand_seconds, @elapsed hand(p))
-        GC.gc()
-        before = Base.gc_num()
-        trial = @timed work(p)
-        counted = Base.GC_Diff(Base.gc_num(), before)
-        (; seconds=trial.time, bytes=trial.bytes, value=trial.value, collector=trial.gctime,
-           large_arrays=counted.bigalloc)
+    rows, other_load = with_other_load() do
+        map(1:reps) do _
+            GC.gc()
+            push!(forward_seconds, @elapsed forward(p))
+            GC.gc()
+            push!(hand_seconds, @elapsed hand(p))
+            GC.gc()
+            before = Base.gc_num()
+            trial = @timed work(p)
+            counted = Base.GC_Diff(Base.gc_num(), before)
+            (; seconds=trial.time, bytes=trial.bytes, value=trial.value, collector=trial.gctime,
+               large_arrays=counted.bigalloc)
+        end
     end
     result = last(rows).value
     schedule = mode == "ad" ? checkpoint_schedule(p.cfg; block_size=span(nt)) : nothing
     state_bytes = sum(sizeof, first(GPRADFWI._wave_workspace(p.cfg)))
-    serialize(path, (; seconds=[r.seconds for r in rows], forward_seconds, hand_seconds, processor,
+    serialize(path, (; seconds=[r.seconds for r in rows], forward_seconds, hand_seconds, processor, other_load,
                      bytes=[r.bytes for r in rows],
                      collector=[r.collector for r in rows], large_arrays=[r.large_arrays for r in rows],
                      fields=mode == "forward" ? (result.Ez, result.Hx, result.Hy, result.Pz) : nothing,
@@ -220,7 +236,8 @@ end
 const LOOP_HEADER = "scale,loops,mode,nx,ny,nt,parameters,repetitions,block_size,restart_states,state_bytes,median_seconds," *
                     "minimum_seconds,time_over_own_forward,time_over_hand_adjoint,collector_seconds," *
                     "julia_allocated_bytes,large_arrays_per_step,peak_memory_rise_bytes,process_high_water_bytes," *
-                    "gradient_relative_l2,own_forward_seconds,hand_adjoint_seconds"
+                    "gradient_relative_l2,own_forward_seconds,hand_adjoint_seconds," *
+                    "own_forward_minimum_seconds,hand_adjoint_minimum_seconds,other_load_processors"
 
 "Measure the cases `(loops, mode, block)` in fresh processes and write one row for each."
 function loop_report(scale, path, reps, cases)
@@ -229,19 +246,25 @@ function loop_report(scale, path, reps, cases)
         function measure(loops, mode, block)
             raw = joinpath(tmp, "$(loops)_$(mode)_$(block)")
             worker = `$(Base.julia_cmd()) --startup-file=no --project=$project --threads=1,1 $(@__FILE__) --worker $scale $loops $mode $block $reps $raw`
-            run(setenv(worker, processor_environment()))
-            return deserialize(raw)
+            return measure_quietly(out -> out.other_load) do
+                run(setenv(worker, processor_environment()))
+                deserialize(raw)
+            end
         end
         forward = Dict(loops => measure(loops, "forward", "nt") for loops in unique(first.(cases)))
+        identical = ""
         if length(forward) == 2
             forward["cell_tests"].fields == forward["regions"].fields || error("the two loop structures produce different fields")
+            identical = " The final fields of the two loop structures are bitwise identical."
         end
         hand = measure("regions", "hand", "nt")
         bound = isnothing(hand.processor) ? "" : " bound to logical processor $(hand.processor)"
         open(path, "w") do io
             println(io, "# One shot per row, fresh processes with one computing thread$bound; Julia $VERSION, Enzyme $(pkgversion(Enzyme)), ",
-                    "$(Sys.cpu_info()[1].model), $(Sys.KERNEL). The final fields of the two loop structures are bitwise identical.")
-            println(io, "# The two time ratios of a row refer to the forward solve and the hand-derived adjoint timed in the process of the row.")
+                    "$(Sys.cpu_info()[1].model), $(Sys.KERNEL).", identical)
+            println(io, "# The two time ratios of a row are ratios of medians and refer to the forward solve and the hand-derived adjoint timed in the process of the row; ",
+                    "the minimum columns give the fastest repetition of the row and of these two references. ",
+                    "other_load_processors is the number of processors that the rest of the machine kept busy during the timed calls of the row.")
             println(io, LOOP_HEADER)
             function line(loops, mode, out)
                 own, t_hand = median(out.forward_seconds), median(out.hand_seconds)
@@ -252,7 +275,8 @@ function loop_report(scale, path, reps, cases)
                 println(io, join((scale, loops, mode, out.nx, out.ny, out.nt, out.parameters, length(out.seconds), out.block, out.restart_states,
                                   out.state_bytes, median(out.seconds), minimum(out.seconds), median(out.seconds) / own,
                                   median(out.seconds) / t_hand, median(out.collector), round(Int,median(out.bytes)),
-                                  median(out.large_arrays) / out.nt, out.peak_rise, out.rss, difference, own, t_hand), ','))
+                                  median(out.large_arrays) / out.nt, out.peak_rise, out.rss, difference, own, t_hand,
+                                  minimum(out.forward_seconds), minimum(out.hand_seconds), round(out.other_load; digits=2)), ','))
                 flush(io)
             end
             foreach(loops -> line(loops, "forward", forward[loops]), sort(collect(keys(forward)); rev=true))

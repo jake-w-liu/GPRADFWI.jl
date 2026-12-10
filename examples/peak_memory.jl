@@ -83,3 +83,55 @@ function bind_processor()
     end
     return cpu
 end
+
+# Other work on the machine lengthens a timed call, most of all one whose data
+# do not fit in the processor cache. A benchmark process therefore reports how
+# many processors the rest of the machine kept busy while it measured. With
+# GPR_BENCH_MAX_OTHER_LOAD=<processors> a driver also waits until the machine
+# is that quiet before it starts a process, and repeats a measurement during
+# which it was not.
+
+"Busy and total processor time of the whole machine since it started, in one unit, and its number of processors."
+function machine_times()
+    info = Sys.cpu_info()
+    busy = sum(c -> Float64(c.cpu_times!user) + c.cpu_times!nice + c.cpu_times!sys, info)
+    return (; busy, total=busy + sum(c -> Float64(c.cpu_times!idle), info), processors=length(info))
+end
+
+"Processors that the machine kept busy, on average, between the readings `a` and `b` of `machine_times`."
+busy_processors(a, b) = b.total > a.total ? b.processors * (b.busy - a.busy) / (b.total - a.total) : 0.0
+
+"Run `f` and return its value with the processors that the rest of the machine kept busy meanwhile; the measurement itself keeps `own` busy."
+function with_other_load(f; own=1)
+    before = machine_times()
+    value = f()
+    return value, busy_processors(before, machine_times()) - own
+end
+
+"Wait until the machine kept at most `limit` processors busy in `windows` consecutive windows of `window` seconds."
+function wait_for_quiet(limit; window=5.0, windows=3)
+    quiet = 0
+    while quiet < windows
+        before = machine_times()
+        Libc.systemsleep(window)
+        quiet = busy_processors(before, machine_times()) <= limit ? quiet + 1 : 0
+    end
+    return nothing
+end
+
+"""
+Call `measure()` until `load(result)`, the processors that other work kept busy during it, is within
+the limit in GPR_BENCH_MAX_OTHER_LOAD, and wait for the machine before each call. Without the
+variable `measure()` runs once.
+"""
+function measure_quietly(measure, load)
+    limit = tryparse(Float64, get(ENV, "GPR_BENCH_MAX_OTHER_LOAD", ""))
+    isnothing(limit) && return measure()
+    while true
+        wait_for_quiet(limit)
+        result = measure()
+        disturbance = load(result)
+        disturbance <= limit && return result
+        @info "Other work on the machine disturbed a measurement, which is repeated" other_load_processors=round(disturbance; digits=2) limit
+    end
+end

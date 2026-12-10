@@ -34,10 +34,13 @@ GPR_BENCH_CPUS=0,1,2,3,4 bash scripts/data_generation/run_benchmarks.sh   # timi
 The experiments write to `data/` next to `scripts/` (or to `GPR_DATA`, which
 the launchers, the figure scripts and `numbers.jl` also read), the figures to
 `GPR_FIGS` and the macros to `GPR_PAPER`. The benchmarks bind every measuring process to
-one of the logical processors in `GPR_BENCH_CPUS` and should run on an idle
-machine. The 3D stage runs five measuring processes at once, so the list must
-name at least five logical processors; the binding is implemented for Windows
-and Linux. The figure scripts need network access at export, because
+one of the logical processors in `GPR_BENCH_CPUS`. They wait for an idle
+machine before every measurement, record in each row how many processors the
+rest of the machine kept busy, and measure a row again when that number
+exceeded `GPR_BENCH_MAX_OTHER_LOAD` (0.5 by default); on a machine that is
+never idle they therefore do not finish. The stage `cylinder` runs five
+measuring processes at once, so the list must name at least five logical
+processors; the binding is implemented for Windows and Linux. The figure scripts need network access at export, because
 PlotlySupply typesets the mathematics through MathJax. The tables in
 `data.zip` were produced on an Intel Core Ultra 7 265K with an NVIDIA RTX PRO
 4000; the comment line of each table records its conditions.
