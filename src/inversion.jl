@@ -312,10 +312,17 @@ end
 
 Run multi-source full-waveform inversion using L-BFGS optimization.
 Each source position has its own FDTDConfig and observed data. The total misfit
-is the sum over all sources, and gradients are accumulated per source. With one
-thread the peak memory stays at the level of one source; with several threads
-every concurrently running shot of the `:adjoint` gradient holds its own
-trajectory.
+is the sum over all sources, and gradients are accumulated per source. The
+reverse-mode gradients process one source at a time, so their peak memory stays
+at the level of one source. The `:adjoint` gradient on the processor keeps the
+forward stage of every source between an objective evaluation and its gradient,
+which saves one forward solve per source and iteration. A stage holds the
+electric field of the selected cells at every step, the final fields, the
+coefficient maps and the residual. The stages are kept when all sources
+together need at most `keep_forward_bytes` (default 4 GiB). With
+`keep_forward_bytes=0` none is kept: the peak memory is then that of one source
+with one thread, and with several threads that of the shots that run at the
+same time.
 
 When Julia has several threads, the forward solves of an objective evaluation
 and the shots of the `:adjoint` gradient run concurrently on the processor,
@@ -350,6 +357,8 @@ threads.
   Objectives and parameters use Float64.
 - `batch_size`: maximum concurrently propagated shots on the device. One reuses
   the workspace across compatible shots with the smallest trajectory footprint.
+- `keep_forward_bytes`: largest payload, in bytes, of the forward stages that the
+  `:adjoint` gradient on the processor keeps for all sources together (see above).
 - `eps_scale, sigma_scale`: positive physical increments per unit optimizer coordinate.
 - `verbose`: print progress
 - `lower_bound, upper_bound`: permittivity bounds
@@ -390,6 +399,7 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                               gradient_backend::Symbol = use_ad ?
                                   (isnothing(backend) ? :checkpointed : :adjoint) : :finite_difference,
                               block_size::Union{Nothing,Int} = nothing,
+                              keep_forward_bytes::Integer = 4 * 2^30,
                               eps_scale::Float64 = 1.0,
                               sigma_scale::Float64 = 1.0,
                               callback::Union{Nothing,Function} = nothing)
@@ -401,6 +411,7 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
         throw(ArgumentError("a batch size greater than one requires a kernel backend"))
     block_size === nothing || (block_size > 0 && gradient_backend === :checkpointed) ||
         throw(ArgumentError("block_size is a positive step count for :checkpointed gradients"))
+    keep_forward_bytes >= 0 || throw(ArgumentError("keep_forward_bytes must be nonnegative"))
     precision in (Float32,Float64) || throw(ArgumentError("precision must be Float32 or Float64"))
     isnothing(backend) && precision !== Float64 &&
         throw(ArgumentError("use a kernel backend for Float32 propagation"))
@@ -501,7 +512,12 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
     # iterations accept that first trial, and its gradient then runs only the
     # reverse stages. Backtracking trials run plain forward solves, since the
     # history costs more than it saves when several trials are rejected.
-    hand_cache = gradient_backend === :adjoint && backend === nothing ?
+    # The stages of all shots are held together, so they are kept only within
+    # the caller's budget. The history buffers stay for the whole inversion;
+    # the fields, coefficients and residuals of a stage end with its gradient.
+    keep_stages = gradient_backend === :adjoint && backend === nothing &&
+        sum(c -> _hand_stage_bytes(c, n_cells), configs) <= keep_forward_bytes
+    hand_cache = keep_stages ?
         (; x=Float64[], shots=Any[], valid=Ref(false), record=Ref(true), runs=_hand_cell_runs(param_mask),
            histories=Vector{Matrix{Float64}}(undef, length(configs))) : nothing
     function data_loss(x)
@@ -599,15 +615,38 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
         shot(k) = (x, configs[k], obs_datas[k], src_waveforms[k], eps_inf_init, deps_map, tau_map,
                    sigma_init, param_mask, param_type)
         if gradient_backend === :adjoint
-            # The next objective evaluation is the first trial of a line search.
-            hand_cache === nothing || (hand_cache.record[] = true)
-            if hand_cache !== nothing && hand_cache.valid[] && hand_cache.x == x
-                # The forward stages of this point are stored; each serves one gradient.
-                hand_cache.valid[] = false
+            if hand_cache !== nothing
+                # The next objective evaluation is the first trial of a line search.
+                hand_cache.record[] = true
+                # Each name below is assigned once: the shot closures capture them.
                 runs, ncells = hand_cache.runs
-                parts = _map_shots(k -> _hand_shot_reverse(configs[k], hand_cache.shots[k], runs, ncells,
-                                                           param_type), length(configs))
-                for part in parts
+                stored = hand_cache.valid[] && hand_cache.x == x
+                hand_cache.valid[] = false
+                if stored
+                    # The forward stages of this point are stored; each serves one gradient.
+                    stages = copy(hand_cache.shots)
+                    empty!(hand_cache.shots)
+                    for part in _map_shots(k -> _hand_shot_reverse(configs[k], stages[k], runs, ncells, param_type),
+                                           length(configs))
+                        g .+= part
+                    end
+                    return g
+                end
+                # No stage is stored for this point (the first trial was rejected). Both
+                # stages run in the history buffers that the recorded trials use, in the
+                # order of `hand_adjoint_gradient`, whose gradient they reproduce bit for bit.
+                empty!(hand_cache.shots)
+                eps_inf, sigma = _unpack_material_maps(x, eps_inf_init, sigma_init, param_mask, param_type)
+                histories = hand_cache.histories
+                results = _map_shots(length(configs)) do k
+                    history = isassigned(histories, k) ? histories[k] :
+                              Matrix{Float64}(undef, ncells, configs[k].nt + 1)
+                    stage = _hand_shot_forward(configs[k], obs_datas[k], src_waveforms[k], eps_inf, deps_map,
+                                               tau_map, sigma, runs, ncells; traces=history)
+                    (stage.traces, _hand_shot_reverse(configs[k], stage, runs, ncells, param_type))
+                end
+                for (k, (history, part)) in enumerate(results)
+                    histories[k] = history
                     g .+= part
                 end
                 return g

@@ -764,6 +764,13 @@ function _hand_shot_forward(config, obs, wave, eps_inf, deps, tau, sigma, runs, 
     return (; parts, dc, residual=synthetic, traces, state, profiles)
 end
 
+# Payload of one forward stage: the electric field of the selected cells at every
+# time boundary, the wavefield with its CPML strips, the five coefficient maps and
+# the residual.
+_hand_stage_bytes(config::FDTDConfig, ncells::Integer) =
+    sizeof(Float64) * (ncells * (config.nt + 1) + 5 * config.nx * config.ny +
+                       config.nt * length(config.rx_ix)) + _wave_state_bytes(config)
+
 # The reverse stage overwrites the stored fields: each forward stage serves one gradient.
 function _hand_shot_reverse(config, shot, runs, ncells, param_type)
     sums = _hand_pullback(config, shot.dc, shot.state, shot.profiles, shot.residual,
