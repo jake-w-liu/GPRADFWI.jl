@@ -342,11 +342,15 @@ end
 
 # Selected voxels as runs of consecutive cells in storage order. Column r holds
 # the first history row, the first cell and the length of run r, so that the
-# history and the gradient sums of a run use contiguous memory.
+# history and the gradient sums of a run use contiguous memory. A run has at
+# most `_R3_RUN_CELLS` cells: the threaded sweeps divide the runs between their
+# tasks, and a mask of whole grid lines (the default mask is the whole grid)
+# would otherwise form one run and leave its sums to one task.
+const _R3_RUN_CELLS = 1024
 function _r3_cell_runs(cells)
     runs = Int[]
     for (slot,cell) in pairs(cells)
-        if slot>1 && cell==cells[slot-1]+1
+        if slot>1 && cell==cells[slot-1]+1 && runs[end]<_R3_RUN_CELLS
             runs[end] += 1
         else
             push!(runs,slot,cell,1)
@@ -426,12 +430,28 @@ end
 
 @inline _r3n_chunk(t,tasks,count) = (((t-1)*count)÷tasks+1):((t*count)÷tasks)
 
+# `f(columns)` for all runs: in one call, or divided between the tasks of a
+# threaded sweep when the `selected` voxels are many enough to pay for the
+# tasks. Every run has its own history rows, so the tasks write disjoint memory.
+function _r3n_runs(f::F,tasks,nruns,selected) where {F}
+    chunks = min(tasks,nruns)
+    if chunks<2 || selected<2048tasks
+        f(1:nruns)
+    else
+        Threads.@threads :dynamic for t in 1:chunks
+            f(_r3n_chunk(t,chunks,nruns))
+        end
+    end
+    return nothing
+end
+
 function _r3n_forward!(ctx,state,plan,runs,tape,qtape,rec)
     recorder = (;points=plan.points,values=rec)
-    nvoxels = prod(ctx.g.n)
+    nvoxels,nruns = prod(ctx.g.n),size(runs,2)
+    tasks = ctx.threaded ? min(Threads.nthreads(),ctx.g.n[3]) : 1
     for n in axes(rec,1)
         _yee3_step!(ctx,state,plan.src,plan.density[n],recorder,n)
-        _r3n_record!(tape,qtape,state,runs,axes(runs,2),n,nvoxels)
+        _r3n_runs(columns -> _r3n_record!(tape,qtape,state,runs,columns,n,nvoxels),tasks,nruns,size(tape,1))
     end
     return nothing
 end
@@ -446,7 +466,8 @@ function _r3n_reverse!(ctx,d,transpose,plan,runs,sens,tape,qtape,rec,nt)
     tasks = ctx.threaded ? min(Threads.nthreads(),nz) : 1
     for n in nt:-1:1
         _r3n_inject!(d,plan,rec,n,true)
-        _r3n_hold_poles!(qtape,d.Q,runs,1:nruns,n,nvoxels)
+        isempty(axes(qtape,3)) ||
+            _r3n_runs(columns -> _r3n_hold_poles!(qtape,d.Q,runs,columns,n,nvoxels),tasks,nruns,size(tape,1))
         if tasks==1
             _flush_subnormals() do
                 _r3n_esweeps!(d,te,w,dc,profiles,g,1:nz)
@@ -769,8 +790,12 @@ samples may appear in any order and may be repeated.
 
 Forward and transpose kernels execute on the selected backend. Without a
 backend, the forward and reverse sweeps run as native loops over the interior
-and the CPML strips, on several threads when Julia has them, and return the
-gradient of the kernels bit for bit. Host arrays carry the returned gradient.
+and the CPML strips, on several threads when Julia has them. They perform the
+operations of the kernels in the same order and flush subnormal numbers to
+zero, so they return the gradient of the kernels bit for bit as long as no
+field value is subnormal, and to rounding error otherwise (the field ahead of
+a wavefront decays through the subnormal range, in Float32 already on a grid
+of 44 x 40 x 36 cells). Host arrays carry the returned gradient.
 The time history stores three electric samples per
 selected voxel per time level, plus three polarization samples per requested
 pole for strength/time derivatives. `stats` reports both tape payloads.

@@ -52,5 +52,7 @@ include("hand_adjoint3d_problems.jl")
     @test value(four, "threads") == "threads 4"
     @test value(one, "misfit") == value(four, "misfit")
     @test value(one, "gradient") == value(four, "gradient")
+    @test value(one, "full misfit") == value(four, "full misfit")
+    @test value(one, "full gradient") == value(four, "full gradient")
     @test value(one, "flushed threads") == value(four, "flushed threads") == "flushed threads 0"
 end
