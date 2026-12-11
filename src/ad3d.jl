@@ -116,7 +116,8 @@ start of every segment only, and the reverse sweep recomputes one segment at a
 time to obtain the states at the starts of its blocks. Every time step is then
 computed three times, and `nt/segment_size + segment_size/block_size` states
 are held instead of `nt/block_size`. Both schedules return the same gradient
-bit for bit.
+bit for bit. The misfit is added up block by block, so its last bits depend on
+`block_size`.
 
 By default the two levels are used with the block and segment lengths of least
 memory, `round(cbrt(nt/5))` steps and about `sqrt(nt*block_size)` steps, for
