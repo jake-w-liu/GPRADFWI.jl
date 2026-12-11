@@ -45,6 +45,17 @@ import KernelAbstractions
             @test g[k] ≈ (value(plus)-value(minus))/(2h) rtol=2e-6
         end
     end
+    # A relaxation time whose square underflows is still positive. The scheme then treats
+    # the pole as instantaneous, and the derivative with respect to that time is zero and
+    # not 0*Inf. The other three gradients are those of the same model.
+    for tiny in (1e-200,5e-324)
+        fast = map(copy,m)
+        fast[3][mask] .= tiny
+        g = debye_gradient(c,d,w,fast...,mask; block_size=12).gradient
+        @test all(iszero,g.tau)
+        @test all(a -> all(isfinite,a),(g.eps_inf,g.deps,g.sigma))
+        @test g.eps_inf ≈ checkpointed_gradient(fast[1][mask],c,d,w,fast...,mask; block_size=12).gradient rtol=1e-12
+    end
 end
 
 @testset "Profiled conductivity, trainable support and held-out traces" begin

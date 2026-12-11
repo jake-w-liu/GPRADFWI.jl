@@ -41,9 +41,12 @@ end
 # the gain sign. Compose full substeps h=tau and one fractional remainder.
 # Their exact product needs no additional field update, storage, or time loop.
 @inline function _stiff_debye_retention(dt, tau)
+    # (1/3)^679 already underflows to zero in Float64. The test comes before the
+    # quotient: a reverse-mode derivative of this branch with respect to tau is then
+    # zero, and not the product of zero with dt/tau^2, which is infinite once tau^2
+    # underflows (tau below about 1e-162 s).
+    dt >= 679tau && return 0.0
     ratio = dt/tau
-    # (1/3)^679 already underflows to zero in Float64.
-    ratio >= 679 && return 0.0
     full = floor(Int,ratio)
     fraction = ratio - full
     return (1/3)^full * ((2-fraction)/(2+fraction))
