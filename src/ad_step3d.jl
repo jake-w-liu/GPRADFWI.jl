@@ -330,14 +330,15 @@ end
 
 # ---- step and block ------------------------------------------------------------------
 
-# The window: the bounding box of the selected anchors, or `nothing`.
-function _ad3_window(grid::YeeGrid3D, mask)
+# The window: the bounding box of the selected anchors, given as the linear indices of
+# `_r3_mask_cells`, which checks the mask and copies a device mask to the host.
+function _ad3_window(grid::YeeGrid3D, cells::AbstractVector{<:Integer})
     ilo = jlo = klo = typemax(Int)
     ihi = jhi = khi = typemin(Int)
-    @inbounds for k in 1:grid.nz, j in 1:grid.ny, i in 1:grid.nx
-        if mask[i, j, k]
-            ilo, ihi, jlo, jhi, klo, khi = min(ilo, i), max(ihi, i), min(jlo, j), max(jhi, j), min(klo, k), max(khi, k)
-        end
+    index = CartesianIndices(size(grid))
+    for c in cells
+        i, j, k = Tuple(index[c])
+        ilo, ihi, jlo, jhi, klo, khi = min(ilo, i), max(ihi, i), min(jlo, j), max(jhi, j), min(klo, k), max(khi, k)
     end
     ilo > ihi && return nothing
     nx, ny = ihi - ilo + 1, jhi - jlo + 1

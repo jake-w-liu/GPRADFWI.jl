@@ -16,8 +16,8 @@ multiple of `block_size`, the schedule has the two levels of `ad_gradient3d`:
 one state is kept per segment, and the block starts of one segment at a time
 are recomputed from it. `record_bytes_per_step` is what the reverse sweep
 keeps for one time step. Its default is one state, the count of an adjoint
-that stores every state. The record of the reverse-mode gradient is several
-states per step and is measured by `benchmark_ad3d.jl`. Coefficients,
+that stores every state. The reverse-mode gradient of the package keeps
+`8*3*(2 + poles)` bytes per window voxel and step (`ad_gradient3d`). Coefficients,
 allocator overhead, padding for ghost cells and optimizer state are outside
 the trajectory count.
 
@@ -110,7 +110,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
                              _ad3_schedule(nt, nothing, nothing, _ad3_state_bytes(grid, npoles), 8 * 3 * (2 + npoles) * 51 * 41 * 41))
         values = estimate_3d_resources((200,170,170), nt; poles=npoles, npml=10,
             block_size=block, segment_size=segment, shots=5, receivers=44*17, active_shots=active,
-            parameters=2*51*41*41, partitions=(2,2,2))
+            parameters=2*51*41*41, partitions=(2,2,2), record_bytes_per_step=8 * 3 * (2 + npoles) * 51 * 41 * 41)
         for (metric, count) in pairs(values)
             println(join((200,170,170,nt,npoles,active,5,44*17,2*51*41*41,10,
                           block,something(segment, nt),2,2,2,8,metric,count), ','))

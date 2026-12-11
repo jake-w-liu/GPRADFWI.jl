@@ -84,9 +84,13 @@ using Test, LinearAlgebra, GPRADFWI
         # The memory bound of a shot before it runs equals the bound from its statistics.
         for r in (plain,nested)
             R = r.stats.record_bytes ÷ r.stats.block_size
-            @test GPRADFWI._ad3_shot_bytes(r.stats) ==
-                  GPRADFWI._ad3_shot_bytes(length(wave),block,r === plain ? nothing : segment,r.stats.state_bytes,R)
+            K = GPRADFWI._ad3_shadow_bytes(grid,length(model.strengths),true)
+            @test GPRADFWI._ad3_shot_bytes(r.stats,K) ==
+                  GPRADFWI._ad3_shot_bytes(length(wave),block,r === plain ? nothing : segment,r.stats.state_bytes,R,K)
         end
+        # A mask of another size or element type is rejected before any voxel is read.
+        @test_throws DimensionMismatch ad_gradient3d(grid,model,source,rx,wave,obs;mask=falses(3,3,3))
+        @test_throws ArgumentError ad_gradient3d(grid,model,source,rx,wave,obs;mask=Int.(mask))
     end
     @test_throws ArgumentError ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=3,segment_size=0)
     @test_throws ArgumentError ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=3,segment_size=7)

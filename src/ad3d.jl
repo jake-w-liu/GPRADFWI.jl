@@ -141,8 +141,9 @@ function ad_gradient3d(grid::YeeGrid3D, model::DebyeModel3D, source::YeePoint3D,
                        block_size::Union{Nothing,Integer}=nothing,
                        segment_size::Union{Nothing,Integer}=nothing)
     npoles = length(model.strengths)
+    window = _ad3_window(grid,_r3_mask_cells(grid,mask))
     block,segment = _ad3_schedule(length(waveform),block_size,segment_size,_ad3_state_bytes(grid,npoles),
-                                  _ad3_record_step_bytes(_ad3_window(grid,mask),npoles,pole_gradients))
+                                  _ad3_record_step_bytes(window,npoles,pole_gradients))
     return _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,pole_gradients,
                          block,nothing,1.,0.;segment_size=segment)
 end
@@ -168,7 +169,7 @@ function _ad3_state_bytes(grid::YeeGrid3D,npoles)
     n,p = size(grid),grid.npml
     cells = prod(n)
     strips = sum(a -> 4*2p[a]*(cells ÷ n[a]),1:3)
-    return sizeof(Float64)*Base.checked_add(Base.checked_mul(6 + 3npoles,cells),strips)
+    return Base.checked_mul(sizeof(Float64),Base.checked_add(Base.checked_mul(6 + 3npoles,cells),strips))
 end
 
 # Wavefield, block-boundary copies and shadow arrays of one Enzyme shot
@@ -257,7 +258,7 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
     state_bytes = sum(group -> sum(sizeof,group), state)
     # Only the coefficients of the window, the bounding box of the selected anchors,
     # are differentiated; the record of one block holds what their derivative needs.
-    window = _ad3_window(grid,mask)
+    window = _ad3_window(grid,cells)
     copyto!(fixed.ca,amp.ca); copyto!(fixed.cb,amp.cb); copyto!(fixed.cp,amp.cp)
     pole_gradients && _copy_arrays!(fixed.pol,pol)
     span_record = isnothing(window) ? 0 : 3*window.cells*span
@@ -325,21 +326,29 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
     return (; misfit,gradient,stats)
 end
 
-# Largest memory of one Enzyme shot: the states held, the working state with its
-# shadow and the shadow coefficients (three states), and the record of one block.
-_ad3_shot_bytes(stats) =
-    Base.checked_add(Base.checked_mul(stats.checkpoints + 3,stats.state_bytes),stats.record_bytes)
+# Largest memory of one Enzyme shot: the states held, the working state and its shadow,
+# the arrays of `_ad3_shadow_bytes`, and the record of one block.
+_ad3_shot_bytes(stats,shadow_bytes) =
+    Base.checked_add(Base.checked_mul(stats.checkpoints + 2,stats.state_bytes),shadow_bytes,stats.record_bytes)
 
 # The same bound before the shot runs, from its schedule: blocks of `block`
 # steps in segments of `segment` steps (nothing for one level), with the record
 # of R bytes per step.
-function _ad3_shot_bytes(nt,block,segment,state_bytes,record_step_bytes)
+function _ad3_shot_bytes(nt,block,segment,state_bytes,record_step_bytes,shadow_bytes)
     span = min(block,nt)
     nblocks = cld(nt,span)
     per = isnothing(segment) ? nblocks : min(segment ÷ span,nblocks)
     held = cld(nblocks,per)-1 + per-1
-    return Base.checked_add(Base.checked_mul(held + 3,state_bytes),Base.checked_mul(record_step_bytes,span))
+    return Base.checked_add(Base.checked_mul(held + 2,state_bytes),shadow_bytes,
+                            Base.checked_mul(record_step_bytes,span))
 end
+
+# Shadows and constant copies of the differentiated coefficients (ca, cb and one cp per
+# pole on every voxel, with pole gradients also c1, c0 and c2 per pole), and the three row
+# buffers of `_ad3_workspace` with their shadows.
+_ad3_shadow_bytes(grid::YeeGrid3D,npoles,poles::Bool) =
+    Base.checked_add(Base.checked_mul(2*sizeof(Float64)*(2 + npoles + 3npoles*poles),prod(size(grid))),
+                     6*sizeof(Float64)*grid.nx)
 
 # Run `shot(k)` for every index in `active` and return the results in a vector of length `ns`.
 # With several threads the shots run concurrently, but only while the collector is paused: a collection

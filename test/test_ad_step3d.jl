@@ -44,7 +44,7 @@ end
         current = G._yee3_density(q.wave, prod(q.grid.spacing), Float64)
         amp, pol = (; ctx.dc.ca, ctx.dc.cb, ctx.dc.cp), (; ctx.dc.c1, ctx.dc.c0, ctx.dc.c2)
         fixed = (; map(copy, amp)..., pol=poles ? map(copy, pol) : nothing)
-        window = G._ad3_window(q.grid, q.mask)
+        window = G._ad3_window(q.grid, G._r3_mask_cells(q.grid, q.mask))
         nt, len = length(current), 3 * window.cells * length(current)
         record = (; e=zeros(len), f=zeros(len), q=zeros(len * np), n=zeros(poles ? len : 0))
         rows = (; buffer=zeros(dims[1]), work=zeros(dims[1]), old=zeros(dims[1]))
@@ -76,7 +76,7 @@ end
                     foreach(check, ad.gradient.relaxation_times, hand.gradient.relaxation_times)
                 end
                 @test ad.misfit ≈ hand.misfit rtol=1e-12
-                w = G._ad3_window(q.grid, q.mask)
+                w = G._ad3_window(q.grid, G._r3_mask_cells(q.grid, q.mask))
                 @test ad.stats.record_bytes == 8 * 3 * (2 + np + poles) * w.cells * ad.stats.block_size
             end
         end

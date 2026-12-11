@@ -926,7 +926,8 @@ The material mode also returns the final packed physical `gradient` and
 
 With `gradient_backend=:enzyme`, `block_size` and `segment_size` set the
 schedule of the reverse sweep as in [`ad_gradient3d`](@ref). By default each
-shot uses the two-level schedule of least memory for its own `nt`. The shots
+shot uses the schedule of `ad_gradient3d` for its own `nt`: one sweep when its
+record fits in 256 MiB, otherwise one level of blocks. The shots
 of one gradient run concurrently when Julia has several threads. Start Julia
 with `--threads=1,N` for this: with more than one default thread, Enzyme
 generates atomic updates that about double the time of every shot.
@@ -1045,8 +1046,11 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     zero_poles = map(_ -> 0.0,strengths)
     current = Ref((gradient=Float64[],strengths=zero_poles,times=zero_poles))
     ad_state_bytes = Ref(0)
-    # Record bytes per step of an Enzyme shot (`ad_step3d.jl`); the window is that of the mask.
-    ad_record_bytes = _ad3_record_step_bytes(_ad3_window(grid,mask),length(initial.strengths),fit_poles)
+    # Record bytes per step of an Enzyme shot (`ad_step3d.jl`), whose window is that of the
+    # selected cells, and the bytes of its shadows, coefficient copies and row buffers.
+    ad_record_bytes = gradient_backend === :enzyme ?
+        _ad3_record_step_bytes(_ad3_window(grid,cells),length(initial.strengths),fit_poles) : 0
+    ad_shadow_bytes = _ad3_shadow_bytes(grid,length(initial.strengths),fit_poles)
     # Variants of the Enzyme shot already compiled in this inversion (`_concurrent_enzyme_shots`).
     compiled_variants = Set{Any}()
     strength_history, tau_history = typeof(zero_poles)[], typeof(zero_poles)[]
@@ -1107,7 +1111,8 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
         # Shots with and without stored seeds use differently compiled Enzyme code.
         shot_memory(k)=_ad3_shot_bytes(length(waveforms[k]),
                                        _ad3_schedule(length(waveforms[k]),block_size,segment_size,ad_state_bytes[],
-                                                     ad_record_bytes)...,ad_state_bytes[],ad_record_bytes)
+                                                     ad_record_bytes)...,ad_state_bytes[],ad_record_bytes,
+                                       ad_shadow_bytes)
         enzyme_out = use_enzyme ? _concurrent_enzyme_shots(enzyme_shot,findall(!iszero,shot_weights),ns;
                                                            variant=k -> isnothing(seed_cache[k]),bytes=shot_memory,
                                                            compiled=compiled_variants) : nothing

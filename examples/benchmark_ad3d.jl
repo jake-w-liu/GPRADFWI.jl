@@ -193,7 +193,7 @@ function ad3d_trial(scale,method)
     # `two_level` is the default schedule of the package (one sweep, or one level of blocks).
     np = length(p.m.strengths)
     default = GPRADFWI._ad3_schedule(nt,nothing,nothing,GPRADFWI._ad3_state_bytes(p.g,np),
-                                     GPRADFWI._ad3_record_step_bytes(GPRADFWI._ad3_window(p.g,p.mask),np,poles))
+                                     GPRADFWI._ad3_record_step_bytes(GPRADFWI._ad3_window(p.g,GPRADFWI._r3_mask_cells(p.g,p.mask)),np,poles))
     block,segment = name == "two_level" ? default :
                     !isnothing(levels) ? (parse(Int,levels[1]),parse(Int,levels[2])) :
                     name == "checkpointed" ? (ceil(Int,sqrt(nt)),nothing) :
