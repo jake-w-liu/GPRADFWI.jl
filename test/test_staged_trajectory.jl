@@ -20,3 +20,25 @@ using GPRADFWI, Test
     trajectory = sizeof(Float64)*3count(mask)*(length(wave)+1)
     @test staged_bytes - recomputed_bytes < trajectory ÷ 2
 end
+
+module StagedBufferAccountingTests
+using Test, GPRADFWI
+import KernelAbstractions as KA
+
+# Host-only storage with a separate transfer buffer, as on an accelerator.
+struct SeparateTraceBackend <: KA.Backend end
+KA.zeros(::SeparateTraceBackend,::Type{T},dims...) where T = zeros(T,dims...)
+KA.allocate(::SeparateTraceBackend,::Type{T},dims::Tuple) where T = Array{T}(undef,dims)
+
+@testset "Distinct arrays in a staged shot" begin
+    shared = (;state=nothing,transpose=nothing)
+    for backend in (KA.CPU(),SeparateTraceBackend()), T in (Float32,Float64)
+        b = GPRADFWI._r3_shot_buffers(shared,backend,T,2,1,5,10)
+        payload = Base.IdSet{Any}()
+        for a in (b.tape,b.qtape,b.trace,b.host_trace,b.residual)
+            push!(payload,a)
+        end
+        @test GPRADFWI._r3_shot_buffer_bytes(backend,T,2,1,5,10) == sum(sizeof,payload)
+    end
+end
+end

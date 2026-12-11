@@ -633,8 +633,11 @@ function _r3_shot_buffers(shared,backend,T,nc,np_grad,nt,trace_length)
     return (;shared.state,tape,qtape,shared.transpose,trace,host_trace,residual,seed=Ref((0,0.0,0.0)))
 end
 
-_r3_shot_buffer_bytes(T,nc,np_grad,nt,trace_length) =
-    sizeof(T)*(3nc*(nt+1)*(1+np_grad)+trace_length)+(T===Float64 ? 0 : 8trace_length)
+function _r3_shot_buffer_bytes(backend,T,nc,np_grad,nt,trace_length)
+    tape = sizeof(T)*3nc*(nt+1)*(1+np_grad)
+    trace = sizeof(T)*trace_length
+    return tape + trace + (backend isa KA.CPU ? 0 : trace) + (T===Float64 ? 0 : 8trace_length)
+end
 
 # Split a survey weight around each waveform residual using an exact binary
 # scale. This keeps a weighted loss representable even when r² alone is not.
@@ -1013,7 +1016,7 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     np_fit = adjoint_cells>0 ? length(strengths) : 0
     shared = _r3_shared_workspace(grid,bk,length(initial.strengths),precision,adjoint_cells,np_fit,
                                   Val(isnothing(backend)))
-    kept_bytes = sum(shot_weights[k]>0 ? _r3_shot_buffer_bytes(precision,adjoint_cells,np_fit,
+    kept_bytes = sum(shot_weights[k]>0 ? _r3_shot_buffer_bytes(bk,precision,adjoint_cells,np_fit,
                      length(waveforms[k]),length(plans[k].observed)) : 0 for k in 1:ns)
     keep = gradient_backend===:adjoint && adjoint_cells>0 && kept_bytes<=keep_forward_bytes
     shot_buffers = keep ? [shot_weights[k]>0 ? _r3_shot_buffers(shared,bk,precision,adjoint_cells,np_fit,
