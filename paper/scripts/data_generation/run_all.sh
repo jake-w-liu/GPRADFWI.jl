@@ -27,7 +27,7 @@ jobs=(
   "exp_crosstalk.jl properties" "exp_crosstalk.jl properties_noisy"
   "exp_joint.jl unscaled" "exp_joint.jl scaled" "exp_joint.jl scaled_lambda0"
   "exp_joint.jl scaled_lambda1e2" "exp_joint.jl scaled_lambda1e6"
-  "exp_joint.jl true_poles" "exp_joint.jl true_poles_lambda0"
+  "exp_joint.jl true_poles" "exp_joint.jl true_poles_lambda0" "exp_joint.jl true_model_sigma"
   "exp_convergence.jl 300 primary 0" "exp_convergence.jl 300 primary 0.1" "exp_convergence.jl 300 primary 10"
   "exp_convergence.jl 300 two_targets" "exp_convergence.jl 300 window"
   "GPR_GRADIENT=adjoint exp_convergence.jl 1500 window"

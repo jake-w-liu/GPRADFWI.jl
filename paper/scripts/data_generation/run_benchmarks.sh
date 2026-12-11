@@ -12,8 +12,8 @@
 # memory) are written next to the times.
 #   bash run_benchmarks.sh [stage ...]
 # Stages of the manuscript (the default): loops blocks fine gradients split
-# scatter cylinder cylinder_blocks extruded cylinder_together (five shots at
-# once), and ad3d, which joins the 3D tables. Further stages: cache, small and
+# scatter window (exp_window_cost.jl of this folder) cylinder cylinder_blocks
+# extruded cylinder_together (five shots at once), and ad3d, which joins the 3D tables. Further stages: cache, small and
 # extruded_short. The exit status of each stage is written next to its log.
 here="$(cd "$(dirname "$0")" && pwd)"
 # GPR_PACKAGE names another checkout of the package, for example a frozen copy.
@@ -78,7 +78,7 @@ join_ad3d() {
   ' "${parts[@]}" >"$out/ad3d.csv.part" &&
     mv "$out/ad3d.csv.part" "$out/ad3d.csv"
 }
-[ "$#" -gt 0 ] || set -- loops blocks fine gradients split scatter cylinder cylinder_blocks extruded cylinder_together ad3d
+[ "$#" -gt 0 ] || set -- loops blocks fine gradients split scatter window cylinder cylinder_blocks extruded cylinder_together ad3d
 failed=0
 for stage in "$@"; do
   case "$stage" in
@@ -91,6 +91,7 @@ for stage in "$@"; do
     # One process, bound to the first processor of the list.
     cache)     GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" julia_run "$scripts/benchmark_cache.jl" "$out/cache_primary.csv" 5 4 ;;
     scatter)   GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" julia_run "$scripts/benchmark_scatter.jl" "$out/scatter_primary.csv" 9 ;;
+    window)    GPR_DATA="$data" GPR_BENCH_REPS=7 julia_run "$here/exp_window_cost.jl" ;;
     small|cylinder|cylinder_blocks|extruded_short|extruded|cylinder_together)
                julia_run "$scripts/benchmark_ad3d.jl" "$out/ad3d_$stage.csv" "$stage" ;;
     ad3d)      join_ad3d ;;

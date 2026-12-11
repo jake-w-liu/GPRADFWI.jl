@@ -55,6 +55,17 @@ function sig(x, n=3)
     return sign * whole * (isempty(frac) ? "" : "." * frac)
 end
 fixed(x, d) = @sprintf("%.*f", d, x)
+"""
+A ratio that the text derives from two values it quotes with `n` figures ("costs 4.5 forward
+solves and the hand adjoint 2.1, so that ..."): the quotient of the unrounded values, which a
+reader must also obtain from the quoted ones.
+"""
+function derived(numerator, denominator, n=2; quoted=2)
+    ratio = sig(numerator / denominator, n)
+    shown = sig(parse(Float64, sig(numerator, quoted)) / parse(Float64, sig(denominator, quoted)), n)
+    ratio == shown || error("the quoted values $(sig(numerator, quoted)) and $(sig(denominator, quoted)) give $shown, not $ratio; revise the text")
+    return ratio
+end
 
 "Format an endpoint of a closed interval without rounding into the interval."
 function fixed_bound(x, digits, mode)
@@ -429,7 +440,8 @@ from("numNoPoleMisfitLow", "numNoPoleMisfitHigh", "numNoPoleReductionMax") do
 end
 
 # ---------------------------------------------------------------- conductivity
-from("numJointContrastLong", "numJointUnscaled", "numJointScaledMatched", "numJointTruePoleLong", "numJointIterations") do
+from("numJointContrastLong", "numJointUnscaled", "numJointScaledMatched", "numJointTruePoleLong", "numJointIterations",
+     "numSigmaOnlyContrast") do
     joint(name) = only_row(table(joinpath(DATA, "joint_runs", "joint_$(name).csv")))
     main, true_pole = joint("scaled_lambda0"), joint("true_poles_lambda0")
     define("numJointContrastLong", signed(1e3 * main.est_sigma_contrast))
@@ -437,6 +449,14 @@ from("numJointContrastLong", "numJointUnscaled", "numJointScaledMatched", "numJo
     define("numJointIterations", count_text(main.iterations)); define("numJointTruePoleIterations", count_text(true_pole.iterations))
     # Section 3.5 gives both contrasts after 300 iterations.
     main.iterations == true_pole.iterations == 300 || error("the joint runs do not end after 300 iterations; revise Section 3.5")
+    # Section 3.5: with the permittivity and the pole at their true values, the cell-wise conductivity
+    # alone has the sign of the true contrast, so the residual of the permittivity image causes the drift.
+    sigma_only = joint("true_model_sigma")
+    sigma_only.iterations == 300 && sigma_only.est_eps_contrast == sigma_only.true_eps_contrast ||
+        error("the conductivity-only run is not 300 iterations with the true permittivity; revise Section 3.5")
+    sign(sigma_only.est_sigma_contrast) == sign(sigma_only.true_sigma_contrast) != sign(true_pole.est_sigma_contrast) ||
+        error("the conductivity-only run does not restore the sign of the contrast; revise Section 3.5")
+    define("numSigmaOnlyContrast", signed(1e3 * sigma_only.est_sigma_contrast))
     # The run without scaling is set against the scaled run of the same penalty weight.
     unscaled, matched = joint("unscaled"), joint("scaled")
     unscaled.lambda_sigma == matched.lambda_sigma || error("the unscaled and the scaled joint run have different penalty weights")
@@ -559,7 +579,7 @@ from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreemen
     cell_sweep, cell_blocks = single("cell_tests"), blocks("cell_tests")
     define("numBenchReps", count_text(ad.repetitions))
     define("numAdOverForward", sig(over_forward(ad), 2)); define("numHandOverForward", sig(over_forward(hand), 2))
-    define("numAdOverHand", sig(over_hand(ad), 2))
+    define("numAdOverHand", derived(over_forward(ad), over_forward(hand)))
     # Section 2.3: the record holds three values per window cell and step; the window of the
     # primary problem is its 51 x 41 unknowns.
     ad.record_bytes == 3 * 8 * ad.parameters * ad.nt || error("the record is not three values per window cell and step")
@@ -581,7 +601,12 @@ from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreemen
     speedup > 1 || error("the AD step is not faster than the forward step as it stands; revise Section 3.1")
     ad.peak_memory_rise_bytes < min(region_blocks.peak_memory_rise_bytes, region_sweep.peak_memory_rise_bytes) ||
         error("the AD step does not need less memory than the forward step as it stands; revise Section 3.1")
-    define("numStepSpeedup", sig(speedup, 2))
+    # The text gives the speed-up as about three: so do the paired times, the forward solves of
+    # Table 3 and their quoted values, which differ in the second figure.
+    words = Dict("2" => "two", "3" => "three", "4" => "four", "5" => "five")
+    sig(speedup, 1) == derived(over_forward(region_blocks), over_forward(ad), 1) ||
+        error("the speed-up does not follow from the forward solves of Table 3; revise Section 3.1")
+    define("numStepSpeedup", words[sig(speedup, 1)])
     # Section 3.1: tests in the loop body enlarge the record.
     values_per_cell_step(cell_sweep) > values_per_cell_step(region_sweep) ||
         error("the cell-test record is not larger than the region-loop record; revise Section 3.1")
@@ -620,8 +645,24 @@ from("numFineGrid", "numFineSteps", "numFineBlock", "numFineAdOverForward", "num
     define("numFineGrid", "\$$(round(Int, ad.nx))\\times$(round(Int, ad.ny))\$"); define("numFineSteps", count_text(ad.nt))
     ad.block_size < ad.nt || error("the fine-grid gradient is one sweep; revise Section 3.1")
     define("numFineBlock", count_text(ad.block_size))
-    define("numFineAdOverForward", sig(over_forward(ad), 2)); define("numFineAdOverHand", sig(over_hand(ad), 2))
+    define("numFineAdOverForward", sig(over_forward(ad), 2)); define("numFineAdOverHand", derived(over_forward(ad), over_forward(hand)))
     define("numFineHandOverForward", sig(over_forward(hand), 2))
+end
+# The primary problem with a window over its whole subsurface (scripts/data_generation/exp_window_cost.jl):
+# both gradients, timed in turn with the forward solve as for Table 3.
+subsurface_window() = timed(row(table(joinpath(BENCH, "window_cost_primary.csv")), :window, "whole_subsurface"))
+from("numSubsurfaceShare", "numSubsurfaceBlock", "numSubsurfaceAdOverForward", "numSubsurfaceHandOverForward") do
+    t = table(joinpath(BENCH, "window_cost_primary.csv"))
+    small, whole = timed(row(t, :window, "inversion_window")), subsurface_window()
+    # Section 3.1: the window of Table 3 is one sweep; the whole subsurface needs blocks.
+    small.cells == 2091 && small.block_size == small.nt && whole.block_size < whole.nt ||
+        error("the window table does not set the inversion window against blocks over the subsurface; revise Section 3.1")
+    max(small.gradient_relative_difference, whole.gradient_relative_difference) < 1e-12 ||
+        error("the two gradients of the window table differ; revise Section 3.1")
+    define("numSubsurfaceShare", count_text(100 * whole.grid_share)); define("numSubsurfaceBlock", count_text(whole.block_size))
+    define("numSubsurfaceAdOverForward", sig(whole.paired_ad_over_forward, 2))
+    define("numSubsurfaceHandOverForward", sig(whole.paired_hand_over_forward, 2))
+    # The text gives the two costs and no ratio; their ratio lies in the range of the Abstract (below).
 end
 from("numFdAgreement", "numHostMemoryGB") do
     t = table(joinpath(BENCH, "gradients_primary.csv"))
@@ -658,13 +699,12 @@ from("numBlockModel", "numBlockBest", "numBlockBestMB", "numBlockBestOverForward
     define("numRunDifference", pct_up(100 * difference))
 end
 # The two passes of each gradient (examples/benchmark_split.jl).
-from("numSplitAdForward", "numSplitAdReverse", "numSplitHandForward", "numSplitHandReverse", "numSplitReverseRatio") do
+from("numSplitAdForward", "numSplitAdReverse", "numSplitHandForward", "numSplitHandReverse") do
     t = table(joinpath(BENCH, "split_primary.csv"))
     part(name) = timed(row(t, :part, name))
     adf, adr, hf, hr = part("ad_forward"), part("ad_reverse"), part("hand_forward"), part("hand_reverse")
     define("numSplitAdForward", sig(adf.paired_over_forward, 2)); define("numSplitAdReverse", sig(adr.paired_over_forward, 2))
     define("numSplitHandForward", sig(hf.paired_over_forward, 2)); define("numSplitHandReverse", sig(hr.paired_over_forward, 2))
-    define("numSplitReverseRatio", sig(adr.paired_over_forward / hr.paired_over_forward, 2))
     # Section 3.1 places most of the remaining factor in the reverse sweep.
     adr.paired_over_forward - hr.paired_over_forward > adf.paired_over_forward - hf.paired_over_forward ||
         error("the reverse sweep does not carry most of the remaining factor; revise Section 3.1")
@@ -713,7 +753,7 @@ from("numThreeDAdOverForward", "numThreeDHandOverForward", "numThreeDAdOverHand"
     c = ad3d_rows(ad3d(), "cylinder")
     forward, hand, ad, poles = timed(c["forward"]), timed(c["hand_adjoint"]), timed(c["two_level"]), timed(c["two_level_poles"])
     define("numThreeDAdOverForward", sig(over_forward(ad), 2)); define("numThreeDHandOverForward", sig(over_forward(hand), 2))
-    define("numThreeDAdOverHand", sig(over_hand(ad), 2))
+    define("numThreeDAdOverHand", derived(over_forward(ad), over_forward(hand)))
     define("numThreeDAgreement", power(max(ad.eps_gradient_relative_l2, ad.sigma_gradient_relative_l2, 1e-16)))
     # Section 4.1 and the response: the gradient with respect to all four properties costs about as
     # much as that with respect to two (both numbers are given; they differ by less than a tenth).
@@ -777,6 +817,9 @@ from("numRefSteps", "numRefRecordMB", "numRefBlock", "numRefMemoryGB", "numRefAd
      "numRefAdOverHand", "numCostRowsExtruded"; partial_benchmark=true) do
     e = ad3d_rows(ad3d(), "extruded")
     forward, hand, ad = timed(e["forward"]), timed(e["hand_adjoint"]), timed(e["two_level"])
+    # Single runs: the forward solves of a row are the ratio of its time to that of the forward
+    # solve of the table, so that Table 5, the minutes in the text and the ratio agree.
+    single(r) = r.minimum_seconds / forward.minimum_seconds
     R = ad.record_bytes / ad.block_size
     # Section 3.6 and the response: nine values per cell of the 51 x 41 x 41 window of the 200 x 170 x 170 grid.
     all(r -> r.repeats == 1, (forward, hand, ad)) || error("the rows of the extruded grid are not single runs; revise Table 5")
@@ -785,13 +828,15 @@ from("numRefSteps", "numRefRecordMB", "numRefBlock", "numRefMemoryGB", "numRefAd
     define("numRefSteps", count_text(ad.nt)); define("numRefRecordMB", sig(R / 1e6, 2))
     define("numRefBlock", count_text(ad.block_size)); define("numRefMemoryGB", gigabytes(ad.peak_memory_rise_bytes))
     define("numRefAdMinutes", sig(ad.minimum_seconds / 60, 2)); define("numRefHandMinutes", sig(hand.minimum_seconds / 60, 2))
-    define("numRefHand", gigabytes(hand.peak_memory_rise_bytes)); define("numRefAdOverHand", sig(over_hand(ad), 2))
+    # Section 3.6 derives the ratio from the minutes that it quotes.
+    define("numRefHand", gigabytes(hand.peak_memory_rise_bytes))
+    define("numRefAdOverHand", derived(ad.minimum_seconds / 60, hand.minimum_seconds / 60))
     # The Discussion says that the record no longer limits this grid: one shot takes a small part of the workstation.
     memory = first(table(joinpath(BENCH, "gradients_primary.csv")).host_physical_bytes)
     ad.peak_memory_rise_bytes < 0.2 * memory ||
         error("one AD shot of the extruded grid takes a fifth of the workstation or more; revise Section 4.1")
     grid = "\$200\\times170\\times170\$"
-    line(name, r; solves=sig(over_forward(r), 2)) = "$grid & $name & $(count_text(r.minimum_seconds)) & $solves & $(gigabytes(r.peak_memory_rise_bytes)) \\\\"
+    line(name, r; solves=sig(single(r), 2)) = "$grid & $name & $(count_text(r.minimum_seconds)) & $solves & $(gigabytes(r.peak_memory_rise_bytes)) \\\\"
     define("numCostRowsExtruded", join([
         line("Forward solve", forward; solves="1"),
         line("Hand adjoint", hand),
@@ -810,10 +855,18 @@ end
 # 2D primary and fine grids and the 3D cylinder and extruded grids.
 from("numRatioLow", "numRatioHigh", "numAdForwardLow", "numAdForwardHigh"; partial_benchmark=true) do
     two = table(joinpath(BENCH, "loops_primary.csv")); fine = table(joinpath(BENCH, "loops_fine.csv")); t = ad3d()
-    window(u) = at(u, first(findall(i -> u.loops[i] == "window" && u.mode[i] == "ad", eachindex(u.mode))))
-    level(scale) = ad3d_rows(t, scale)["two_level"]
-    gradients = [window(two), window(fine), level("cylinder"), level("extruded")]
-    ratios, forwards = over_hand.(gradients), over_forward.(gradients)
+    first_row(u, loops, mode) = at(u, first(findall(i -> u.loops[i] == loops && u.mode[i] == mode, eachindex(u.mode))))
+    cylinder, extruded = ad3d_rows(t, "cylinder"), ad3d_rows(t, "extruded")
+    single(r) = r.minimum_seconds / extruded["forward"].minimum_seconds
+    # The forward solves of the AD gradient and of the hand adjoint on each grid, as quoted for it.
+    pairs = [(over_forward(first_row(u, "window", "ad")), over_forward(first_row(u, "regions", "hand"))) for u in (two, fine)]
+    push!(pairs, (over_forward(cylinder["two_level"]), over_forward(cylinder["hand_adjoint"])))
+    push!(pairs, (single(extruded["two_level"]), single(extruded["hand_adjoint"])))
+    whole = subsurface_window()
+    push!(pairs, (whole.paired_ad_over_forward, whole.paired_hand_over_forward))
+    ratios = [a / h for (a, h) in pairs]
+    # The Discussion gives the forward solves of the AD gradient for the inversion windows of the grids.
+    forwards = first.(pairs[1:4])
     # The Discussion calls the AD gradient about twice as expensive as the hand adjoint.
     all(r -> 1.5 <= r <= 2.6, ratios) || error("the AD gradient is not about twice the hand adjoint on every grid ($ratios); revise the Discussion")
     define("numRatioLow", sig(minimum(ratios), 2)); define("numRatioHigh", sig(maximum(ratios), 2))

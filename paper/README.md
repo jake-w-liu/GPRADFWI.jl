@@ -7,7 +7,7 @@ in dispersive media: measured cost and synthetic tests in 2D and 3D*
 
 | Path | Content |
 |---|---|
-| `scripts/data_generation/` | The experiments (`exp_*.jl`) and three launchers: `run_all.sh` (2D inversions, gradient checks and the band of the noise), `run_3d.sh` (3D inversions and GPU fits) and `run_benchmarks.sh` (timing and memory tables). |
+| `scripts/data_generation/` | The experiments (`exp_*.jl`) and three launchers: `run_all.sh` (2D inversions, gradient checks and the band of the noise), `run_3d.sh` (3D inversions and GPU fits) and `run_benchmarks.sh` (timing and memory tables; its stage `window` runs `exp_window_cost.jl`, the two gradients for the inversion window and for the whole subsurface). |
 | `scripts/plotting/` | The figure scripts (Julia with PlotlySupply, with their own environment). |
 | `scripts/numbers.jl` | Every number quoted in the article, written as LaTeX macros. |
 | `data.zip` | The tables that the experiments and benchmarks wrote for the article (without the run logs); `data/previous` holds the 3D timing rows of the package before its AD step (commit 3dc07fc), which the article compares. |
