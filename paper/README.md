@@ -26,8 +26,11 @@ julia +1.13.5 scripts/numbers.jl                                           # the
 bash scripts/data_generation/run_all.sh 12   # the 2D inversions, twelve at a time (many hours)
 julia +1.13.5 --project=scripts/data_generation/gpu -e 'using Pkg; Pkg.instantiate()'   # the package and CUDA.jl
 bash scripts/data_generation/run_3d.sh       # 3D inversions and fits; the GPU runs use scripts/data_generation/gpu
-GPR_BENCH_CPUS=0,1,2,3,4 bash scripts/data_generation/run_benchmarks.sh   # timing and memory tables
-GPR_PACKAGE=<checkout of 3dc07fc> GPR_DATA=data/previous bash scripts/data_generation/run_benchmarks.sh cylinder cylinder_blocks
+GPR_BENCH_REPEATS=5 GPR_BENCH_CPUS=0,1,2,3,4 bash scripts/data_generation/run_benchmarks.sh   # timing and memory tables
+# The 3D rows of the package before its AD step: the benchmark scripts of this commit measure a checkout of 3dc07fc.
+export GPR_PACKAGE=<checkout of 3dc07fc> GPR_BENCH_SCRIPTS="$PWD/../examples" GPR_DATA=data/previous
+GPR_BENCH_REPEATS=3 bash scripts/data_generation/run_benchmarks.sh cylinder
+GPR_BENCH_REPEATS=1 bash scripts/data_generation/run_benchmarks.sh cylinder_blocks
 ```
 
 The scripts use the package of this repository, write the experiments to
@@ -41,8 +44,8 @@ repetitions of the ratio within one repetition (`paired_over_forward`, `paired_o
 next to the fastest and the median seconds. They record the largest number of processors
 that the rest of the machine kept busy during the timed calls of each row; the counts that do not depend on the load (steps, record
 bytes, stored states, memory) are written next to the times. No call waits for an idle
-machine; `GPR_BENCH_MAX_OTHER_LOAD=<x>` optionally repeats a call during which more than x
-processors were busy. The stage `cylinder_together` runs five measuring processes at once,
+machine; `GPR_BENCH_MAX_OTHER_LOAD=<x>` optionally makes each timed call wait for a quiet
+machine and repeats a call during which more than x processors were busy. The stage `cylinder_together` runs five measuring processes at once,
 so the list must name at least five logical processors; the binding is implemented for
 Windows and Linux. The figure scripts need network access at export, because
 PlotlySupply typesets the mathematics through MathJax. The tables in

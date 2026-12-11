@@ -231,9 +231,10 @@ function ad3d_trial(scale,method)
     # which it compiles at the first such workspace; the grid of a few cells has none.
     GPRADFWI.KA.zeros(GPRADFWI.KA.CPU(),Float64,2^17+1)
     GC.gc()
-    # The first full call gives the memory of the method. Every timed call waits for a quiet
-    # machine and is repeated when other work disturbed it (`timed_quietly`). On the extruded
-    # grids the first full call is the timed one if the machine stays quiet, so it waits too.
+    # The first full call gives the memory of the method. With a limit in GPR_BENCH_MAX_OTHER_LOAD,
+    # every timed call waits for a quiet machine and is repeated when other work disturbed it
+    # (`timed_quietly`); on the extruded grids the first full call is the timed one if the machine
+    # stays quiet, so it waits too. Without a limit no call waits.
     single && wait_for_quiet()
     machine = machine_times()
     first_call = @timed with_peak_memory(() -> evaluate(p,nt,block))
@@ -332,7 +333,8 @@ function compare_ad3d(io,scales=keys(AD3D_METHODS))
         if copies == 1
             # The trial's error output goes to a file of its own, so that a crash leaves a trace.
             errlog = joinpath(get(ENV,"GPR_BENCH_LOGS",tempdir()),"ad3d_trial_$(scale)_$(base).stderr")
-            # The trial waits for a quiet machine before each of its timed calls.
+            # With a limit in GPR_BENCH_MAX_OTHER_LOAD the trial waits for a quiet machine before each
+            # of its timed calls.
             write(io,read(pipeline(setenv(worker,processor_environment());stderr=errlog),String))
         else
             # Each of the processes counts the others as other work.

@@ -699,8 +699,9 @@ function ad3d_rows(t, scale)
     keep = findall(==(scale), t.scale)
     return Dict(t.method[k] => at(t, k) for k in keep)
 end
-# The tables of the package before the AD step (examples/benchmark_ad3d.jl of commit 3dc07fc),
-# measured on the same machine (run_benchmarks.sh with GPR_DATA=data/previous).
+# The tables of the package before the AD step (commit 3dc07fc), measured on the same machine by the
+# benchmark script of the current package (run_benchmarks.sh with GPR_BENCH_SCRIPTS naming the current
+# examples and GPR_DATA=data/previous), which writes the paired-ratio columns.
 previous3d(scale) = table(joinpath(DATA, "previous", "bench", "ad3d_$scale.csv"))
 "Summary row and model table of one 3D inversion (scripts/exp_3d.jl)."
 inversion3d(label) = (only_row(table(joinpath(DATA, "inversion3d_$(label)_summary.csv"))),
