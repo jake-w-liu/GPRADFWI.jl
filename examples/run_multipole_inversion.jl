@@ -80,8 +80,9 @@ function benchmark_gradient(c, data, source, eps_bg, medium, sigma, mask)
                                   Enzyme.Const(medium), Enzyme.Const(sigma), Enzyme.Const(mask))
         return (misfit=loss, gradient=g)
     end
-    block = GPRADFWI._default_block_size(c.nt)
-    blocks() = checkpointed_gradient(x,c,data,source,eps_bg,medium,sigma,mask; block_size=block)
+    # The default schedule of the package (`checkpoint_schedule(c, mask; npoles)`).
+    block = checkpoint_schedule(c, mask; npoles=size(medium.deps,3)).block_size
+    blocks() = checkpointed_gradient(x,c,data,source,eps_bg,medium,sigma,mask)
     reference, candidate = direct(), blocks()
     gradient_error = norm(reference.gradient - candidate.gradient) / norm(reference.gradient)
     gradient_error < 1e-10 || error("checkpointed and direct AD differ by $gradient_error")

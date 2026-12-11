@@ -25,7 +25,7 @@ function split_arguments(q)
     nx, nt = q.cfg.nx, q.cfg.nt
     window = G._ad_window(q.cfg, q.mask)
     record = G._reuse_record!(nothing, 6, G._ad_window_cells(window) * nt)
-    rows = (; buffer=zeros(nx), work=zeros(nx), old=zeros(nx))
+    rows = (; buffer=zeros(nx), work=zeros(nx))
     receivers = [(q.cfg.rx_iy[r] - 1) * nx + q.cfg.rx_ix[r] - 1 for r in eachindex(q.cfg.rx_ix)]
     return (; state, dstate=map(zero, state), material, dmaterial=map(zero, material), rows, drows=map(zero, rows),
               fixed=map(copy, material), polarization, prof=G._ad_profiles(q.cfg, profiles), window, record,

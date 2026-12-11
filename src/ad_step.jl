@@ -1,5 +1,5 @@
-# ad_step.jl — the 2D single-pole time step in the form whose Enzyme reverse sweep stores
-# no field values and runs at a few forward steps per step.
+# ad_step.jl — the 2D time step (one or several Debye poles) in the form whose Enzyme
+# reverse sweep stores no field values and runs at a few forward steps per step.
 #
 # Enzyme's reverse sweep needs some values of the forward sweep. It reloads a value from
 # memory when it can prove that the memory still holds it, and otherwise stores it during
@@ -16,9 +16,9 @@
 #    Julia forms an array load (`julia.gc_loaded` on the array's memory, address space
 #    13), so that LLVM still vectorizes loops that mix it with ordinary array loads.
 # 2. Only the coefficients of the window, the bounding box of the inverted cells, are
-#    differentiated. Each window cell writes the three values that the derivative of its
-#    update needs (old field, curl, old polarization) to a record that the caller owns
-#    (`_ad_e_active!`).
+#    differentiated. Each window cell writes the values that the derivative of its update
+#    needs (old field, curl, the old polarization of each pole and, with pole gradients,
+#    the new field) to a record that the caller owns (`_ad_e_active!`).
 # 3. Every array enters the loops as its memory object and data pointer, taken once per
 #    step, so that the reverse sweep finds the addresses as values. Taken in a loop over
 #    rows, they would be stored once per row.
@@ -30,8 +30,8 @@
 #    row: read inside a kernel's outer loop, they would be read again in every cell of the
 #    reverse sweep.
 #
-# The fields are those of `_wave_step!` value for value: every expression of `fdtd.jl` is
-# evaluated in the same order. Only the sign of a zero field value in the window can
+# The fields are those of `_wave_step!` and `_multipole_step!` value for value: every
+# expression of the production step is evaluated in the same order. Only the sign of a zero field value in the window can
 # differ (`_ad_e_active!`).
 
 # ---- memory access -------------------------------------------------------------------
@@ -507,7 +507,7 @@ function _ad_arrays(state, material, rows)
               hyx1=_parts(state.psi_hyx_x1), hyx2=_parts(state.psi_hyx_x2),
               ezy1=_parts(state.psi_ezy_y1), ezy2=_parts(state.psi_ezy_y2),
               hxy1=_parts(state.psi_hxy_y1), hxy2=_parts(state.psi_hxy_y2),
-              T=_parts(rows.buffer), W=_parts(rows.work), V=haskey(rows, :old) ? _parts(rows.old) : _NO_ARRAY,
+              T=_parts(rows.buffer), W=_parts(rows.work),
               ca=_parts(material.ca), cb=_parts(material.cb), cp=_parts(material.cp),
               # With pole gradients c1 and c2 are differentiated too (kind :poles).
               c1=haskey(material, :c1) ? _parts(material.c1) : _NO_ARRAY,
@@ -680,9 +680,10 @@ end
     return nothing
 end
 
-# One step from whole arrays: `material` holds the differentiated (ca, cb, cp), `fixed`
+# One step from whole arrays: `material` holds the differentiated coefficients, `fixed`
 # their constant copies, `rows` the row buffer and the curl row of the window (length nx
-# each), and `record` the three window arrays, written from offset `slot`.
+# each), and `record` the window arrays (`e`, `q`, `p` and, with pole gradients, `n`),
+# written from offset `slot`.
 function _ad_step!(state, material, fixed, polarization, prof, config, rows, window, record,
                    slot, source_value, kind=Val(:single))
     A, C = _ad_arrays(state, material, rows), _ad_constants(fixed, polarization, prof, record)
@@ -770,8 +771,7 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     dstate = _reuse!(scratch, 1, state)
     dmaterial = _reuse!(scratch, 2, material)
     fixed = _reuse!(scratch, 3, material)
-    rows = _reuse!(scratch, 4, (; buffer=Vector{Float64}(undef, nx), work=Vector{Float64}(undef, nx),
-                                  old=Vector{Float64}(undef, nx)))
+    rows = _reuse!(scratch, 4, (; buffer=Vector{Float64}(undef, nx), work=Vector{Float64}(undef, nx)))
     drows = _reuse!(scratch, 5, rows)
     record = _reuse_record!(scratch, 6, cells * schedule.block_size, npoles, kind isa Val{:poles})
     receivers = [(config.rx_iy[r] - 1) * nx + config.rx_ix[r] - 1 for r in eachindex(config.rx_ix)]

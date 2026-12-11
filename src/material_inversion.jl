@@ -24,13 +24,13 @@ The `gradient` named tuple contains vectors in column-major mask order for
 `eps_inf`, `deps`, `tau` (derivative per second), and `sigma` (per S/m).
 Selected cells must have strictly positive strength and relaxation time.
 Non-dispersive or instantaneous cells outside the mask may remain fixed.
-Enzyme differentiates both the full ADE time step and its coefficient map.
-For under-resolved relaxation it follows the active substep branch. At a
+Enzyme differentiates the window form of the ADE time step (see below) and
+the coefficient map. For under-resolved relaxation it follows the active substep branch. At a
 substep-count transition, the two one-sided time derivatives can differ.
 The returned misfit, checkpoint schedule, and runtime counters follow
 `checkpointed_gradient`: only the coefficients of the window are
-differentiated, each window cell records its old field, curl term, old and new
-polarization, and the default `block_size` is that of
+differentiated, each window cell records its old field, curl term, old
+polarization and new field, and the default `block_size` is that of
 `checkpoint_schedule(config, mask; pole_gradients=true)`. An initially empty
 `scratch::Vector{Any}` keeps the restart, record and shadow arrays for the next call.
 """

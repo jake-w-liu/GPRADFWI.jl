@@ -53,7 +53,7 @@ fit.eps_inf_est[mask]  # fitted relative permittivity
 fit.loss_history       # initial loss and each accepted update
 ```
 
-Use `:both` to fit permittivity and conductivity together. In 3D, `param_type=:material` also fits each pole's strength and relaxation time. In 2D the CPU Enzyme gradient of a single-pole medium differentiates only the coefficients of the bounding box of the selected cells. Its reverse pass stores three values per box cell and time step and no other field values, in one sweep when that record fits in 256 MiB and otherwise in blocks of time steps that it recomputes. The multipole and four-property gradients, and the 3D gradient with two levels of blocks, recompute blocks of time steps to limit the stored wavefield history. For direct 3D gradient evaluation, use `gradient3d` for the discrete adjoint or `ad_gradient3d` for Enzyme.
+Use `:both` to fit permittivity and conductivity together. In 3D, `param_type=:material` also fits each pole's strength and relaxation time. The CPU Enzyme gradients differentiate only the coefficients of the bounding box of the selected cells. In 2D their reverse pass stores 2 + N values per box cell and time step for N poles (four for the four-property gradient `debye_gradient`) and no other field values, in one sweep when that record fits in 256 MiB and otherwise in blocks of time steps that it recomputes. The 3D gradient stores these values for each of the three electric components and chooses its blocks in the same way; a second level of blocks is available through `segment_size`. For direct 3D gradient evaluation, use `gradient3d` for the discrete adjoint or `ad_gradient3d` for Enzyme.
 
 ## Simulate a 3D shot
 

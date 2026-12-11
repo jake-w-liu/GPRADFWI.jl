@@ -188,7 +188,7 @@ end
                 w = G._ad_window(cfg, mask)
                 cells = G._ad_window_cells(w)
                 record = (; e=zeros(cells), q=zeros(cells), p=zeros(npoles * cells), n=Float64[])
-                rows = (; buffer=zeros(nx), work=zeros(nx), old=zeros(nx))
+                rows = (; buffer=zeros(nx), work=zeros(nx))
                 prof = G._ad_profiles(cfg, profiles)
                 G._flush_subnormals() do
                     for n in 1:cfg.nt
@@ -227,7 +227,7 @@ end
             w = G._ad_window(cfg, mask)
             cells = G._ad_window_cells(w)
             record = (; e=zeros(cells), q=zeros(cells), p=zeros(cells), n=zeros(cells))
-            rows = (; buffer=zeros(nx), work=zeros(nx), old=zeros(nx))
+            rows = (; buffer=zeros(nx), work=zeros(nx))
             G._flush_subnormals() do
                 for n in 1:cfg.nt
                     G._wave_step!(reference, coefficients, profiles, cfg, pb.wave[n], coefficients)
