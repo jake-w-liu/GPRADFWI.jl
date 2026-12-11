@@ -23,16 +23,17 @@ and has their default block length. Their reverse sweep stores a record of
 `2 + npoles + pole_gradients` values per cell of the window, the bounding box
 of the selected cells, at every step of a block: `record_bytes` for
 `window_cells` cells. All steps form one block when their record fits in
-256 MiB; otherwise blocks of `round(sqrt(nt*state_bytes/R))` steps, for `R`
-record bytes per step, hold the fewest bytes, `(nblocks-1)*state_bytes + record_bytes`.
+256 MiB. Otherwise the block length `round(sqrt(nt*state_bytes/R))` uses the
+continuous storage model for `R` record bytes per step. The discrete schedule
+holds `(nblocks-1)*state_bytes + record_bytes` bytes of boundaries and record.
 Neither count includes the coefficients, the shadows or Enzyme's own tape,
 which this sweep leaves empty.
 
 The method without a mask counts the blocks of Enzyme's sweep of the production
 step itself (the internal `_checkpoint_blocks`, which the tests and benchmarks use as
 the reference for the window sweep; no exported gradient runs it), whose tape holds
-about 1.8 states per step, so that the default block length `round(sqrt(nt/1.8))`
-holds the fewest.
+about 1.8 states per step. The default block length `round(sqrt(nt/1.8))`
+uses this continuous estimate.
 """
 function checkpoint_schedule(config::FDTDConfig; block_size::Int=_default_block_size(config.nt),
                              npoles::Int=1)

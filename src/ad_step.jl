@@ -728,7 +728,7 @@ end
 # ---- reverse sweep -----------------------------------------------------------------------
 
 # The default schedule sweeps all steps in one block when their record fits in this many
-# bytes, and otherwise uses the block length with the fewest bytes held.
+# bytes, and otherwise uses the block length estimated by the continuous storage model.
 const _AD_RECORD_BUDGET = 1 << 28
 
 # Record values per window cell and step: the old field, the curl term and one old

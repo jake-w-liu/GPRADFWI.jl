@@ -113,22 +113,27 @@ other value is read again (`ad_step3d.jl`). The reverse sweep differentiates one
 block of `block_size` time steps at a time, from the last block to the first,
 and keeps the record of one block.
 
-With an explicit `block_size` and `segment_size=nothing` the forward pass saves
-the electric, magnetic, polarization and CPML state at the start of every
-block, and every time step is computed twice. A `segment_size`, a multiple of
-`block_size`, adds a second level: the forward pass saves the state at the
-start of every segment only, and the reverse sweep recomputes one segment at a
-time to obtain the states at the starts of its blocks. Every time step is then
-computed three times, and `nt/segment_size + segment_size/block_size` states
-are held instead of `nt/block_size`. Both schedules return the same gradient
-bit for bit. The misfit is added up block by block, so its last bits depend on
-`block_size`.
+With an explicit `block_size` and `segment_size=nothing`, the forward pass
+stops at the start of the last block. The reverse sweep computes the steps
+of that block once and those of earlier blocks twice in total. A
+`segment_size` that is a multiple of `block_size` adds a second level. The
+forward pass stops at the start of the last segment. Within each segment, a
+second pass stops at the start of its last block. A step is thus computed
+once, twice or three times, depending on its block and segment. Both schedules
+return the same gradient bit for bit. The misfit is added up block by block,
+so its last bits depend on `block_size`.
+
+| Steps | Block size | Segment size | Checkpoints | Replayed steps |
+|------:|-----------:|-------------:|------------:|---------------:|
+| 37 | 3 | - | 12 | 36 |
+| 37 | 3 | 12 | 6 | 63 |
 
 By default all steps form one block, which saves the forward pass of the
 block boundaries, when their record fits in 256 MiB:
 `8*3*(2 + npoles + pole_gradients)` bytes per window voxel and step. Otherwise
-blocks of `round(sqrt(nt*S/R))` steps with one level, for states of `S` bytes
-and a record of `R` bytes per step, hold the fewest bytes.
+the block length is `round(sqrt(nt*S/R))` for states of `S` bytes and a
+record of `R` bytes per step. This estimate minimizes the continuous
+one-level storage model before rounding.
 
 `stats.checkpoints` counts the states held, `stats.checkpoint_bytes` their
 payload and `stats.record_bytes` the record of one block. `stats.replayed_steps`
@@ -153,7 +158,7 @@ end
 # and Enzyme stores nothing else (`ad_step3d.jl`). All steps form one block when
 # their record fits in 256 MiB, which saves the forward pass of the block
 # boundaries; otherwise blocks of round(sqrt(nt*S/R)) steps, for states of S
-# bytes, hold the fewest bytes with one level. A caller that names a block length
+# bytes, minimize the continuous one-level model before rounding. A caller that names a block length
 # chooses the levels itself.
 function _ad3_schedule(nt,block_size,segment_size,state_bytes,record_step_bytes)
     isnothing(block_size) || return Int(block_size),segment_size

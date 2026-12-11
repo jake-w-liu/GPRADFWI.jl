@@ -1,5 +1,7 @@
 using Test, LinearAlgebra, GPRADFWI
 
+include("test_ad_schedule_doc.jl")
+
 @testset "3D checkpointed Enzyme gradients" begin
     grid = YeeGrid3D(13,11,10; spacing=(0.012,0.009,0.010),npml=(2,2,1))
     dims = size(grid)
