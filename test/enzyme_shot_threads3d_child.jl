@@ -79,10 +79,11 @@ pinned = fetch(Threads.@spawn caller_pool begin
 end)
 println("caller stays unpinned ", !pinned)
 # With one default thread the pause must not wait for it: a task that holds the default thread
-# without yielding (for at most 20 s) must not delay a call from an interactive task.
+# without yielding (for at most 20 s), but reaches the safepoints that every collection needs,
+# must not delay a call from an interactive task.
 if Threads.nthreads(:default) == 1
     release = Threads.Atomic{Bool}(false)
-    blocker = Threads.@spawn :default (started = time(); while !release[] && time() - started < 20 end)
+    blocker = Threads.@spawn :default (started = time(); while !release[] && time() - started < 20; GC.safepoint(); end)
     elapsed = fetch(Threads.@spawn :interactive begin
         seconds = @elapsed GPRADFWI._concurrent_enzyme_shots(k -> k, 1:3, 3)
         release[] = true
@@ -93,5 +94,74 @@ if Threads.nthreads(:default) == 1
 else
     println("busy default thread does not delay the call true")
 end
+# Interrupts can reach the pause while it waits for a shot and again while it waits for the
+# remaining shots; the collector must stay off until every shot has ended, then run again.
+pause_table() = lock(() -> copy(GPRADFWI._GC_PAUSES), GPRADFWI._GC_PAUSE_LOCK)
+function waiter_of(task)
+    for _ in 1:1000
+        waiting = collect(task.donenotify.waitq)
+        isempty(waiting) || return first(waiting)
+        sleep(0.01)
+    end
+    error("no task waits for the first shot")
+end
+first_shot = Threads.Atomic{Int}(0)
+shot_tasks = Dict{Int,Task}()
+shot_lock = ReentrantLock()
+collected_inside = Ref(true)
+# (`compiled` skips the serial warm-up shot, so that all three shots run in the batch)
+interrupted = @async try
+    GPRADFWI._concurrent_enzyme_shots(1:3, 3; compiled=Set{Any}([nothing])) do k
+        lock(() -> shot_tasks[k] = current_task(), shot_lock)
+        k == 1 || (sleep(0.2); return k)
+        first_shot[] = 1
+        sleep(2.5)
+        collected_inside[] = collects()
+        return k
+    end
+    "no error"
+catch
+    "error"
+end
+while first_shot[] == 0
+    sleep(0.01)
+end
+first_task = lock(() -> shot_tasks[1], shot_lock)
+pause_task = waiter_of(first_task)
+schedule(pause_task, InterruptException(); error=true)
+sleep(0.5)
+waiter_of(first_task) === pause_task && schedule(pause_task, InterruptException(); error=true)
+outcome = fetch(interrupted)
+first_done = istaskdone(first_task)
+println("interrupted pause outlasts the shots ", outcome == "error" && first_done && !collected_inside[] &&
+        isempty(pause_table()) && collects())
+# An interrupt that reaches the pause while it waits for the lock of the pause table must
+# not leave the collector paused.
+paused, resume_now = Threads.Event(), Threads.Event()
+resumer = @async begin
+    thread = GPRADFWI._pause_collector()
+    notify(paused)
+    wait(resume_now)
+    GPRADFWI._resume_collector(thread)
+end
+wait(paused)
+lock(GPRADFWI._GC_PAUSE_LOCK)
+notify(resume_now)
+waits_for_lock = false
+for _ in 1:1000
+    global waits_for_lock = resumer in collect(GPRADFWI._GC_PAUSE_LOCK.cond_wait.waitq)
+    waits_for_lock && break
+    sleep(0.01)
+end
+waits_for_lock && schedule(resumer, InterruptException(); error=true)
+yield()
+unlock(GPRADFWI._GC_PAUSE_LOCK)
+raised = try
+    wait(resumer)
+    "nothing"
+catch err
+    string(typeof(err.task.exception))
+end
+println("interrupted resume ", waits_for_lock && raised == "InterruptException" && isempty(pause_table()) && collects())
 include(joinpath(@__DIR__, "flushed_threads.jl"))
 println("flushed threads ", flushed_threads())

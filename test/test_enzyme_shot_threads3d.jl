@@ -23,4 +23,8 @@
     @test occursin("collector runs after overlapping calls true", output)
     @test occursin("caller stays unpinned true", output)
     @test occursin("busy default thread does not delay the call true", output)
+    # Two interrupts of the pause leave the collector off until every shot ends; an interrupt
+    # while the pause waits for the lock of its table still resumes the collector.
+    @test occursin("interrupted pause outlasts the shots true", output)
+    @test occursin("interrupted resume true", output)
 end

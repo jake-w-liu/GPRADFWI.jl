@@ -366,7 +366,19 @@ function _pause_collector()
 end
 function _resume_collector(thread)
     Threads.threadid() == thread || error("the collector must be resumed on the thread that paused it")
-    lock(_GC_PAUSE_LOCK) do
+    # The resume must happen even when an interrupt arrives while it waits for the lock; the
+    # interrupt is raised once the collector is resumed. The critical section does not yield.
+    pending = nothing
+    while true
+        try
+            lock(_GC_PAUSE_LOCK)
+            break
+        catch err
+            err isa InterruptException || rethrow()
+            pending = err
+        end
+    end
+    try
         depth,was_enabled = _GC_PAUSES[thread]
         if depth == 1
             delete!(_GC_PAUSES,thread)
@@ -374,7 +386,10 @@ function _resume_collector(thread)
         else
             _GC_PAUSES[thread] = (depth-1,was_enabled)
         end
+    finally
+        unlock(_GC_PAUSE_LOCK)
     end
+    isnothing(pending) || throw(pending)
     return nothing
 end
 
@@ -409,6 +424,8 @@ function _concurrent_enzyme_shots(shot,active,ns;variant=Returns(nothing),bytes=
             end
             continue
         end
+        # The collection before the pause, like any collection, waits until every thread
+        # reaches a safepoint (a compiled loop without one delays it).
         GC.gc()
         # `GC.enable` acts on the thread that calls it, and a task that waits may resume on
         # another thread. The collector is therefore paused and resumed by an `@async` task,
@@ -427,8 +444,20 @@ function _concurrent_enzyme_shots(shot,active,ns;variant=Returns(nothing),bytes=
             catch err
                 (false,err)
             finally
-                foreach(task -> try wait(task) catch end,tasks)
+                # Every shot ends before the collector may run again, also when interrupts
+                # arrive meanwhile; the last of them is raised once the collector is resumed.
+                pending = nothing
+                for task in tasks
+                    while !istaskdone(task)
+                        try
+                            wait(task)
+                        catch err
+                            err isa InterruptException && (pending = err)
+                        end
+                    end
+                end
                 _resume_collector(thread)
+                isnothing(pending) || throw(pending)
             end
         end)
         completed,results = fetch(helper)
