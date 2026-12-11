@@ -8,15 +8,29 @@ _default_block_size(nt::Integer) = max(1, round(Int, sqrt(nt / 1.8)))
 
 """
     checkpoint_schedule(config; block_size, npoles=1)
+    checkpoint_schedule(config, mask; block_size)
 
 Return the storage and recomputation counts for a Debye block adjoint.
-The default `block_size` is that of [`checkpointed_gradient`](@ref).
 The step count of the last block can be smaller than `block_size`. The first
 pass stops at the start of that block. Its preceding steps are replayed once.
 `state_bytes` counts three field components, one polarization per pole and
 eight compact CPML strips. `checkpoint_bytes` is the payload of the saved block boundaries.
-It excludes the shared coefficients, adjoint workspace and Enzyme's temporary
-tape for one block. A one-block solve saves no boundary and replays no steps.
+A one-block solve saves no boundary and replays no steps.
+
+The method with a `mask` is the schedule of the single-pole
+[`checkpointed_gradient`](@ref) and has its default block length. Its reverse
+sweep stores a record of three values per cell of the window, the bounding box
+of the selected cells, at every step of a block: `record_bytes` for
+`window_cells` cells. All steps form one block when their record fits in
+256 MiB; otherwise blocks of `round(sqrt(nt*state_bytes/R))` steps, for `R`
+record bytes per step, hold the fewest bytes, `(nblocks-1)*state_bytes + record_bytes`.
+Neither count includes the coefficients, the shadows or Enzyme's own tape,
+which this sweep leaves empty.
+
+The method without a mask is the schedule of the multipole and four-property
+gradients, which differentiate the production step: Enzyme's tape for one
+block then holds about 1.8 states per step, and the default block length
+`round(sqrt(nt/1.8))` holds the fewest.
 """
 function checkpoint_schedule(config::FDTDConfig; block_size::Int=_default_block_size(config.nt),
                              npoles::Int=1)
@@ -30,6 +44,19 @@ function checkpoint_schedule(config::FDTDConfig; block_size::Int=_default_block_
     return (; block_size=steps, nblocks, checkpoints, state_bytes,
               checkpoint_bytes=Base.checked_mul(checkpoints, state_bytes),
               replayed_steps=checkpoints * steps)
+end
+
+function checkpoint_schedule(config::FDTDConfig, mask::AbstractMatrix{Bool};
+                             block_size::Union{Nothing,Int}=nothing)
+    _validate_config(config)
+    Base.require_one_based_indexing(mask)
+    size(mask) == (config.nx, config.ny) ||
+        throw(DimensionMismatch("mask must have size $((config.nx, config.ny)); got $(size(mask))"))
+    cells = _ad_window_cells(_ad_window(config, mask))
+    steps = isnothing(block_size) ? _ad_block_size(config, cells) : block_size
+    base = checkpoint_schedule(config; block_size=steps)
+    return (; base..., window_cells=cells,
+              record_bytes=Base.checked_mul(_ad_record_step_bytes(cells), base.block_size))
 end
 
 # A scalar block loss seeds the receiver residuals. The duplicated mutable
@@ -78,36 +105,39 @@ end
 Compute the receiver misfit and its masked discrete gradient for the single-pole
 Debye–CPML solver. Parameter ordering and units match `forward_misfit` for
 `:eps_inf`, `:sigma` and interleaved `:both`. Each restart contains Ez, Hx, Hy,
-the Debye polarization and every CPML memory variable. Enzyme differentiates
-the production time step and coefficient constructor. Only one block's reverse
-tape is live at a time.
+the Debye polarization and every CPML memory variable. Enzyme also differentiates
+the coefficient constructor. Only one block's record is live at a time.
 
 Return `(; misfit, gradient, schedule, stats)`. The `stats` counters record
-the payload of the allocated restart arrays and the number of augmented-forward
-steps repeated during the reverse sweep. Blocks of B steps hold nt/B saved
-states and a record of about 1.8B states, so the default block length,
-`round(Int, sqrt(config.nt/1.8))` steps, holds the fewest; larger values reduce
-boundary storage and lengthen the record. See [`checkpoint_schedule`](@ref) for
-the byte counts.
-An initially empty `scratch::Vector{Any}` keeps the restart and shadow arrays
-for the next call. The inversion drivers share one between the shots of a survey.
+the payload of the allocated restart arrays and of the window record, and the
+number of forward steps repeated during the reverse sweep.
+
+Only the coefficients of the window, the bounding box of the selected cells, are
+differentiated. Enzyme differentiates a version of the time step whose fields
+equal those of the production step and whose reverse sweep stores no field
+values: each window cell writes its old field, curl and old polarization to a
+record, and every other value is read again. See [`checkpoint_schedule`](@ref)
+for the default block length and the byte counts; `block_size = config.nt`
+sweeps all steps in one block, which saves one forward solve.
+An initially empty `scratch::Vector{Any}` keeps the restart, record and shadow
+arrays for the next call. The inversion drivers share one between the shots of a survey.
 """
 function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
                                obs::Matrix{Float64}, waveform::Vector{Float64},
                                eps_bg::Matrix{Float64}, deps::Matrix{Float64},
                                tau::Matrix{Float64}, sigma_bg::Matrix{Float64},
                                mask::BitMatrix, param_type::Symbol=:eps_inf;
-                               block_size::Int=_default_block_size(config.nt), scratch=nothing)
+                               block_size::Union{Nothing,Int}=nothing, scratch=nothing)
     _validate_objective_inputs(params_flat, config, obs, waveform, eps_bg,
                                deps, tau, sigma_bg, mask, param_type)
-    schedule = checkpoint_schedule(config; block_size)
+    schedule = checkpoint_schedule(config, mask; block_size)
     eps_inf, sigma = _unpack_material_maps(params_flat, eps_bg, sigma_bg, mask, param_type)
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
     material = (; dc.ca, dc.cb, dc.cp)
     polarization = (; dc.c1, dc.c2)
     state, profiles = _wave_workspace(config)
-    reverse_result = _checkpoint_blocks(_wave_step!, state, material, polarization, profiles,
-                                        config, waveform, obs, schedule, scratch)
+    reverse_result = _ad_sweep(state, material, polarization, profiles, config, waveform, obs,
+                               mask, schedule, scratch)
     gradient = zeros(length(params_flat))
     Enzyme.autodiff(Enzyme.Reverse, _material_pairing, Enzyme.Active,
                     Enzyme.Duplicated(params_flat, gradient), Enzyme.Const(eps_bg),

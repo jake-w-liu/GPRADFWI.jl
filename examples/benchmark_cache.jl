@@ -8,7 +8,8 @@
 #   julia --project=. examples/benchmark_cache.jl cache.csv [repetitions] [largest k of the gradient]
 # All rows are measured in one process with one computing thread, which is
 # compiled by the first call; every size is run once before it is timed. The
-# AD gradient uses region loops and the default blocks, round(sqrt(nt/1.8)) steps. With
+# AD gradient is that of the package (`checkpointed_gradient`) with its default
+# schedule, one sweep while the record of the window fits in 256 MiB. With
 # GPR_BENCH_CPU=<n> the computing thread is bound to logical processor n. Every
 # row gives the processors that the rest of the machine kept busy during its
 # timed calls, and GPR_BENCH_MAX_OTHER_LOAD=<x> repeats a timed call with more
@@ -23,7 +24,7 @@ function cache_series(path, reps, kmax_gradient)
     open(path, "w") do io
         println(io, "# The primary problem with cells divided k x k; one process with one computing thread$bound; Julia $VERSION, ",
                 "Enzyme $(pkgversion(Enzyme)), $(Sys.cpu_info()[1].model), $(Sys.KERNEL).")
-        println(io, "# working_set_bytes counts the nine arrays of a forward step in Float64; the gradient uses region loops and the default blocks of round(sqrt(nt/1.8)) steps.")
+        println(io, "# working_set_bytes counts the nine arrays of a forward step in Float64; the gradient is checkpointed_gradient with its default schedule.")
         println(io, "# other_load_processors is the largest number of processors that the rest of the machine kept busy during a timed call of the row.")
         println(io, "k,nx,ny,nt,working_set_bytes,mode,block_size,repetitions,median_seconds,minimum_seconds,ns_per_cell_step,other_load_processors")
         for k in 1:4
@@ -40,8 +41,8 @@ function cache_series(path, reps, kmax_gradient)
             end
             row("forward", 0, () -> forward_with(GPRADFWI._wave_step!, p))
             if k <= kmax_gradient
-                block = GPRADFWI._default_block_size(nt)
-                row("ad", block, () -> gradient_with(GPRADFWI._wave_step!, p, block))
+                block = checkpoint_schedule(p.cfg, p.mask).block_size
+                row("ad", block, () -> checkpointed_gradient(p.x, p.cfg, p.obs, p.wave, p.e, p.d, p.t, p.s, p.mask))
             end
         end
     end

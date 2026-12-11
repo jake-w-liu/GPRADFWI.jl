@@ -663,8 +663,7 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                 Enzyme.autodiff(Enzyme.Reverse, forward_misfit, Enzyme.Active,
                                 Enzyme.Duplicated(x, g), Enzyme.Const.(Base.tail(args))...)
             else
-                steps = isnothing(block_size) ? _default_block_size(configs[k].nt) : block_size
-                g .+= checkpointed_gradient(args...; block_size=steps, scratch).gradient
+                g .+= checkpointed_gradient(args...; block_size, scratch).gradient
             end
         end
         return g

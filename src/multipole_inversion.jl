@@ -19,8 +19,10 @@ Checkpointed compiler AD for any positive number of Debye poles. Every
 boundary includes all polarization fields and all CPML memories. The public
 return fields and parameter packing match the single-pole overload. Gradients
 are with respect to `:eps_inf`, `:sigma` or interleaved `:both` while the pole
-strengths and times remain fixed. The default `block_size` and `scratch`, which
-keeps restart and shadow arrays for the next call, are those of the single-pole method.
+strengths and times remain fixed. Enzyme differentiates the production multipole
+step, so its record holds about 1.8 states per step and the default `block_size`
+is `round(sqrt(nt/1.8))` (see [`checkpoint_schedule`](@ref)). `scratch` keeps
+restart and shadow arrays for the next call, as in the single-pole method.
 """
 function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matrix{Float64},
                                waveform::Vector{Float64}, eps_bg::Matrix{Float64},

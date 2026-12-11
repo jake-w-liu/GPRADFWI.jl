@@ -1,14 +1,23 @@
 # Cost of one gradient of the 2D Maxwell–Debye–CPML time loop for one shot:
 # time and peak memory of the hand-derived adjoint and of the reverse-mode
-# gradient with two loop structures and two reverse sweeps.
+# gradient with three forms of the time step and two reverse sweeps.
 #   julia --project=. examples/benchmark_loop_structure.jl primary loops.csv 3
 # Scales: medium (80 x 64 cells), primary (200 x 170) and fine, the primary
 # model on cells of a quarter of the size (800 x 680), whose arrays no longer
 # fit in the processor cache.
 # The package advances each field over rectangular regions, so no loop body
-# tests where a cell lies. `cell_test_step!` applies the same arithmetic in
-# one loop per field and decides the CPML strip at every cell. Both steps
-# produce identical fields. Each row is measured in a fresh process with one
+# tests where a cell lies (`regions`). `cell_test_step!` applies the same
+# arithmetic in one loop per field and decides the CPML strip at every cell
+# (`cell_tests`). For both, Enzyme differentiates the step with the
+# coefficients of every cell. `window` is the gradient of the package,
+# `checkpointed_gradient`: Enzyme differentiates the step of `ad_step.jl`,
+# which records three values per cell of the bounding box of the inverted
+# cells and step and stores nothing else. All three steps produce identical
+# fields. The record and restart columns are counts of the method, not
+# measurements: record_bytes is the explicit record of `window` (0 for the
+# other two, whose record Enzyme keeps outside the Julia heap and which only
+# the memory columns show), restart_states the stored block boundaries and
+# replayed_steps the forward steps computed twice. Each row is measured in a fresh process with one
 # computing thread. The process compiles on a small grid, so the rise of its
 # resident memory during the first full gradient is the memory of that
 # gradient (see peak_memory.jl). Every process also times the forward solve of
@@ -184,12 +193,17 @@ end
 function loop_worker(scale, loops, mode, block, reps, path)
     processor = bind_processor()
     p = loop_problem(scale)
-    step! = loops == "regions" ? GPRADFWI._wave_step! : cell_test_step!
+    window = loops == "window"
+    step! = loops == "cell_tests" ? cell_test_step! : GPRADFWI._wave_step!
     nt = p.cfg.nt
-    span(n) = block == "auto" ? GPRADFWI._default_block_size(n) : block == "nt" ? n : min(parse(Int, block), n)
+    # "auto" is the default block length of each method.
+    span(q) = block == "nt" ? q.cfg.nt : block != "auto" ? min(parse(Int, block), q.cfg.nt) :
+              window ? checkpoint_schedule(q.cfg, q.mask).block_size : GPRADFWI._default_block_size(q.cfg.nt)
     forward(q) = forward_with(step!, q)
     hand(q) = hand_adjoint_gradient(q.x, q.cfg, q.obs, q.wave, q.e, q.d, q.t, q.s, q.mask; return_value=true)
-    work(q) = mode == "forward" ? forward(q) : mode == "hand" ? hand(q) : gradient_with(step!, q, span(q.cfg.nt))
+    package(q) = checkpointed_gradient(q.x, q.cfg, q.obs, q.wave, q.e, q.d, q.t, q.s, q.mask; block_size=span(q))
+    work(q) = mode == "forward" ? forward(q) : mode == "hand" ? hand(q) :
+              window ? package(q) : gradient_with(step!, q, span(q))
     # Compile on a small grid with the same types, so that the memory it leaves
     # resident is negligible against the gradient measured next.
     small = compile_problem(p)
@@ -219,7 +233,8 @@ function loop_worker(scale, loops, mode, block, reps, path)
     # The largest load of the rest of the machine during a timed call of this row.
     other_load = maximum(r.other_load for r in rows)
     result = last(rows).value
-    schedule = mode == "ad" ? checkpoint_schedule(p.cfg; block_size=span(nt)) : nothing
+    schedule = mode != "ad" ? nothing : window ? checkpoint_schedule(p.cfg, p.mask; block_size=span(p)) :
+               checkpoint_schedule(p.cfg; block_size=span(p))
     state_bytes = sum(sizeof, first(GPRADFWI._wave_workspace(p.cfg)))
     serialize(path, (; seconds=[r.seconds for r in rows], forward_seconds, hand_seconds, processor, other_load,
                      bytes=[r.bytes for r in rows],
@@ -228,14 +243,17 @@ function loop_worker(scale, loops, mode, block, reps, path)
                      gradient=mode == "forward" ? nothing : result.gradient,
                      misfit=mode == "forward" ? nothing : result.misfit,
                      nx=p.cfg.nx, ny=p.cfg.ny, nt, parameters=length(p.x),
-                     block=mode == "ad" ? span(nt) : 0,
+                     block=mode == "ad" ? span(p) : 0,
                      restart_states=mode == "ad" ? schedule.checkpoints : 0, state_bytes,
+                     replayed_steps=mode == "ad" ? schedule.replayed_steps : 0,
+                     record_bytes=window && mode == "ad" ? schedule.record_bytes : 0,
                      peak_rise, rss=Int(Sys.maxrss())))
 end
 
 # `collector_seconds` is the time in the garbage collector within `median_seconds`, and
 # `large_arrays_per_step` the number of large arrays taken from the Julia heap per time step.
-const LOOP_HEADER = "scale,loops,mode,nx,ny,nt,parameters,repetitions,block_size,restart_states,state_bytes,median_seconds," *
+const LOOP_HEADER = "scale,loops,mode,nx,ny,nt,parameters,repetitions,block_size,restart_states,state_bytes," *
+                    "replayed_steps,record_bytes,median_seconds," *
                     "minimum_seconds,time_over_own_forward,time_over_hand_adjoint,collector_seconds," *
                     "julia_allocated_bytes,large_arrays_per_step,peak_memory_rise_bytes,process_high_water_bytes," *
                     "gradient_relative_l2,own_forward_seconds,hand_adjoint_seconds," *
@@ -252,9 +270,10 @@ function loop_report(scale, path, reps, cases)
             run(setenv(worker, processor_environment()))
             return deserialize(raw)
         end
-        forward = Dict(loops => measure(loops, "forward", "nt") for loops in unique(first.(cases)))
+        # The forward solve of `window` is that of `regions` (the package step).
+        forward = Dict(loops => measure(loops, "forward", "nt") for loops in unique(first.(cases)) if loops != "window")
         identical = ""
-        if length(forward) == 2
+        if haskey(forward, "cell_tests") && haskey(forward, "regions")
             forward["cell_tests"].fields == forward["regions"].fields || error("the two loop structures produce different fields")
             identical = " The final fields of the two loop structures are bitwise identical."
         end
@@ -274,7 +293,7 @@ function loop_report(scale, path, reps, cases)
                 # (a NaN in it fails the comparison).
                 isnothing(out.gradient) || difference < 1e-10 || error("gradient of $loops $mode differs from the hand adjoint")
                 println(io, join((scale, loops, mode, out.nx, out.ny, out.nt, out.parameters, length(out.seconds), out.block, out.restart_states,
-                                  out.state_bytes, median(out.seconds), minimum(out.seconds), median(out.seconds) / own,
+                                  out.state_bytes, out.replayed_steps, out.record_bytes, median(out.seconds), minimum(out.seconds), median(out.seconds) / own,
                                   median(out.seconds) / t_hand, median(out.collector), round(Int,median(out.bytes)),
                                   median(out.large_arrays) / out.nt, out.peak_rise, out.rss, difference, own, t_hand,
                                   minimum(out.forward_seconds), minimum(out.hand_seconds), round(out.other_load; digits=2)), ','))
@@ -296,8 +315,8 @@ if abspath(PROGRAM_FILE) == @__FILE__
     else
         scale = get(ARGS, 1, "medium")
         # A single sweep and the cell-test loops are too large on the fine grid.
-        cases = scale == "fine" ? [("regions", "ad", "auto")] :
-                [(loops, "ad", block) for loops in ("regions", "cell_tests") for block in ("auto", "nt")]
+        cases = scale == "fine" ? [("window", "ad", "auto"), ("regions", "ad", "auto")] :
+                [(loops, "ad", block) for loops in ("window", "regions", "cell_tests") for block in ("auto", "nt")]
         loop_report(scale, get(ARGS, 2, "loop_structure_$scale.csv"), parse(Int, get(ARGS, 3, "3")), cases)
     end
 end

@@ -102,7 +102,8 @@ end
     obs_poles = [run_forward_multipole!(c,truth,medium,sigma,w) for (c,w) in zip(shots,waves)]
 
     scratch = Any[]
-    single(k;kw...) = checkpointed_gradient(x,shots[k],obs[k],waves[k],eps_bg,deps,tau,sigma,mask;kw...)
+    # Blocks of six steps: the 64-step shot stores 10 boundaries and the 45-step shot 7.
+    single(k;kw...) = checkpointed_gradient(x,shots[k],obs[k],waves[k],eps_bg,deps,tau,sigma,mask;block_size=6,kw...)
     poles(k;kw...) = checkpointed_gradient(x,shots[k],obs_poles[k],waves[k],eps_bg,medium,sigma,mask;kw...)
     # Shots with other block counts, and a polarization array of another rank,
     # pass through the same scratch.
@@ -112,13 +113,16 @@ end
         @test a.gradient == b.gradient
         @test a.stats == b.stats
     end
-    # A fresh call allocates every stored boundary but the last and a shadow
-    # of the wavefield. A warmed scratch already holds them.
-    # 64 steps in default blocks of round(sqrt(64/1.8)) = 6 steps: 11 blocks, 10 stored boundaries.
+    # A fresh call allocates every stored boundary but the last, the record of a
+    # block and a shadow of the wavefield. A warmed scratch already holds them.
     schedule = single(1).schedule
     @test schedule.checkpoints == 10
     saved = (@allocated single(1)) - (@allocated single(1;scratch))
-    @test saved >= schedule.checkpoints*schedule.state_bytes
+    @test saved >= schedule.checkpoints*schedule.state_bytes + schedule.record_bytes
+    # By default the record of the 64 steps fits, and the shot is one block.
+    default = checkpointed_gradient(x,shots[1],obs[1],waves[1],eps_bg,deps,tau,sigma,mask;scratch)
+    @test default.schedule.nblocks == 1 && default.stats.replayed_steps == 0
+    @test default.gradient ≈ single(1).gradient rtol=1e-13
     # The four-property gradient keeps the same arrays in its own scratch.
     material_scratch = Any[]
     debye(k;kw...) = debye_gradient(shots[k],obs[k],waves[k],eps_bg,deps,tau,sigma,mask;kw...)
