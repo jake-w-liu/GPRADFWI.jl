@@ -742,3 +742,4 @@ end
     @test scaled3.loss_history == reference3.loss_history .* 2.0^40
 end
 
+include("test_regularizer_range.jl")

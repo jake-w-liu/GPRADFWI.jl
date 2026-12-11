@@ -696,7 +696,7 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                 else
                     ld = lam_d
                 end
-                g[k] += 2.0 * ld * (x[k] - x0[k])
+                g[k] += _quadratic_gradient(ld,x[k] - x0[k])
             end
         end
         return g

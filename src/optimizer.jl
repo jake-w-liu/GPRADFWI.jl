@@ -31,6 +31,13 @@ function _fd_points(x::Float64, step, lower, upper)
     return a, b
 end
 
+# Derivative of weight*difference^2. Keep the usual order unless doubling a
+# finite weight would overflow before a small or zero difference is applied.
+@inline function _quadratic_gradient(weight,difference)
+    twice = 2weight
+    return isfinite(twice) ? twice*difference : 2*(weight*difference)
+end
+
 # Bounds, callbacks and regularizers use physical parameters. The two-loop
 # recursion operates in coordinates y = x ./ scale.
 function _projected_lbfgs(terms, gradient, x0, lower, upper;

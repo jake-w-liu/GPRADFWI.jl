@@ -869,9 +869,15 @@ function _r3_penalty!(gradient,x,edges,lambda,stride,offset)
         ka,kb=(a-1)*stride+offset,(b-1)*stride+offset
         difference=x[ka]-x[kb]
         w=lambda*weight
-        value += w*difference^2
+        if isfinite(w)
+            value += w*difference^2
+        else
+            # The geometric weight can overflow even when multiplying by
+            # the model difference leaves a finite penalty and derivative.
+            value += ((lambda*difference)*weight)*difference
+        end
         if gradient!==nothing
-            update=2w*difference
+            update=isfinite(w) ? _quadratic_gradient(w,difference) : 2*((lambda*difference)*weight)
             gradient[ka]+=update
             gradient[kb]-=update
         end
