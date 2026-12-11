@@ -190,7 +190,11 @@ function ad3d_trial(scale,method)
     name = poles ? method[1:end-6] : method
     levels = match(r"^two_level_([1-9][0-9]*)_([1-9][0-9]*)$",name)
     # Blocks of `block` steps inside segments of `segment` steps; without a segment, one level.
-    block,segment = name == "two_level" ? GPRADFWI._ad3_schedule(nt,nothing,nothing) :
+    # `two_level` is the default schedule of the package (one sweep, or one level of blocks).
+    np = length(p.m.strengths)
+    default = GPRADFWI._ad3_schedule(nt,nothing,nothing,GPRADFWI._ad3_state_bytes(p.g,np),
+                                     GPRADFWI._ad3_record_step_bytes(GPRADFWI._ad3_window(p.g,p.mask),np,poles))
+    block,segment = name == "two_level" ? default :
                     !isnothing(levels) ? (parse(Int,levels[1]),parse(Int,levels[2])) :
                     name == "checkpointed" ? (ceil(Int,sqrt(nt)),nothing) :
                     startswith(name,"block_") ? (parse(Int,name[7:end]),nothing) : (nt,nothing)

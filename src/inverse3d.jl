@@ -1045,6 +1045,8 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     zero_poles = map(_ -> 0.0,strengths)
     current = Ref((gradient=Float64[],strengths=zero_poles,times=zero_poles))
     ad_state_bytes = Ref(0)
+    # Record bytes per step of an Enzyme shot (`ad_step3d.jl`); the window is that of the mask.
+    ad_record_bytes = _ad3_record_step_bytes(_ad3_window(grid,mask),length(initial.strengths),fit_poles)
     # Variants of the Enzyme shot already compiled in this inversion (`_concurrent_enzyme_shots`).
     compiled_variants = Set{Any}()
     strength_history, tau_history = typeof(zero_poles)[], typeof(zero_poles)[]
@@ -1084,7 +1086,7 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
             iszero(weight) && return nothing
             # A shot of unit weight has no stored seeds and forms its own residuals.
             seeds=seed_cache[k]
-            steps,segment=_ad3_schedule(length(waveforms[k]),block_size,segment_size)
+            steps,segment=_ad3_schedule(length(waveforms[k]),block_size,segment_size,ad_state_bytes[],ad_record_bytes)
             borrowed=@lock ad_lock (isempty(ad_free) ? nothing : pop!(ad_free))
             isnothing(borrowed) && (borrowed=_ad3_workspace(prepared,length(m.strengths);pole_gradients=fit_poles))
             try
@@ -1103,8 +1105,9 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
             @lock ad_lock push!(ad_free,first_workspace)
         end
         # Shots with and without stored seeds use differently compiled Enzyme code.
-        shot_memory(k)=_ad3_shot_bytes(length(waveforms[k]),_ad3_schedule(length(waveforms[k]),block_size,segment_size)...,
-                                       ad_state_bytes[],length(m.strengths))
+        shot_memory(k)=_ad3_shot_bytes(length(waveforms[k]),
+                                       _ad3_schedule(length(waveforms[k]),block_size,segment_size,ad_state_bytes[],
+                                                     ad_record_bytes)...,ad_state_bytes[],ad_record_bytes)
         enzyme_out = use_enzyme ? _concurrent_enzyme_shots(enzyme_shot,findall(!iszero,shot_weights),ns;
                                                            variant=k -> isnothing(seed_cache[k]),bytes=shot_memory,
                                                            compiled=compiled_variants) : nothing

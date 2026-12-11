@@ -83,25 +83,29 @@ using Test, LinearAlgebra, GPRADFWI
         @test (nested.stats.nsegments,nested.stats.checkpoints) == (nsegments,held)
         # The memory bound of a shot before it runs equals the bound from its statistics.
         for r in (plain,nested)
-            np = length(model.strengths)
-            @test GPRADFWI._ad3_shot_bytes(r.stats,np) ==
-                  GPRADFWI._ad3_shot_bytes(length(wave),block,r === plain ? nothing : segment,r.stats.state_bytes,np)
+            R = r.stats.record_bytes ÷ r.stats.block_size
+            @test GPRADFWI._ad3_shot_bytes(r.stats) ==
+                  GPRADFWI._ad3_shot_bytes(length(wave),block,r === plain ? nothing : segment,r.stats.state_bytes,R)
         end
     end
     @test_throws ArgumentError ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=3,segment_size=0)
     @test_throws ArgumentError ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=3,segment_size=7)
-    # Without a block length the schedule of least memory is used: for 37 steps,
-    # blocks of round(cbrt(37/5)) = 2 steps in segments of 2*round(sqrt(19)) = 8
-    # steps, so the 19 blocks fall into 5 segments.
+    # Without a block length the record of the 37 steps fits, so they form one block.
     automatic = ad_gradient3d(grid,model,source,rx,wave,obs;mask)
-    same(automatic,ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=2,segment_size=8))
-    @test (automatic.stats.block_size,automatic.stats.segment_size,automatic.stats.nsegments) == (2,8,5)
-    # 560 steps: round(cbrt(112)) = 5 and 5*round(sqrt(112)) = 55; 1312 steps:
-    # round(cbrt(262.4)) = 6 and 6*round(sqrt(219)) = 90.
-    @test GPRADFWI._ad3_schedule(560,nothing,nothing) == (5,55)
-    @test GPRADFWI._ad3_schedule(1312,nothing,nothing) == (6,90)
-    @test GPRADFWI._ad3_schedule(1,nothing,nothing) == (1,1)
-    @test GPRADFWI._ad3_schedule(560,24,nothing) == (24,nothing)
+    same(automatic,ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=37))
+    @test (automatic.stats.block_size,automatic.stats.nblocks,automatic.stats.replayed_steps) == (37,1,0)
+    # A record within 256 MiB is one block; over it, blocks of round(sqrt(nt*S/R)) steps with one level.
+    S, R = 10^8, 10^6
+    @test GPRADFWI._ad3_schedule(560,nothing,nothing,S,10^5) == (560,nothing)
+    @test GPRADFWI._ad3_schedule(560,nothing,nothing,S,R) == (round(Int,sqrt(560*100)),nothing)
+    @test GPRADFWI._ad3_schedule(1312,nothing,nothing,S,R) == (round(Int,sqrt(1312*100)),nothing)
+    @test GPRADFWI._ad3_schedule(1,nothing,nothing,S,R) == (1,nothing)
+    @test GPRADFWI._ad3_schedule(560,24,nothing,S,R) == (24,nothing)
+    @test GPRADFWI._ad3_schedule(560,nothing,nothing,S,0) == (560,nothing)
+    # The state bytes before the state exists.
+    np = length(model.strengths)
+    ctx = GPRADFWI._yee3_prepare(grid,model,nothing,Float64)
+    @test GPRADFWI._ad3_state_bytes(grid,np) == sum(group -> sum(sizeof,group),GPRADFWI._yee3_state(ctx.backend,ctx.g,np,Float64))
     @test_throws ArgumentError ad_gradient3d(grid,model,source,rx,wave,obs;mask,segment_size=6)
     @test_throws DomainError ad_gradient3d(grid,model,source,[source],[1e-6],fill(1e200,1,1);mask)
 

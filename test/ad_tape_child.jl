@@ -5,37 +5,7 @@
 # measure sees a tape. Printed: the rises, the record, and the bytes of one field per step.
 using GPRADFWI, Enzyme
 
-function resident_bytes()
-    rss = Ref{Csize_t}(0)
-    ccall(:uv_resident_set_memory, Cint, (Ref{Csize_t},), rss) == 0 || error("resident memory is unavailable")
-    return Int(rss[])
-end
-
-function rise_during(f)
-    other = Threads.threadpool() === :interactive ? :default : :interactive
-    done, started = Threads.Atomic{Bool}(false), Threads.Atomic{Bool}(false)
-    GC.gc()
-    start = resident_bytes()
-    sampler = Threads.@spawn other begin
-        peak = resident_bytes()
-        started[] = true
-        while !done[]
-            peak = max(peak, resident_bytes())
-            Libc.systemsleep(0.001)
-            GC.safepoint()
-        end
-        max(peak, resident_bytes())
-    end
-    while !started[]
-        yield()
-    end
-    try
-        f()
-    finally
-        done[] = true
-    end
-    return fetch(sampler) - start
-end
+include(joinpath(@__DIR__, "ad_tape_child_sampler.jl"))
 
 nx, ny, p = 160, 130, 10
 mask = falses(nx, ny)

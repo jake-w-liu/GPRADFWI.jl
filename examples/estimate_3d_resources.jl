@@ -99,13 +99,15 @@ if abspath(PROGRAM_FILE) == @__FILE__
     # 5 mm cubic cells with the default 3D time step (1312 steps).
     # Project 17 lines of 44 receivers and two unknowns per cell on a
     # 51 × 41 × 41 inversion region, distributed over a 2 × 2 × 2 partition.
-    # One level of blocks of about sqrt(nt) steps, and the two-level default
-    # of `ad_gradient3d` for this record length.
-    using GPRADFWI: YeeGrid3D, _ad3_schedule
-    nt = ceil(Int, 12e-9 / YeeGrid3D(200, 170, 170; spacing=0.005, npml=10).dt)
-    schedules = ((ceil(Int, sqrt(nt)), nothing), _ad3_schedule(nt, nothing, nothing))
+    # One level of blocks of about sqrt(nt) steps, and the default of
+    # `ad_gradient3d` for this record length and the record of the window.
+    using GPRADFWI: YeeGrid3D, _ad3_schedule, _ad3_state_bytes
+    grid = YeeGrid3D(200, 170, 170; spacing=0.005, npml=10)
+    nt = ceil(Int, 12e-9 / grid.dt)
     println("nx,ny,nz,nt,poles,active_shots,shots,receivers,parameters,npml,block_size,segment_size,px,py,pz,word_bytes,metric,estimate")
-    for npoles in (1, 2), active in (1, 5), (block, segment) in schedules
+    for npoles in (1, 2), active in (1, 5),
+        (block, segment) in ((ceil(Int, sqrt(nt)), nothing),
+                             _ad3_schedule(nt, nothing, nothing, _ad3_state_bytes(grid, npoles), 8 * 3 * (2 + npoles) * 51 * 41 * 41))
         values = estimate_3d_resources((200,170,170), nt; poles=npoles, npml=10,
             block_size=block, segment_size=segment, shots=5, receivers=44*17, active_shots=active,
             parameters=2*51*41*41, partitions=(2,2,2))

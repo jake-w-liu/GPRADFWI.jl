@@ -52,6 +52,7 @@ include("yee3d.jl")
 include("inversion.jl")
 include("multipole_inversion.jl")
 include("inverse3d.jl")
+include("ad_step3d.jl")
 include("ad3d.jl")
 
 # ── Exports ────────────────────────────────────────────────────────────
