@@ -681,3 +681,40 @@ end
     @test all(isapprox.(ratio, ratio[1]; rtol=1e-8))
     @test ratio[1] < 0
 end
+
+# Data and waveform in other units, a power of two apart, describe the same problem:
+# the misfit and its gradient scale by the square of the factor, and the iterates must
+# not change. The first steps of the optimizer are therefore scale-free.
+@testset "Iterates do not depend on the scale of the data" begin
+    nx, ny = 40, 32
+    cfg = create_config(nx=nx, ny=ny, dx=0.01, fc=750e6, npml=5, nt=150,
+                        src_ix=10, src_iy=9, rx_iy=9, rx_ix_list=[10, 14, 18, 22])
+    bg = fill(4.0, nx, ny); truth = copy(bg); truth[14:17, 11:14] .= 5.0
+    deps, tau, sigma = fill(1.8, nx, ny), fill(0.2e-9, nx, ny), fill(0.006, nx, ny)
+    wave = create_source(cfg)
+    obs = run_forward!(cfg, truth, deps, tau, sigma, wave)
+    mask = falses(nx, ny); mask[12:19, 10:16] .= true
+    fit(s) = run_fwi(cfg, s .* obs, s .* wave, bg, deps, tau, sigma, mask; gradient_backend=:adjoint,
+                     max_iter=4, verbose=false)
+    reference = fit(1.0)
+    for s in (2.0^-12, 2.0^30)
+        scaled = fit(s)
+        @test scaled.eps_inf_est == reference.eps_inf_est
+        @test scaled.loss_history == reference.loss_history .* s^2
+    end
+    # 3D: at the amplitude of a 1e-6 A m pulse the first step of the former rule was capped.
+    grid = YeeGrid3D(16, 14, 12; spacing=0.01, npml=3)
+    model = DebyeModel3D(4.0, 0.005; strengths=1.5, relaxation_times=0.3e-9)
+    window = falses(size(grid)); window[7:10, 6:9, 5:8] .= true
+    e3 = fill(4.0, size(grid)); e3[window] .+= 0.6
+    source = YeePoint3D(5, 7, 6, :Ey)
+    rx = [YeePoint3D(i, 8, 6, :Ey) for i in 5:3:12]
+    t = collect(0:39); pulse = 1e-6 .* exp.(-((t .- 8) ./ 3) .^ 2) .* cos.(0.45 .* (t .- 8))
+    data = forward3d(grid, DebyeModel3D(e3, 0.005; strengths=1.5, relaxation_times=0.3e-9), source, rx, pulse)
+    fit3(s) = run_fwi3d(grid, model, [source], [rx], [s .* pulse], [s .* data], window; max_iter=2, verbose=false)
+    reference3 = fit3(1.0)
+    scaled3 = fit3(2.0^20)
+    @test scaled3.x == reference3.x
+    @test scaled3.loss_history == reference3.loss_history .* 2.0^40
+end
+

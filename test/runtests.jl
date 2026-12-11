@@ -45,6 +45,8 @@ include("test_inverse3d.jl")
 include("test_hand_adjoint3d_regions.jl")
 test_inverse3d_backend(nothing)
 test_inverse3d_controls()
+# The input checks of the device 3D path, on the processor backend.
+test_device_inputs3d(KA.CPU())
 include("test_ad3d.jl")
 include("test_ad_step3d.jl")
 include("test_enzyme_shot_threads3d.jl")

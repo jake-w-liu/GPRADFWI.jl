@@ -1,2 +1,2 @@
 nx,ny,nt,n_parameters,n_receivers,npoles,block_size,repeats,julia_version,forward_s,direct_gradient_s,checkpoint_gradient_s,forward_julia_allocated_bytes,direct_julia_allocated_bytes,checkpoint_julia_allocated_bytes,saved_state_bytes,replayed_steps,gradient_relative_error
-64,52,500,544,24,2,23,3,1.12.7,0.0053701,0.1523612,0.0913956,499589,18549540,11710458,3263232,483,1.420259125409174e-15
+64,52,500,544,24,2,17,3,1.13.4,0.0039482,0.0779519,0.034093,500437,5076356,8245018,4506368,493,0.0

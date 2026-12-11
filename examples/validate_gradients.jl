@@ -2,7 +2,7 @@
 #
 # 1. Verifies AD gradients against finite-difference gradients on a small problem
 # 2. Runs a simple FWI inversion on a 1D layered model
-# 3. Saves CSV data and generates plots
+# 3. Saves the results as CSV files
 
 (VERSION.major, VERSION.minor) == (1, 13) ||
     error("gradient validation requires Julia 1.13; found Julia $(VERSION)")

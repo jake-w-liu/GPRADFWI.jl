@@ -119,9 +119,13 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
         # Without curvature information (the first iteration) the step is the one
         # that a linear model of the objective predicts to reach zero, f/|g|^2 in
         # scaled coordinates: the misfits and penalties are sums of squares, bounded
-        # below by zero. An objective without that bound keeps the unit step.
-        polyak = f.total / dot(q, q)
-        alpha = isempty(rho) && !isfinite(last_gamma) && polyak > 0 ? min(1.0, polyak) : 1.0
+        # below by zero. The step f/|g|^2 * g does not change when the objective is
+        # multiplied by a constant, so data and waveforms in other units give the
+        # same iterates. It is formed from the norm, whose square can overflow. An
+        # objective without that bound keeps the unit step.
+        qnorm = norm(q)
+        polyak = (f.total / qnorm) / qnorm
+        alpha = isempty(rho) && !isfinite(last_gamma) && isfinite(polyak) && polyak > 0 ? polyak : 1.0
         backtracks = 0
         new_terms = f
         for attempt in 1:3
@@ -130,7 +134,9 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
                 empty!(y_hist)
                 empty!(rho)
                 direction .= .-scaled_g .* scale
-                alpha = min(1e-2, inv(norm(scaled_g)))
+                # One unit in scaled coordinates along the steepest descent, which
+                # does not depend on the scale of the objective either.
+                alpha = inv(norm(scaled_g))
             elseif attempt == 3
                 # Small-amplitude data can give a descent step below the
                 # resolution of x. Try one unit in scaled parameter space.
