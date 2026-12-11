@@ -164,6 +164,24 @@ function test_inverse3d_controls()
         far64 = gradient3d(g,m,s,rx,w,fill(1e100,1,2);mask)
         @test only(far32.gradient.eps_inf) ≈ only(far64.gradient.eps_inf) rtol=1e-5
         @test only(far32.gradient.sigma) ≈ only(far64.gradient.sigma) rtol=1e-5
+        # The relaxation-time weights are of the order of strength/tau and multiply the
+        # stored fields. Fields of 1e28 V/m and more, which Float32 still holds, must not
+        # overflow that product: the weights carry a power of two that is restored in Float64.
+        lg=YeeGrid3D(10,9,8;spacing=(.012,.010,.011),npml=(2,1,2))
+        lsrc=YeePoint3D(5,5,4,:Ey)
+        lrx=[YeePoint3D(3,4,5,:Ex),YeePoint3D(7,6,5,:Hy),YeePoint3D(5,2,3,:Ez)]
+        la=(pi*.06/lg.dt.*(((1:40).-.5).*lg.dt.-16lg.dt)).^2
+        lmodel=DebyeModel3D(3.,.004;strengths=(fill(1.2,size(lg)),),relaxation_times=(fill(3lg.dt,size(lg)),))
+        ltruth=DebyeModel3D(3.4,.003;strengths=1.,relaxation_times=4lg.dt)
+        lmask=falses(size(lg)); lmask[3:8,3:7,3:6].=true
+        for scale in (1.,1e24,1e28), backend in (nothing,KA.CPU())
+            lw=scale.*(1 .-2 .*la).*exp.(-la)
+            lobs=forward3d(lg,ltruth,lsrc,lrx,lw)
+            wide=gradient3d(lg,lmodel,lsrc,lrx,lw,lobs;mask=lmask,pole_gradients=true,backend,precision=Float64)
+            narrow=gradient3d(lg,lmodel,lsrc,lrx,lw,lobs;mask=lmask,pole_gradients=true,backend,precision=Float32)
+            @test only(narrow.gradient.relaxation_times) ≈ only(wide.gradient.relaxation_times) rtol=1e-5
+            @test only(narrow.gradient.strengths) ≈ only(wide.gradient.strengths) rtol=1e-5
+        end
         @test_throws ArgumentError run_fwi3d(g,m,[s],rx,[w],[d],mask;max_iter=0,shot_weights=[0.])
         @test_throws ArgumentError run_fwi3d(g,m,[s],rx,[w],[d],mask;gradient_backend=:enzyme,precision=Float32)
         @test_throws DomainError run_fwi3d(g,m,[s],rx,[w],[d],mask;lower_bound=4.)

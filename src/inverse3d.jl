@@ -568,7 +568,19 @@ function _r3_pole_sens(grid,model,cells,backend,T,requested)
             new_t[k,p]=-de*(o/tau)
         end
     end
-    return map(x->_upload(backend,T,x),(;a_t,old,new,old_t,new_t))
+    # The relaxation-time weights are of the order of strength/tau, 1e9 to 1e11 per second
+    # for soils, and multiply the stored fields. In single precision their common power of
+    # two is therefore taken out here, which is exact, and `_r3_shot` restores it in
+    # Float64. The sums then stay in the range of T for the same fields as the other three.
+    shift=0
+    if T!==Float64 && np>0 && !isempty(cells)
+        peak=max(maximum(abs,a_t),maximum(abs,old_t),maximum(abs,new_t))
+        if isfinite(peak) && peak>0
+            shift=exponent(peak)
+            foreach(x -> (x .= ldexp.(x,-shift)),(a_t,old_t,new_t))
+        end
+    end
+    return (;map(x->_upload(backend,T,x),(;a_t,old,new,old_t,new_t))...,shift)
 end
 
 # Scratch of the reverse sweep. The kernels keep two stretched fluxes per field
@@ -692,9 +704,11 @@ function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,rev
     if T!==Float64
         # The transpose runs in T. A seed whose peak lies in [1,2) keeps the adjoint
         # and its products with the stored fields inside the range of T at any data
-        # amplitude and shot weight. The power of two is exact and is undone in
-        # Float64 by _r3_rescale_gradient!, so in the normal range the gradient is
-        # bit-identical to that of the unscaled seed.
+        # amplitude and shot weight that leave the forward fields a few binary orders
+        # below floatmax(T). The power of two is exact and is undone in Float64 by
+        # _r3_rescale_gradient!, so in the normal range the gradient is bit-identical
+        # to that of the unscaled seed. `_r3_pole_sens` scales the relaxation-time
+        # weights in the same way.
         peak=maximum(abs,residual)
         extra=peak>0 ? -exponent(peak) : 0
         recorded .= ldexp.(residual,extra)
@@ -764,7 +778,7 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
         end
     end
     KA.synchronize(bk)
-    de,tau=Float64.(Array(grad.de)),Float64.(Array(grad.tau))
+    de,tau=Float64.(Array(grad.de)),ldexp.(Float64.(Array(grad.tau)),sens.shift)
     gradient=(eps_inf=Float64.(Array(grad.e)),sigma=Float64.(Array(grad.s)),
               strengths=ntuple(p->de[:,p],np_grad),relaxation_times=ntuple(p->tau[:,p],np_grad))
     _r3_rescale_gradient!(gradient,weight,shift)
