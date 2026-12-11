@@ -914,8 +914,9 @@ per iteration; `keep_forward_bytes=0` recomputes the forward solves. The optiona
 `:enzyme` gradient uses the CPU Float64 implementation. With more than one
 Julia thread it runs the shots of one gradient concurrently, as many as fit
 in three quarters of the free memory, and pauses garbage collection while they run.
-In the first gradient one shot of each compiled variant (with and without stored
-receiver seeds) runs alone, so that Enzyme compiles while the collector runs.
+In the first gradient one shot of each compiled variant runs alone, so that
+Enzyme compiles while the collector runs. The variants distinguish stored
+receiver seeds and sources inside or outside the inversion window.
 
 Return `model`, `eps_inf_est`, `sigma_est`, `x`, `n_iter`, and the
 objective, gradient and line-search histories of the accepted iterates.
@@ -1050,8 +1051,8 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     ad_state_bytes = Ref(0)
     # Record bytes per step of an Enzyme shot (`ad_step3d.jl`), whose window is that of the
     # selected cells, and the bytes of its shadows, coefficient copies and row buffers.
-    ad_record_bytes = gradient_backend === :enzyme ?
-        _ad3_record_step_bytes(_ad3_window(grid,cells),length(initial.strengths),fit_poles) : 0
+    ad_window = gradient_backend === :enzyme ? _ad3_window(grid,cells) : nothing
+    ad_record_bytes = _ad3_record_step_bytes(ad_window,length(initial.strengths),fit_poles)
     ad_shadow_bytes = _ad3_shadow_bytes(grid,length(initial.strengths),fit_poles)
     # Variants of the Enzyme shot already compiled in this inversion (`_concurrent_enzyme_shots`).
     compiled_variants = Set{Any}()
@@ -1110,13 +1111,14 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
             ad_state_bytes[]=sum(group -> sum(sizeof,group),first_workspace.state)
             @lock ad_lock push!(ad_free,first_workspace)
         end
-        # Shots with and without stored seeds use differently compiled Enzyme code.
+        # Enzyme also specializes the source update on its coefficient activity.
+        shot_variant(k) = (isnothing(seed_cache[k]),_ad3_source_active(ad_window,plans[k].src))
         shot_memory(k)=_ad3_shot_bytes(length(waveforms[k]),
                                        _ad3_schedule(length(waveforms[k]),block_size,segment_size,ad_state_bytes[],
                                                      ad_record_bytes)...,ad_state_bytes[],ad_record_bytes,
                                        ad_shadow_bytes)
         enzyme_out = use_enzyme ? _concurrent_enzyme_shots(enzyme_shot,findall(!iszero,shot_weights),ns;
-                                                           variant=k -> isnothing(seed_cache[k]),bytes=shot_memory,
+                                                           variant=shot_variant,bytes=shot_memory,
                                                            compiled=compiled_variants) : nothing
         for k in 1:ns
             weight=Float64(shot_weights[k])

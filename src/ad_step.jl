@@ -492,7 +492,10 @@ function _ad_window(config::FDTDConfig, mask::AbstractMatrix{Bool})
     end
     ilo > ihi && return nothing
     len = ihi - ilo + 1
-    return (; ilo, ihi, jlo, jhi, len, cells=len * (jhi - jlo + 1))
+    # Enzyme must know before compiling the sweep whether the source reads
+    # differentiated coefficients or their constant copies.
+    source_active = Val(ilo <= config.source.ix <= ihi && jlo <= config.source.iy <= jhi)
+    return (; ilo, ihi, jlo, jhi, len, cells=len * (jhi - jlo + 1), source_active)
 end
 
 _ad_window_cells(window) = isnothing(window) ? 0 : window.cells
@@ -529,13 +532,15 @@ end
 
 # `kind` is Val(:single), Val(:poles) (single pole, c1 and c2 differentiated) or Val(N)
 # (N poles); pole q of a multipole array lies `cells` after pole q-1.
-function _ad_geometry(config::FDTDConfig, state, kind=Val(:single))
+function _ad_geometry(config::FDTDConfig, state, kind, window)
     nx = config.nx
+    ix, iy = config.source.ix, config.source.iy
+    source_active = !isnothing(window) && window.source_active === Val(true)
     return (; nx, ny=config.ny, kind, cells=nx * config.ny,
               pe=size(state.psi_ezx_x1, 1), ph=size(state.psi_hxy_y1, 2),
               rdx=inv(config.dx), rdy=inv(config.dy), ax=config.dt / (mu0 * config.dx),
               ay=config.dt / (mu0 * config.dy), area=config.dx * config.dy,
-              source=(config.source.iy - 1) * nx + config.source.ix - 1)
+              source=(iy - 1) * nx + ix - 1, source_active)
 end
 
 @inline function _ad_update_H!(A, C, g)
@@ -652,15 +657,17 @@ end
 end
 
 # The source term of `_inject_source_debye!` (multipole: `_multipole_step!`) with the
-# differentiated cb, and with pole gradients the differentiated c2.
+# differentiated cb and, with pole gradients, c2 only inside the window.
 @inline function _ad_inject!(A, C, g, source_value)
     s = g.source
-    delta = _ld(A.cb..., s) * source_value / g.area
+    cb = g.source_active ? _ld(A.cb..., s) : _ldc(C.fb..., s)
+    delta = cb * source_value / g.area
     _st(A.Ez..., s, _ld(A.Ez..., s) + delta)
     if g.kind isa Val{:single}
         _st(A.Pz..., s, _ld(A.Pz..., s) + _ldc(C.c2..., s) * delta)
     elseif g.kind isa Val{:poles}
-        _st(A.Pz..., s, _ld(A.Pz..., s) + _ld(A.c2..., s) * delta)
+        c2 = g.source_active ? _ld(A.c2..., s) : _ldc(C.c2..., s)
+        _st(A.Pz..., s, _ld(A.Pz..., s) + c2 * delta)
     else
         _ad_inject_poles!(A.Pz..., C.c2..., s, g.cells, delta, g.kind)
     end
@@ -687,7 +694,7 @@ end
 function _ad_step!(state, material, fixed, polarization, prof, config, rows, window, record,
                    slot, source_value, kind=Val(:single))
     A, C = _ad_arrays(state, material, rows), _ad_constants(fixed, polarization, prof, record)
-    _ad_step!(A, C, _ad_geometry(config, state, kind), window, slot, source_value)
+    _ad_step!(A, C, _ad_geometry(config, state, kind, window), window, slot, source_value)
     return nothing
 end
 
@@ -696,7 +703,7 @@ end
 function _ad_block_loss!(state, material, rows, fixed, polarization, prof, config, waveform,
                          observed, window, record, receivers, lo, hi, loss_parts, kind=Val(:single))
     A, C = _ad_arrays(state, material, rows), _ad_constants(fixed, polarization, prof, record)
-    g = _ad_geometry(config, state, kind)
+    g = _ad_geometry(config, state, kind, window)
     w = window
     cells = _ad_window_cells(w)
     wave, rx, E = _parts(waveform), _parts(receivers), A.Ez

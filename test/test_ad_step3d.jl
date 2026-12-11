@@ -97,3 +97,4 @@ end
         @test 20 * value("rise") / 300 < value("native rise") / 60
     end
 end
+include("test_window_source.jl")

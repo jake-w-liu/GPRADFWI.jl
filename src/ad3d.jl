@@ -259,6 +259,7 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
     # Only the coefficients of the window, the bounding box of the selected anchors,
     # are differentiated; the record of one block holds what their derivative needs.
     window = _ad3_window(grid,cells)
+    source_activity = Val(_ad3_source_active(window,src))
     copyto!(fixed.ca,amp.ca); copyto!(fixed.cb,amp.cb); copyto!(fixed.cp,amp.cp)
     pole_gradients && _copy_arrays!(fixed.pol,pol)
     span_record = isnothing(window) ? 0 : 3*window.cells*span
@@ -303,7 +304,8 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
                     Enzyme.Const(ctx.profiles), Enzyme.Const(ctx.g), Enzyme.Const(src),
                     Enzyme.Const(points), Enzyme.Const(current), Enzyme.Const(observed),
                     Enzyme.Const(window), Enzyme.Const(record), Enzyme.Const(poles),
-                    Enzyme.Const((b-1)*span+1), Enzyme.Const(min(b*span,nt)), Enzyme.Const(loss_parts),Enzyme.Const(seeds))
+                    Enzyme.Const((b-1)*span+1), Enzyme.Const(min(b*span,nt)), Enzyme.Const(loss_parts),
+                    Enzyme.Const(seeds),Enzyme.Const(source_activity))
             end
             ordinary += loss_parts[1]
             tiny += loss_parts[2]

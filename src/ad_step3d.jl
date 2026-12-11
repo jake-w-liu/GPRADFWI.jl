@@ -353,8 +353,12 @@ _ad3_record_step_bytes(window, npoles, poles::Bool) =
 
 _ad3_profile_parts(pr) = map(x -> (_parts(x.b)..., _parts(x.c)..., _parts(x.ik)...), pr)
 
+_ad3_source_active(w, src) = !isnothing(w) && w.ilo <= src[1] <= w.ihi &&
+                             w.jlo <= src[2] <= w.jhi && w.klo <= src[3] <= w.khi
+
 # One step: the production order of `_yee3_native_step!` with the window split.
-@inline function _ad3_window_step!(S, K, state, amp, pol, profiles, g, source, amplitude, w, slot, poles)
+@inline function _ad3_window_step!(S, K, state, amp, pol, fixed, profiles, g, source, amplitude,
+                                   source_active, w, slot, poles)
     _ad3_h_sweep!(S, K, g, Val(1))
     _ad3_h_sweep!(S, K, g, Val(2))
     _ad3_h_sweep!(S, K, g, Val(3))
@@ -362,14 +366,20 @@ _ad3_profile_parts(pr) = map(x -> (_parts(x.b)..., _parts(x.c)..., _parts(x.ik).
     _ad3_e_sweep!(S, K, g, w, slot, poles, Val(1))
     _ad3_e_sweep!(S, K, g, w, slot, poles, Val(2))
     _ad3_e_sweep!(S, K, g, w, slot, poles, Val(3))
-    _yee3_drive_source!(state, amp, pol, profiles, g, source, amplitude, held)
+    if source_active
+        _yee3_drive_source!(state, amp, pol, profiles, g, source, amplitude, held)
+    else
+        _yee3_drive_source!(state, fixed, poles === Val(true) ? fixed.pol : pol,
+                            profiles, g, source, amplitude, held)
+    end
     return nothing
 end
 
 # The block objective of `_ad3_block!` for the window step. `amp` (and with pole
 # gradients `pol`) are differentiated; `fixed` holds their constant copies.
 function _ad3_window_block!(state, amp, pol, rows, fixed, profiles, g, source, receivers, current,
-                            observations, window, record, poles, lo, hi, loss_parts, seeds)
+                            observations, window, record, poles, lo, hi, loss_parts, seeds,
+                            source_activity=Val(_ad3_source_active(window,source)))
     P = poles === Val(true)
     polparts(x) = (_parts(x.c1)..., _parts(x.c0)..., _parts(x.c2)...)
     # Differentiated arrays only in S, constant ones only in K (see the sweeps).
@@ -383,9 +393,11 @@ function _ad3_window_block!(state, amp, pol, rows, fixed, profiles, g, source, r
            rq=length(record.e))
     w = window
     per = isnothing(w) ? 0 : 3 * w.cells
+    source_active = source_activity === Val(true)
     ordinary = tiny = raw_tiny = 0.0
     @inbounds for n in lo:hi
-        _ad3_window_step!(S, K, state, amp, pol, profiles, g, source, current[n], w, (n - lo) * per, poles)
+        _ad3_window_step!(S, K, state, amp, pol, fixed, profiles, g, source, current[n],
+                          source_active, w, (n - lo) * per, poles)
         for r in eachindex(receivers)
             sample = _yee3_read(state, receivers[r]...)
             if !isnothing(seeds)
