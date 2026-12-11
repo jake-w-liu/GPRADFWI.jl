@@ -166,3 +166,4 @@ println("interrupted resume ", waits_for_lock && raised == "InterruptException" 
 include(joinpath(@__DIR__, "flushed_threads.jl"))
 println("flushed threads ", flushed_threads())
 include(joinpath(@__DIR__, "shot_cancellation.jl"))
+include(joinpath(@__DIR__, "shot_batch_budget.jl"))

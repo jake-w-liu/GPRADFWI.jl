@@ -416,9 +416,16 @@ function _concurrent_enzyme_shots(shot,active,ns;variant=Returns(nothing),bytes=
         filter!(!=(k),queue)
     end
     while !isempty(queue)
-        need = maximum(bytes,queue)
-        fits = need > 0 ? Sys.free_memory() ÷ 4 * 3 ÷ need : threads
-        width = Int(min(threads,length(queue),fits))
+        # Only shots in the same batch hold their workspaces concurrently.
+        # A large later shot must not force smaller earlier ones to run alone.
+        remaining = Sys.free_memory() ÷ 4 * 3
+        width = 0
+        for k in Iterators.take(queue, threads)
+            need = bytes(k)
+            need <= remaining || break
+            remaining -= need
+            width += 1
+        end
         batch = splice!(queue,1:max(width,1))
         if width < 2
             for k in batch
