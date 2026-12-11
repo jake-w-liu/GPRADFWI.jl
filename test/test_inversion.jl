@@ -404,7 +404,7 @@ end
 
         # When every trial of the first search fails (here the objective reports an
         # unstable model for those 24 trials), the search restarts along steepest
-        # descent from min(0.01, 1/|g|) and finds a step that satisfies Armijo.
+        # descent from one unit in scaled coordinates and finds a step that satisfies Armijo.
         calls = Ref(0)
         unstable_first(x) = (calls[] += 1; 2 <= calls[] <= 25 ? throw(DomainError(x, "unstable")) : stiff_cost(x))
         retry = GPRADFWI._projected_lbfgs(unstable_first, stiff_gradient, initial, [-1.0], [1.0];

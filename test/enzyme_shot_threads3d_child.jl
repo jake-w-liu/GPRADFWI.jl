@@ -48,5 +48,17 @@ catch err
     string(typeof(err))
 end
 println("failed shot raises ", failed)
+# `GC.enable` acts per thread. A caller that resumes on another thread after the shots
+# must still leave the collector running (a call from a spawned task, which may migrate).
+pauses() = Base.gc_num().pause
+collects() = (before = pauses(); GC.gc(); pauses() > before)
+caller_pool = GPRADFWI._shot_pool()[1]
+runs = map(1:12) do _
+    fetch(Threads.@spawn caller_pool GPRADFWI._concurrent_enzyme_shots(1:3, 3) do k
+        sleep(0.02); k
+    end)
+    collects()
+end
+println("collector runs after spawned calls ", all(runs))
 include(joinpath(@__DIR__, "flushed_threads.jl"))
 println("flushed threads ", flushed_threads())

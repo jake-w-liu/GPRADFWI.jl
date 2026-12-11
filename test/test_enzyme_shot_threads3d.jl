@@ -19,4 +19,5 @@
     @test occursin("failed shot raises DomainError", output)
     # No thread keeps the subnormal mode of the solvers after they return.
     @test occursin("flushed threads 0", output)
+    @test occursin("collector runs after spawned calls true", output)
 end

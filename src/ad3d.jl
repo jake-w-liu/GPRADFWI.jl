@@ -382,14 +382,26 @@ function _concurrent_enzyme_shots(shot,active,ns;variant=Returns(nothing),bytes=
             continue
         end
         GC.gc()
-        was_enabled = GC.enable(false)
-        try
-            # Every shot ends before the collector may run again, also when one of them fails.
-            for (k,result) in zip(batch,_fetch_shots([Threads.@spawn pool shot(k) for k in batch]))
-                out[k] = result
+        # `GC.enable` acts on the thread that calls it, and a task that waits may resume on
+        # another thread. The collector is therefore paused and resumed by a task that stays
+        # on one thread (an `@async` task does not migrate); every shot ends before it may
+        # run again, also when one of them fails.
+        pause = @async begin
+            was_enabled = GC.enable(false)
+            try
+                _fetch_shots([Threads.@spawn pool shot(k) for k in batch])
+            finally
+                GC.enable(was_enabled)
             end
-        finally
-            GC.enable(was_enabled)
+        end
+        results = try
+            fetch(pause)
+        catch err
+            # The error of the first failed shot, as `_fetch_shots` raises it.
+            err isa TaskFailedException ? throw(pause.exception) : rethrow()
+        end
+        for (k,result) in zip(batch,results)
+            out[k] = result
         end
     end
     return out

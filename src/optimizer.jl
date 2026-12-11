@@ -128,20 +128,16 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
         alpha = isempty(rho) && !isfinite(last_gamma) && isfinite(polyak) && polyak > 0 ? polyak : 1.0
         backtracks = 0
         new_terms = f
-        for attempt in 1:3
+        for attempt in 1:2
             if attempt == 2
                 empty!(s_hist)
                 empty!(y_hist)
                 empty!(rho)
                 direction .= .-scaled_g .* scale
-                # One unit in scaled coordinates along the steepest descent, which
-                # does not depend on the scale of the objective either.
+                # One unit in scaled coordinates along the steepest descent, which does
+                # not depend on the scale of the objective either; small-amplitude data
+                # can give an L-BFGS step below the resolution of x.
                 alpha = inv(norm(scaled_g))
-            elseif attempt == 3
-                # Small-amplitude data can give a descent step below the
-                # resolution of x. Try one unit in scaled parameter space.
-                @. direction = -(scaled_g / projected_norm) * scale
-                alpha = 1.0
             end
             for _ in 1:24
                 @. trial = clamp(x + alpha * direction, lower, upper)
