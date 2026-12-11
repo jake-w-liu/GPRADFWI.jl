@@ -300,6 +300,68 @@ function run_fwi(config::FDTDConfig,
         upper_bound_sigma=floatmax(Float64), kwargs...)
 end
 
+# With `:checkpointed` gradients on one thread, the first objective evaluation after
+# each gradient (and the start) is the first trial of a line search, which most
+# iterations accept. That evaluation runs the AD gradients of all shots and takes the
+# misfit from the receiver traces of their forward parts. The traces equal those of the
+# forward solves bit for bit and are summed as in `_native_survey_misfit`, so neither the
+# misfit nor the iterates change, and an accepted trial has its gradient without another
+# forward solve. A rejected first trial loses its reverse sweeps: the next first trial
+# then solves the forward problems, and the one after an accepted first trial runs the
+# gradients again.
+mutable struct _ADFirstTrial
+    const x::Vector{Float64}                  # the last first trial
+    const traces::Vector{Matrix{Float64}}     # its receiver traces, shot by shot
+    gradient::Union{Nothing,Vector{Float64}}  # its gradient, until the next evaluation
+    first::Bool                               # the next evaluation is a first trial
+    eager::Bool                               # the last first trial was accepted
+end
+_ADFirstTrial(configs) =
+    _ADFirstTrial(Float64[], [Matrix{Float64}(undef, c.nt, length(c.rx_ix)) for c in configs],
+                  nothing, true, true)
+
+# Bytes that the first trials keep: the receiver traces of all shots and one gradient.
+_ad_first_trial_bytes(configs, nparams) =
+    sizeof(Float64) * (nparams + sum(c -> c.nt * length(c.rx_ix), configs))
+
+# The data misfit of `x`, or `nothing` when the caller must solve the forward problems.
+# `shot_gradient(k, traces)` returns the data gradient of shot `k` and writes its
+# receiver traces; `observations[k]` holds the data of shot `k`.
+function _ad_first_trial_misfit!(shot_gradient, stage::_ADFirstTrial, x, observations)
+    stage.gradient = nothing
+    stage.first || return nothing
+    stage.first = false
+    resize!(stage.x, length(x)) .= x
+    stage.eager || return nothing
+    g = zeros(length(x))
+    try
+        # The shot order of the gradient call, whose sum this is bit for bit.
+        for k in eachindex(observations)
+            g .+= shot_gradient(k, stage.traces[k])
+        end
+    catch err
+        # A nonfinite field, misfit or gradient: the forward solves decide the objective
+        # as they do without the gradients, and the gradient call raises again.
+        err isa DomainError || rethrow()
+        return nothing
+    end
+    parts = (0.0, 0.0)
+    for k in eachindex(observations)
+        parts = map(+, parts, _accumulate_receiver_loss((0.0, 0.0), stage.traces[k], observations[k]))
+    end
+    stage.gradient = g
+    return _receiver_loss(parts)
+end
+
+# The data gradient of `x` that its objective evaluation computed, or `nothing`. The next
+# objective evaluation is a first trial.
+function _ad_first_trial_gradient!(stage::_ADFirstTrial, x)
+    stage.first = true
+    stage.eager = stage.x == x
+    g, stage.gradient = stage.gradient, nothing
+    return stage.eager ? g : nothing
+end
+
 """
     run_fwi_multisource(configs, obs_datas, src_waveforms, eps_inf_init,
                         deps_map, tau_map, sigma_init, param_mask;
@@ -323,6 +385,17 @@ together need at most `keep_forward_bytes` (default 4 GiB). With
 `keep_forward_bytes=0` none is kept: the peak memory is then that of one source
 with one thread, and with several threads that of the shots that run at the
 same time.
+
+With one thread, the `:checkpointed` gradient runs with the first objective
+evaluation after each gradient, the first trial of a line search, and the
+misfit comes from the receiver traces of its forward parts, which equal those of
+the forward solves bit for bit. When the line search accepts that trial, as it
+does in most iterations, its gradient is already computed, which saves one
+forward solve per source and iteration. A rejected first trial costs its reverse
+sweeps, and the next first trial then solves the forward problems. The traces and
+the gradient count against `keep_forward_bytes`; with `keep_forward_bytes=0`
+every objective evaluation solves the forward problems. Neither choice changes
+the iterates.
 
 When Julia has several threads, the forward solves of an objective evaluation
 and the shots of the `:adjoint` gradient run concurrently on the processor,
@@ -359,8 +432,10 @@ threads.
   backend the fields are Float64.
 - `batch_size`: maximum concurrently propagated shots on the device. One reuses
   the workspace across compatible shots with the smallest trajectory footprint.
-- `keep_forward_bytes`: largest payload, in bytes, of the forward stages that the
-  `:adjoint` gradient on the processor keeps for all sources together (see above).
+- `keep_forward_bytes`: largest payload, in bytes, that the processor gradients keep
+  for all sources together between an objective evaluation and its gradient: the
+  forward stages of `:adjoint`, or the traces and gradient of `:checkpointed`
+  (see above).
 - `eps_scale, sigma_scale`: positive physical increments per unit optimizer coordinate.
 - `verbose`: print progress
 - `lower_bound, upper_bound`: permittivity bounds
@@ -522,8 +597,22 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
     hand_cache = keep_stages ?
         (; x=Float64[], shots=Any[], valid=Ref(false), record=Ref(true), runs=_hand_cell_runs(param_mask),
            histories=Vector{Matrix{Float64}}(undef, length(configs))) : nothing
+    # The checkpointed gradients of the first trials (`_ADFirstTrial`), within the same
+    # budget. With several threads the forward solves of an objective run concurrently
+    # and the reverse-mode shots one after another, so the objective solves them.
+    ad_trials = gradient_backend === :checkpointed && backend === nothing && _shot_pool()[2] == 1 &&
+        _ad_first_trial_bytes(configs, length(x0)) <= keep_forward_bytes ? _ADFirstTrial(configs) : nothing
+    scratch = Any[]  # block boundaries and shadows shared by all shots
     function data_loss(x)
         backend === nothing || return survey(x, false).misfit
+        if ad_trials !== nothing
+            misfit = _ad_first_trial_misfit!(ad_trials, x, obs_datas) do k, traces
+                checkpointed_gradient(x, configs[k], obs_datas[k], src_waveforms[k], eps_inf_init,
+                                      deps_map, tau_map, sigma_init, param_mask, param_type;
+                                      block_size, scratch, traces).gradient
+            end
+            misfit === nothing || return misfit
+        end
         hand_cache === nothing || (hand_cache.valid[] = false)
         if hand_cache !== nothing && hand_cache.record[]
             hand_cache.record[] = false
@@ -600,7 +689,6 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                 reg_sigma=loss_reg_sigma)
     end
 
-    scratch = Any[]  # block boundaries and shadows shared by all shots
     function data_gradient(x)
         if gradient_backend === :finite_difference
             if precision === Float32
@@ -612,6 +700,10 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
             return fd_gradient(data_loss, x; lower=lb_vec, upper=ub_vec)
         elseif backend !== nothing
             return survey(x, true).gradient
+        end
+        if ad_trials !== nothing
+            stored = _ad_first_trial_gradient!(ad_trials, x)
+            stored === nothing || return stored
         end
         g = zeros(length(x))
         shot(k) = (x, configs[k], obs_datas[k], src_waveforms[k], eps_inf_init, deps_map, tau_map,

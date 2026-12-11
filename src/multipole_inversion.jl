@@ -23,15 +23,19 @@ strengths and times remain fixed. As in the single-pole method, only the
 coefficients of the window are differentiated, each window cell records its old
 field, curl term and old polarizations, and the default `block_size` is that of
 `checkpoint_schedule(config, mask; npoles)`. `scratch` keeps restart, record and
-shadow arrays for the next call; it serves one call at a time.
+shadow arrays for the next call; it serves one call at a time. An `nt × nreceiver`
+matrix `traces` receives the receiver traces of the forward part, equal to those of
+`run_forward_multipole!` bit for bit.
 """
 function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matrix{Float64},
                                waveform::Vector{Float64}, eps_bg::Matrix{Float64},
                                medium::MultiPoleDebyeMedium, sigma_bg::Matrix{Float64},
                                mask::BitMatrix, kind::Symbol=:eps_inf;
-                               block_size::Union{Nothing,Int}=nothing, scratch=nothing)
+                               block_size::Union{Nothing,Int}=nothing, scratch=nothing,
+                               traces::Union{Nothing,Matrix{Float64}}=nothing)
     _validate_objective_inputs(x, config, obs, waveform, eps_bg, @view(medium.deps[:,:,1]),
                                @view(medium.tau[:,:,1]), sigma_bg, mask, kind)
+    _validate_traces(traces, config)
     _claim_scratch(scratch)
     try
         nx, ny = config.nx, config.ny
@@ -45,7 +49,7 @@ function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matr
         material = (; dc.ca, dc.cb, dc.cp)
         polarization = _multipole_polarization(dc)
         blocks = _ad_sweep(state, material, polarization, profiles, config, waveform, obs, mask,
-                           schedule, scratch; kind=Val(npoles), step=_multipole_step!)
+                           schedule, scratch; kind=Val(npoles), step=_multipole_step!, traces)
         gradient = zeros(length(x))
         Enzyme.autodiff(Enzyme.Reverse, _multipole_material_pairing, Enzyme.Active,
                         Enzyme.Duplicated(x, gradient), Enzyme.Const(eps_bg), Enzyme.Const(medium),
@@ -62,7 +66,7 @@ end
                       lower_bound=1.0, upper_bound=25.0, lambda=0.0,
                       max_iter=30, verbose=true, callback=nothing,
                       backend=nothing, precision, gradient_backend,
-                      block_size=nothing, batch_size=1)
+                      block_size=nothing, batch_size=1, keep_forward_bytes=4*2^30)
 
 Estimate one high-frequency relative permittivity per selected cell from all
 shots in a multi-pole Debye survey. Each shot can use its own source, receivers,
@@ -80,6 +84,14 @@ accepted physical parameter vector `x`, `n_iter`, and the same iteration
 histories as `run_fwi_multisource`. Neither the initial map nor the acquisition
 is modified. CPU AD processes one shot at a time. On a device, `batch_size`
 limits the number of simultaneous shot trajectories.
+
+With one thread, the `:checkpointed` gradients run with the first objective
+evaluation after each gradient, as in `run_fwi_multisource`: the misfit comes from
+the receiver traces of their forward parts, which equal those of the forward
+solves bit for bit, and an accepted first trial saves one forward solve per shot.
+The traces and the gradient count against `keep_forward_bytes`; with
+`keep_forward_bytes=0` every objective evaluation solves the forward problems.
+Neither choice changes the iterates.
 """
 function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
                            observations::AbstractVector{Matrix{Float64}},
@@ -91,7 +103,8 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
                            verbose::Bool=true, callback=nothing,
                            backend=nothing, precision::Type=_field_precision(backend), batch_size::Int=1,
                            gradient_backend::Symbol=isnothing(backend) ? :checkpointed : :adjoint,
-                           block_size::Union{Nothing,Int}=nothing)
+                           block_size::Union{Nothing,Int}=nothing,
+                           keep_forward_bytes::Integer=4 * 2^30)
     Base.require_one_based_indexing(configs, observations, waveforms)
     isempty(configs) && throw(ArgumentError("at least one source is required"))
     length(observations) == length(waveforms) == length(configs) ||
@@ -100,6 +113,7 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
     isfinite(lower_bound) && isfinite(upper_bound) && 0 < lower_bound <= upper_bound ||
         throw(ArgumentError("permittivity bounds must be finite, positive and ordered"))
     max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
+    keep_forward_bytes >= 0 || throw(ArgumentError("keep_forward_bytes must be nonnegative"))
     batch_size > 0 && (backend !== nothing || batch_size == 1) ||
         throw(ArgumentError("a batch size greater than one requires a kernel backend"))
     if backend === nothing && precision !== Float64
@@ -136,19 +150,33 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
                              medium, sigma, mask, :eps_inf; precision, batch_size,
                              gradient=with_gradient)
     end
-    function terms(x)
-        data = if backend === nothing
-            _native_survey_misfit(run_forward_multipole!, x, configs, observations, waveforms,
-                                 eps_init, (medium,), sigma, mask, :eps_inf)
-        else
-            survey(x, false).misfit
+    # The checkpointed gradients of the first trials (`_ADFirstTrial`), on one thread.
+    ad_trials = gradient_backend === :checkpointed && backend === nothing && _shot_pool()[2] == 1 &&
+        _ad_first_trial_bytes(configs, length(x0)) <= keep_forward_bytes ? _ADFirstTrial(configs) : nothing
+    scratch = Any[]  # block boundaries and shadows shared by all shots
+    function data_misfit(x)
+        backend === nothing || return survey(x, false).misfit
+        if ad_trials !== nothing
+            misfit = _ad_first_trial_misfit!(ad_trials, x, observations) do k, traces
+                checkpointed_gradient(x, configs[k], observations[k], waveforms[k], eps_init, medium,
+                                      sigma, mask; block_size, scratch, traces).gradient
+            end
+            misfit === nothing || return misfit
         end
+        return _native_survey_misfit(run_forward_multipole!, x, configs, observations, waveforms,
+                                     eps_init, (medium,), sigma, mask, :eps_inf)
+    end
+    function terms(x)
+        data = data_misfit(x)
         reg = iszero(lambda) ? 0.0 : lambda * tikhonov_penalty(x, idx_map, mask)
         return (total=data + reg, data=data, reg_eps=reg, reg_sigma=0.0)
     end
-    scratch = Any[]  # block boundaries and shadows shared by all shots
     function data_gradient(x)
         backend === nothing || return survey(x, true).gradient
+        if ad_trials !== nothing
+            stored = _ad_first_trial_gradient!(ad_trials, x)
+            stored === nothing || return stored
+        end
         g = zeros(length(x))
         for k in eachindex(configs)
             if gradient_backend === :checkpointed

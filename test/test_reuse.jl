@@ -222,6 +222,103 @@ end
     @test 0.6trajectory < per_shot() < 1.6trajectory
 end
 
+@testset "AD gradients with the first trials" begin
+    nx,ny,nt = 40,36,260
+    shots = [create_config(;nx,ny,dx=0.01,fc=600e6,npml=5,nt,src_ix=12+6k,src_iy=9,rx_iy=9,
+                           rx_ix_list=collect(8:4:32)) for k in 1:3]
+    eps_bg = fill(4.0,nx,ny); deps = fill(1.5,nx,ny); tau = fill(0.3e-9,nx,ny); sigma = fill(3e-3,nx,ny)
+    truth = copy(eps_bg); truth[17:23,15:21] .= 6.0
+    waves = map(create_source,shots)
+    obs = [run_forward!(c,truth,deps,tau,sigma,w) for (c,w) in zip(shots,waves)]
+    mask = falses(nx,ny); mask[12:28,10:26] .= true
+    cells = count(mask)
+    cfg = shots[1]
+    nr = length(cfg.rx_ix)
+    # The forward parts write the receiver traces of the forward solve bit for bit, in
+    # one block and in eight (the last of one step), and the gradient does not change.
+    for kind in (:eps_inf,:sigma,:both), block_size in (nothing,37)
+        e,c = eps_bg[mask] .+ 0.5, sigma[mask] .+ 1e-3
+        x = kind === :both ? vec(permutedims(hcat(e,c))) : kind === :sigma ? c : e
+        maps = GPRADFWI._unpack_material_maps(x,eps_bg,sigma,mask,kind)
+        traces = fill(NaN,nt,nr)
+        plain = checkpointed_gradient(x,cfg,obs[1],waves[1],eps_bg,deps,tau,sigma,mask,kind;block_size)
+        kept = checkpointed_gradient(x,cfg,obs[1],waves[1],eps_bg,deps,tau,sigma,mask,kind;block_size,traces)
+        @test traces == run_forward!(cfg,maps[1],deps,tau,maps[2],waves[1])
+        @test kept.gradient == plain.gradient && kept.misfit == plain.misfit
+    end
+    medium = MultiPoleDebyeMedium(cat(deps ./ 2,deps ./ 3;dims=3),cat(tau,3 .* tau;dims=3))
+    e = eps_bg[mask] .+ 0.4
+    moved = copy(eps_bg); moved[mask] .= e
+    obs_poles = [run_forward_multipole!(c,truth,medium,sigma,w) for (c,w) in zip(shots,waves)]
+    traces = fill(NaN,nt,nr)
+    checkpointed_gradient(e,cfg,obs_poles[1],waves[1],eps_bg,medium,sigma,mask;block_size=37,traces)
+    @test traces == run_forward_multipole!(cfg,moved,medium,sigma,waves[1])
+    @test_throws DimensionMismatch checkpointed_gradient(e,cfg,obs[1],waves[1],eps_bg,deps,tau,sigma,mask;
+                                                         traces=zeros(nt-1,nr))
+    @test_throws DimensionMismatch checkpointed_gradient(e,cfg,obs_poles[1],waves[1],eps_bg,medium,sigma,mask;
+                                                         traces=zeros(nt,nr+1))
+
+    # The bookkeeping of the first trials, with a stand-in for the shot gradients that
+    # counts its calls: shot k writes traces of x[1]+k and returns k*x[1] in every entry.
+    observations = [zeros(c.nt,length(c.rx_ix)) for c in shots[1:2]]
+    stage = GPRADFWI._ADFirstTrial(shots[1:2])
+    calls = Ref(0)
+    standin(x) = (k,traces) -> (calls[] += 1; fill!(traces,x[1]+k); fill(k*x[1],length(x)))
+    misfit!(x,f=standin(x)) = GPRADFWI._ad_first_trial_misfit!(f,stage,x,observations)
+    gradient!(x) = GPRADFWI._ad_first_trial_gradient!(stage,x)
+    x0,x1,x2,x3,x4 = [1.0,2.0],[1.5,2.0],[1.25,2.0],[1.1,2.0],[1.05,2.0]
+    # The start: the misfit is that of the traces, 0.5*(2^2+3^2) per sample, and the
+    # gradient call takes the stored gradients.
+    @test misfit!(x0) == 0.5*13*nt*nr && calls[] == 2
+    @test gradient!(x0) == [3.0,3.0] && calls[] == 2
+    # A rejected first trial ran the gradients; the backtracking trial solves the forward
+    # problems, and its point has no stored gradient.
+    @test misfit!(x1) isa Float64 && calls[] == 4
+    @test misfit!(x2) === nothing && calls[] == 4
+    @test gradient!(x2) === nothing
+    # After a rejected first trial, the next first trial solves the forward problems; once
+    # one is accepted, the first trial after it runs the gradients again.
+    @test misfit!(x3) === nothing && calls[] == 4
+    @test gradient!(x3) === nothing
+    @test misfit!(x4) isa Float64 && calls[] == 6
+    @test gradient!(x4) == [3*1.05,3*1.05]
+    # A nonfinite misfit or gradient leaves the objective to the forward solves and stores
+    # nothing; other errors propagate.
+    @test misfit!(x4,(k,traces) -> throw(DomainError(NaN,"nonfinite"))) === nothing
+    @test gradient!(x4) === nothing
+    @test_throws ArgumentError misfit!(x4,(k,traces) -> throw(ArgumentError("other")))
+
+    # The drivers: the iterates equal those without the stored gradients bit for bit. The
+    # run rejects the first trial of iteration 9, solves the forward problems for the
+    # first trial of iteration 10 and stores the gradients again from iteration 11.
+    same(a,b) = a.eps_inf_est == b.eps_inf_est && a.loss_history == b.loss_history &&
+                a.grad_norm_history == b.grad_norm_history && a.line_search_backtracks == b.line_search_backtracks &&
+                isequal(a.step_alpha_history,b.step_alpha_history)   # the first step length is NaN
+    fit(;kw...) = run_fwi_multisource(shots,obs,waves,eps_bg,deps,tau,sigma,mask;gradient_backend=:checkpointed,
+                                      lambda=1e-3,verbose=false,kw...)
+    stored,plain = fit(;max_iter=12),fit(;max_iter=12,keep_forward_bytes=0)
+    @test same(stored,plain) && stored.n_iter == 12
+    @test findall(>(0),stored.line_search_backtracks) == [10]   # entry 1 is the start
+    joint = (;param_type=:both,max_iter=3,lambda_sigma=1e-3)
+    @test same(fit(;joint...),fit(;joint...,keep_forward_bytes=0))
+    poles(;kw...) = run_fwi_multipole(shots,obs_poles,waves,eps_bg,medium,sigma,mask;lambda=1e-3,verbose=false,
+                                      max_iter=4,kw...)
+    @test same(poles(),poles(;keep_forward_bytes=0))
+    @test_throws ArgumentError poles(;keep_forward_bytes=-1)
+    # With one thread, the objective of the start comes from the gradients: no forward
+    # solve runs, each of which allocates at least its four fields. The traces and the
+    # gradient count against the budget.
+    if GPRADFWI._shot_pool()[2] == 1
+        budget = GPRADFWI._ad_first_trial_bytes(shots,cells)
+        @test budget == sizeof(Float64)*(cells + 3*nt*nr)
+        start(;kw...) = warmed_bytes(() -> fit(;max_iter=0,kw...))
+        @test start(;keep_forward_bytes=budget-1) - start(;keep_forward_bytes=budget) >=
+              length(shots)*4*nx*ny*sizeof(Float64)
+        start_poles(;kw...) = warmed_bytes(() -> poles(;max_iter=0,kw...))
+        @test start_poles(;keep_forward_bytes=0) - start_poles() >= length(shots)*4*nx*ny*sizeof(Float64)
+    end
+end
+
 @testset "Time steps and boundary copies allocate nothing" begin
     config = create_config(;nx=30,ny=26,dx=0.01,fc=600e6,npml=4,src_ix=10,src_iy=7,rx_iy=7,rx_ix_list=[9,13,17],nt=8)
     nx,ny = config.nx,config.ny

@@ -701,7 +701,8 @@ end
 # The block loss of `_wave_block_loss!` for `_ad_step!`: steps lo:hi write the record
 # from slot 0 on. `receivers` holds the zero-based offsets of the receiver cells.
 function _ad_block_loss!(state, material, rows, fixed, polarization, prof, config, waveform,
-                         observed, window, record, receivers, lo, hi, loss_parts, kind=Val(:single))
+                         observed, window, record, receivers, lo, hi, loss_parts, kind=Val(:single),
+                         traces=nothing)
     A, C = _ad_arrays(state, material, rows), _ad_constants(fixed, polarization, prof, record)
     g = _ad_geometry(config, state, kind, window)
     w = window
@@ -711,7 +712,11 @@ function _ad_block_loss!(state, material, rows, fixed, polarization, prof, confi
     @inbounds for n in lo:hi
         _ad_step!(A, C, g, w, (n - lo) * cells, _ldc(wave..., n - 1))
         for r in eachindex(receivers)
-            residual = _ld(E..., _ldci(rx..., r - 1)) - observed[n, r]
+            field = _ld(E..., _ldci(rx..., r - 1))
+            # The trace of the forward part, which equals that of the forward solve: an
+            # inversion driver takes the objective from it (`_ad_stage_objective!`).
+            traces === nothing || (traces[n, r] = field)
+            residual = field - observed[n, r]
             if _tiny_residual(residual)
                 tiny += _half_square(residual * 0x1p64)
                 raw_tiny += _half_square(residual)
@@ -766,9 +771,10 @@ end
 # `dmaterial` is valid until the next call with the same scratch.
 # `kind` selects the step (see `_ad_geometry`); `step` is the production step that
 # stores the block boundaries, called with `polarization`, or with `material` itself
-# when `polarization` is `nothing` (kind :poles).
+# when `polarization` is `nothing` (kind :poles). An `nt x nreceiver` matrix `traces`
+# receives the receiver traces of the forward parts; every step lies in one block.
 function _ad_sweep(state, material, polarization, profiles, config, waveform, obs, mask,
-                   schedule, scratch=nothing; kind=Val(:single), step=_wave_step!)
+                   schedule, scratch=nothing; kind=Val(:single), step=_wave_step!, traces=nothing)
     window = _ad_window(config, mask)
     cells = _ad_window_cells(window)
     prof = _ad_profiles(config, profiles)
@@ -822,7 +828,7 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
                 Enzyme.Const(prof), Enzyme.Const(config), Enzyme.Const(waveform), Enzyme.Const(obs),
                 Enzyme.Const(window), Enzyme.Const(record), Enzyme.Const(receivers),
                 Enzyme.Const(lo), Enzyme.Const(hi),
-                Enzyme.Const(block_parts), Enzyme.Const(kind))
+                Enzyme.Const(block_parts), Enzyme.Const(kind), Enzyme.Const(traces))
         end
         loss_parts = (loss_parts[1] + block_parts[1], loss_parts[2] + block_parts[2])
         if b < schedule.nblocks

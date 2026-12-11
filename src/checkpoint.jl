@@ -127,16 +127,19 @@ sweeps all steps in one block, which saves one forward solve.
 An initially empty `scratch::Vector{Any}` keeps the restart, record and shadow
 arrays for the next call. The inversion drivers share one between the shots of a survey,
 which they run one after another: a scratch serves one call at a time, and a call refuses
-one that another call holds.
+one that another call holds. An `nt × nreceiver` matrix `traces` receives the receiver
+traces of the forward part, equal to those of `run_forward!` bit for bit.
 """
 function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
                                obs::Matrix{Float64}, waveform::Vector{Float64},
                                eps_bg::Matrix{Float64}, deps::Matrix{Float64},
                                tau::Matrix{Float64}, sigma_bg::Matrix{Float64},
                                mask::BitMatrix, param_type::Symbol=:eps_inf;
-                               block_size::Union{Nothing,Int}=nothing, scratch=nothing)
+                               block_size::Union{Nothing,Int}=nothing, scratch=nothing,
+                               traces::Union{Nothing,Matrix{Float64}}=nothing)
     _validate_objective_inputs(params_flat, config, obs, waveform, eps_bg,
                                deps, tau, sigma_bg, mask, param_type)
+    _validate_traces(traces, config)
     _claim_scratch(scratch)
     try
         schedule = checkpoint_schedule(config, mask; block_size)
@@ -146,7 +149,7 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
         polarization = (; dc.c1, dc.c2)
         state, profiles = _wave_workspace(config)
         reverse_result = _ad_sweep(state, material, polarization, profiles, config, waveform, obs,
-                                   mask, schedule, scratch)
+                                   mask, schedule, scratch; traces)
         gradient = zeros(length(params_flat))
         Enzyme.autodiff(Enzyme.Reverse, _material_pairing, Enzyme.Active,
                         Enzyme.Duplicated(params_flat, gradient), Enzyme.Const(eps_bg),
@@ -158,6 +161,10 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
         _release_scratch(scratch)
     end
 end
+
+_validate_traces(::Nothing, config) = nothing
+_validate_traces(traces, config) = size(traces) == (config.nt, length(config.rx_ix)) ? nothing :
+    throw(DimensionMismatch("traces must have size $((config.nt, length(config.rx_ix))); got $(size(traces))"))
 
 # Entry `k` of the storage that an inversion driver keeps between the
 # checkpointed gradients of its shots: the two shadows, then the block
