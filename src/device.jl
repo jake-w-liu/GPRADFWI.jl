@@ -357,8 +357,11 @@ end
 
 function _device_coefficients(config, eps_inf, medium::MultiPoleDebyeMedium, sigma, src)
     _validate_forward_inputs(config,eps_inf,view(medium.deps,:,:,1),view(medium.tau,:,:,1),sigma,src)
+    # As on the native path, the coefficients validate every material value first, so that an
+    # invalid eps_inf is reported as such and not as a stability violation.
+    dc = init_multipole_coeffs(eps_inf,medium,sigma,config.dt,config.nx,config.ny)
     _validate_material_cfl(config, minimum(@view eps_inf[2:end-1,2:end-1]))
-    return init_multipole_coeffs(eps_inf,medium,sigma,config.dt,config.nx,config.ny)
+    return dc
 end
 
 """

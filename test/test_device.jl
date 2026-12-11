@@ -69,6 +69,14 @@ function test_device_backend(backend; precisions=(Float64,Float32))
                     end
                 end
             end
+            # An invalid material value is reported as such on both paths, and not as a
+            # stability violation on one of them.
+            invalid = copy(ei)
+            invalid[12,12] = NaN
+            message(f) = try f(); "no error" catch err; sprint(showerror,err) end
+            native = message(() -> run_forward_multipole!(c,invalid,medium,sigma,src))
+            @test occursin("eps_inf",native)
+            @test message(() -> run_forward_multipole!(backend,c,invalid,medium,sigma,src;precision=Float64)) == native
         end
     end
 end
