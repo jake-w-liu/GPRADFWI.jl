@@ -162,6 +162,23 @@ end
     @test checkpointed_gradient(x, cfg, obs, wave, eps, d, t, s, mask; scratch).gradient == serial.gradient
 end
 
+@testset "Retained 2D forward-stage payload" begin
+    for width in (0,2)
+        c = create_config(nx=9,ny=7,dx=.013,fc=4e8,npml=width,src_ix=3,src_iy=3,
+                          rx_ix_list=[3,5],rx_iy=3,nt=4)
+        e = fill(2.,9,7)
+        z = zero(e)
+        mask = falses(size(e))
+        mask[3:5,3] .= true
+        runs,nc = GPRADFWI._hand_cell_runs(mask)
+        shot = GPRADFWI._hand_shot_forward(c,zeros(c.nt,2),zeros(c.nt),e,z,z,z,runs,nc)
+        coefficient_bytes = sum(name -> sizeof(getproperty(shot.dc,name)),propertynames(shot.dc))
+        retained = sizeof(shot.traces) + sizeof(shot.residual) + sum(sizeof,shot.state) +
+                   sum(sizeof,shot.profiles) + coefficient_bytes
+        @test GPRADFWI._hand_stage_bytes(c,nc) == retained
+    end
+end
+
 @testset "Kept 2D forward stages" begin
     nx,ny,nt = 60,60,400
     shots = [create_config(;nx,ny,dx=0.01,fc=600e6,npml=5,nt,src_ix=15+5k,src_iy=10,rx_iy=10,
