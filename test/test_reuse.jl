@@ -123,9 +123,9 @@ end
     default = checkpointed_gradient(x,shots[1],obs[1],waves[1],eps_bg,deps,tau,sigma,mask;scratch)
     @test default.schedule.nblocks == 1 && default.stats.replayed_steps == 0
     @test default.gradient ≈ single(1).gradient rtol=1e-13
-    # The four-property gradient keeps the same arrays in its own scratch.
+    # The four-property gradient keeps the same arrays in its own scratch (blocks of six steps).
     material_scratch = Any[]
-    debye(k;kw...) = debye_gradient(shots[k],obs[k],waves[k],eps_bg,deps,tau,sigma,mask;kw...)
+    debye(k;kw...) = debye_gradient(shots[k],obs[k],waves[k],eps_bg,deps,tau,sigma,mask;block_size=6,kw...)
     for k in (1,2,1)
         a,b = debye(k;scratch=material_scratch),debye(k)
         @test a.misfit == b.misfit

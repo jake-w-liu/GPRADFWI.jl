@@ -270,6 +270,203 @@ end
     return nothing
 end
 
+# ---- pole gradients and several poles -----------------------------------------------
+# `debye_gradient` also differentiates the pole recurrence c1, c2 (kind :poles), and the
+# multipole step advances N polarizations, pole q of an array lying (q-1)*cells after
+# pole 1 (kind Val(N)); both keep the arithmetic of their production steps.
+
+# Single pole with differentiated c1 and c2: `_ad_e_active!` with the new field written
+# to the record RN, and the polarization advanced in a third loop in the same form,
+#     P = (f1*pold + f2*enew) + ((c1 - f1)*R3 + (c2 - f2)*RN).
+@noinline function _ad_e_active_pg!(mE, pE, mP, pP, mHy, pHy, mHx, pHx, mT, pT, mW, pW,
+                                    mca, pca, mcb, pcb, mcp, pcp, mc1, pc1, mc2, pc2,
+                                    mfa, pfa, mfb, pfb, mfp, pfp, mf1, pf1, mf2, pf2,
+                                    mX, pX, mrk, prk, mbx, pbx, mcx, pcx, mY, pY,
+                                    mR1, pR1, mR2, pR2, mR3, pR3, mRN, pRN,
+                                    nx::Int, p::Int, i0::Int, i1::Int, j0::Int, j1::Int,
+                                    xoff::Int, yoff::Int, rdx::Float64, rdy::Float64,
+                                    ry::Float64, bey::Float64, cey::Float64, rbase::Int, rstride::Int)
+    len = i1 - i0 + 1
+    for j in j0:j1
+        k = (j - 1) * nx + i0 - 1
+        kX = (j - 1) * p + i0 - xoff - 1
+        kY = (j - yoff - 1) * nx + i0 - 1
+        r = rbase + (j - j0) * rstride
+        for n in 0:len-1
+            _st(mT, pT, n, _ld(mHy, pHy, k + n - 1))
+        end
+        for n in 0:len-1
+            c = k + n
+            dHy = _ld(mHy, pHy, c) - _ld(mT, pT, n)
+            dHx = _ld(mHx, pHx, c) - _ld(mHx, pHx, c - nx)
+            rx = isnothing(mX) ? rdx : _ldc(mrk, prk, i0 - 1 + n)
+            curl = dHy * rx - dHx * ry
+            correction = 0.0
+            if !isnothing(mX)
+                value = _ldc(mbx, pbx, i0 - 1 + n) * _ld(mX, pX, kX + n) + _ldc(mcx, pcx, i0 - 1 + n) * dHy
+                _st(mX, pX, kX + n, value)
+                correction += value * rdx
+            end
+            if !isnothing(mY)
+                value = bey * _ld(mY, pY, kY + n) + cey * dHx
+                _st(mY, pY, kY + n, value)
+                correction -= value * rdy
+            end
+            q = curl + correction
+            _st(mW, pW, n, q)
+            _st(mR1, pR1, r + n, _ld(mE, pE, c))
+            _st(mR2, pR2, r + n, q)
+            _st(mR3, pR3, r + n, _ld(mP, pP, c))
+        end
+        for n in 0:len-1
+            c = k + n
+            eold, pold, q = _ld(mE, pE, c), _ld(mP, pP, c), _ld(mW, pW, n)
+            fa, fb, fp = _ldc(mfa, pfa, c), _ldc(mfb, pfb, c), _ldc(mfp, pfp, c)
+            enew = fa * eold + fb * q + fp * pold
+            enew += ((_ld(mca, pca, c) - fa) * _ldc(mR1, pR1, r + n) +
+                     (_ld(mcb, pcb, c) - fb) * _ldc(mR2, pR2, r + n)) +
+                    (_ld(mcp, pcp, c) - fp) * _ldc(mR3, pR3, r + n)
+            _st(mE, pE, c, enew)
+            _st(mRN, pRN, r + n, enew)
+        end
+        for n in 0:len-1
+            c = k + n
+            f1, f2 = _ldc(mf1, pf1, c), _ldc(mf2, pf2, c)
+            value = f1 * _ld(mP, pP, c) + f2 * _ld(mE, pE, c)
+            value += (_ld(mc1, pc1, c) - f1) * _ldc(mR3, pR3, r + n) + (_ld(mc2, pc2, c) - f2) * _ldc(mRN, pRN, r + n)
+            _st(mP, pP, c, value)
+        end
+    end
+    return nothing
+end
+
+# The pole sums of the multipole `_debye_cell!`: feedback 0.0 + cp_1*P_1 + ..., and the
+# recurrences P_q = c1_q*P_q + c2_q*enew.
+@generated function _ad_feedback(mcp, pcp, mP, pP, c, cells, ::Val{N}) where {N}
+    ex = :(0.0)
+    for q in 1:N
+        ex = :($ex + _ldc(mcp, pcp, c + $(q - 1) * cells) * _ld(mP, pP, c + $(q - 1) * cells))
+    end
+    return Expr(:block, Expr(:meta, :inline), ex)
+end
+@generated function _ad_relax!(mP, pP, mc1, pc1, mc2, pc2, enew, c, cells, ::Val{N}) where {N}
+    body = [:(let o = c + $(q - 1) * cells
+                  _st(mP, pP, o, _ldc(mc1, pc1, o) * _ld(mP, pP, o) + _ldc(mc2, pc2, o) * enew)
+              end) for q in 1:N]
+    return Expr(:block, Expr(:meta, :inline), body..., :(return nothing))
+end
+@generated function _ad_record_poles!(mRQ, pRQ, mP, pP, c, r, cells, rq, ::Val{N}) where {N}
+    body = [:(_st(mRQ, pRQ, r + $(q - 1) * rq, _ld(mP, pP, c + $(q - 1) * cells))) for q in 1:N]
+    return Expr(:block, Expr(:meta, :inline), body..., :(return nothing))
+end
+@generated function _ad_pole_bracket(mcp, pcp, mfp, pfp, mRQ, pRQ, c, r, cells, rq, ::Val{N}) where {N}
+    ex = :(0.0)
+    for q in 1:N
+        o, s = :(c + $(q - 1) * cells), :(r + $(q - 1) * rq)
+        ex = q == 1 ? :((_ld(mcp, pcp, $o) - _ldc(mfp, pfp, $o)) * _ldc(mRQ, pRQ, $s)) :
+                      :($ex + (_ld(mcp, pcp, $o) - _ldc(mfp, pfp, $o)) * _ldc(mRQ, pRQ, $s))
+    end
+    return Expr(:block, Expr(:meta, :inline), ex)
+end
+
+# Several poles, constant coefficients (the multipole `_update_E_debye!`).
+@noinline function _ad_e_fixed_mp!(mE, pE, mP, pP, mHy, pHy, mHx, pHx, mT, pT,
+                                   mca, pca, mcb, pcb, mcp, pcp, mc1, pc1, mc2, pc2,
+                                   mX, pX, mrk, prk, mbx, pbx, mcx, pcx, mY, pY,
+                                   nx::Int, p::Int, i0::Int, i1::Int, j0::Int, j1::Int,
+                                   xoff::Int, yoff::Int, rdx::Float64, rdy::Float64,
+                                   ry::Float64, bey::Float64, cey::Float64, np::Val, cells::Int)
+    len = i1 - i0 + 1
+    for j in j0:j1
+        k = (j - 1) * nx + i0 - 1
+        kX = (j - 1) * p + i0 - xoff - 1
+        kY = (j - yoff - 1) * nx + i0 - 1
+        for n in 0:len-1
+            _st(mT, pT, n, _ld(mHy, pHy, k + n - 1))
+        end
+        for n in 0:len-1
+            c = k + n
+            dHy = _ld(mHy, pHy, c) - _ld(mT, pT, n)
+            dHx = _ld(mHx, pHx, c) - _ld(mHx, pHx, c - nx)
+            rx = isnothing(mX) ? rdx : _ldc(mrk, prk, i0 - 1 + n)
+            curl = dHy * rx - dHx * ry
+            correction = 0.0
+            if !isnothing(mX)
+                value = _ldc(mbx, pbx, i0 - 1 + n) * _ld(mX, pX, kX + n) + _ldc(mcx, pcx, i0 - 1 + n) * dHy
+                _st(mX, pX, kX + n, value)
+                correction += value * rdx
+            end
+            if !isnothing(mY)
+                value = bey * _ld(mY, pY, kY + n) + cey * dHx
+                _st(mY, pY, kY + n, value)
+                correction -= value * rdy
+            end
+            feedback = _ad_feedback(mcp, pcp, mP, pP, c, cells, np)
+            enew = _ldc(mca, pca, c) * _ld(mE, pE, c) + _ldc(mcb, pcb, c) * (curl + correction) + feedback
+            _st(mE, pE, c, enew)
+            _ad_relax!(mP, pP, mc1, pc1, mc2, pc2, enew, c, cells, np)
+        end
+    end
+    return nothing
+end
+
+# Several poles, Ampère coefficients ca, cb and cp_q differentiated: the old field, the
+# curl term and the N old polarizations are recorded (R1, R2 and RQ at r + (q-1)*rq), and
+#     enew = (fa*eold + fb*q + feedback) + (((ca - fa)*R1 + (cb - fb)*R2) + sum_q (cp_q - fp_q)*RQ_q).
+@noinline function _ad_e_active_mp!(mE, pE, mP, pP, mHy, pHy, mHx, pHx, mT, pT, mW, pW,
+                                    mca, pca, mcb, pcb, mcp, pcp, mfa, pfa, mfb, pfb, mfp, pfp,
+                                    mc1, pc1, mc2, pc2,
+                                    mX, pX, mrk, prk, mbx, pbx, mcx, pcx, mY, pY,
+                                    mR1, pR1, mR2, pR2, mRQ, pRQ,
+                                    nx::Int, p::Int, i0::Int, i1::Int, j0::Int, j1::Int,
+                                    xoff::Int, yoff::Int, rdx::Float64, rdy::Float64,
+                                    ry::Float64, bey::Float64, cey::Float64, rbase::Int, rstride::Int,
+                                    np::Val, cells::Int, rq::Int)
+    len = i1 - i0 + 1
+    for j in j0:j1
+        k = (j - 1) * nx + i0 - 1
+        kX = (j - 1) * p + i0 - xoff - 1
+        kY = (j - yoff - 1) * nx + i0 - 1
+        r = rbase + (j - j0) * rstride
+        for n in 0:len-1
+            _st(mT, pT, n, _ld(mHy, pHy, k + n - 1))
+        end
+        for n in 0:len-1
+            c = k + n
+            dHy = _ld(mHy, pHy, c) - _ld(mT, pT, n)
+            dHx = _ld(mHx, pHx, c) - _ld(mHx, pHx, c - nx)
+            rx = isnothing(mX) ? rdx : _ldc(mrk, prk, i0 - 1 + n)
+            curl = dHy * rx - dHx * ry
+            correction = 0.0
+            if !isnothing(mX)
+                value = _ldc(mbx, pbx, i0 - 1 + n) * _ld(mX, pX, kX + n) + _ldc(mcx, pcx, i0 - 1 + n) * dHy
+                _st(mX, pX, kX + n, value)
+                correction += value * rdx
+            end
+            if !isnothing(mY)
+                value = bey * _ld(mY, pY, kY + n) + cey * dHx
+                _st(mY, pY, kY + n, value)
+                correction -= value * rdy
+            end
+            q = curl + correction
+            _st(mW, pW, n, q)
+            _st(mR1, pR1, r + n, _ld(mE, pE, c))
+            _st(mR2, pR2, r + n, q)
+            _ad_record_poles!(mRQ, pRQ, mP, pP, c, r + n, cells, rq, np)
+        end
+        for n in 0:len-1
+            c = k + n
+            fa, fb = _ldc(mfa, pfa, c), _ldc(mfb, pfb, c)
+            enew = fa * _ld(mE, pE, c) + fb * _ld(mW, pW, n) + _ad_feedback(mfp, pfp, mP, pP, c, cells, np)
+            enew += ((_ld(mca, pca, c) - fa) * _ldc(mR1, pR1, r + n) + (_ld(mcb, pcb, c) - fb) * _ldc(mR2, pR2, r + n)) +
+                    _ad_pole_bracket(mcp, pcp, mfp, pfp, mRQ, pRQ, c, r + n, cells, rq, np)
+            _st(mE, pE, c, enew)
+            _ad_relax!(mP, pP, mc1, pc1, mc2, pc2, enew, c, cells, np)
+        end
+    end
+    return nothing
+end
+
 # ---- drivers ---------------------------------------------------------------------------
 
 # The constant arrays of the step: CPML profiles, with 1/(kappa*d) for the electric and
@@ -310,22 +507,32 @@ function _ad_arrays(state, material, rows)
               hyx1=_parts(state.psi_hyx_x1), hyx2=_parts(state.psi_hyx_x2),
               ezy1=_parts(state.psi_ezy_y1), ezy2=_parts(state.psi_ezy_y2),
               hxy1=_parts(state.psi_hxy_y1), hxy2=_parts(state.psi_hxy_y2),
-              T=_parts(rows.buffer), W=_parts(rows.work),
-              ca=_parts(material.ca), cb=_parts(material.cb), cp=_parts(material.cp))
+              T=_parts(rows.buffer), W=_parts(rows.work), V=haskey(rows, :old) ? _parts(rows.old) : _NO_ARRAY,
+              ca=_parts(material.ca), cb=_parts(material.cb), cp=_parts(material.cp),
+              # With pole gradients c1 and c2 are differentiated too (kind :poles).
+              c1=haskey(material, :c1) ? _parts(material.c1) : _NO_ARRAY,
+              c2=haskey(material, :c2) ? _parts(material.c2) : _NO_ARRAY)
 end
 
+# Without a constant `polarization` (kind :poles), c1 and c2 are the copies in `fixed`.
 function _ad_constants(fixed, polarization, prof, record)
+    pc = isnothing(polarization) ? fixed : polarization
     return (; fa=_parts(fixed.ca), fb=_parts(fixed.cb), fp=_parts(fixed.cp),
-              c1=_parts(polarization.c1), c2=_parts(polarization.c2),
+              c1=_parts(pc.c1), c2=_parts(pc.c2),
               be_x=_parts(prof.be_x), ce_x=_parts(prof.ce_x), be_y=_parts(prof.be_y), ce_y=_parts(prof.ce_y),
               bh_x=_parts(prof.bh_x), ch_x=_parts(prof.ch_x), bh_y=_parts(prof.bh_y), ch_y=_parts(prof.ch_y),
               rkex=_parts(prof.rkex), rkey=_parts(prof.rkey), skx=_parts(prof.skx), sky=_parts(prof.sky),
-              R1=_parts(record.e), R2=_parts(record.q), R3=_parts(record.p))
+              R1=_parts(record.e), R2=_parts(record.q), R3=_parts(record.p),
+              RN=haskey(record, :n) ? _parts(record.n) : _NO_ARRAY,
+              rq=length(record.e))
 end
 
-function _ad_geometry(config::FDTDConfig, state)
+# `kind` is Val(:single), Val(:poles) (single pole, c1 and c2 differentiated) or Val(N)
+# (N poles); pole q of a multipole array lies `cells` after pole q-1.
+function _ad_geometry(config::FDTDConfig, state, kind=Val(:single))
     nx = config.nx
-    return (; nx, ny=config.ny, pe=size(state.psi_ezx_x1, 1), ph=size(state.psi_hxy_y1, 2),
+    return (; nx, ny=config.ny, kind, cells=nx * config.ny,
+              pe=size(state.psi_ezx_x1, 1), ph=size(state.psi_hxy_y1, 2),
               rdx=inv(config.dx), rdy=inv(config.dy), ax=config.dt / (mu0 * config.dx),
               ay=config.dt / (mu0 * config.dy), area=config.dx * config.dy,
               source=(config.source.iy - 1) * nx + config.source.ix - 1)
@@ -362,32 +569,54 @@ end
 # and the columns beside it use the constant coefficients, the cells inside it the
 # differentiated ones. `X` and `Y` are the CPML memories with their profiles, or
 # `_NO_ARRAY` tuples.
-@inline function _ad_e_rect!(A, C, g, w, slot, i0, i1, j0, j1, X, xoff, Y, yoff, ry, bey, cey)
+# The constant-coefficient kernel of each kind for the box i0:i1 x j0:j1.
+@inline function _ad_e_fixed_box!(A, C, g, X, xoff, Y, yoff, ry, bey, cey, i0, i1, j0, j1)
     (i0 > i1 || j0 > j1) && return nothing
     S = (A.Ez..., A.Pz..., A.Hy..., A.Hx..., A.T...)
     F = (C.fa..., C.fb..., C.fp..., C.c1..., C.c2...)
+    if g.kind isa Val{:single} || g.kind isa Val{:poles}
+        _ad_e_fixed!(S..., F..., X..., Y..., g.nx, g.pe, i0, i1, j0, j1, xoff, yoff, g.rdx, g.rdy, ry, bey, cey)
+    else
+        _ad_e_fixed_mp!(S..., F..., X..., Y..., g.nx, g.pe, i0, i1, j0, j1, xoff, yoff, g.rdx, g.rdy, ry, bey, cey,
+                        g.kind, g.cells)
+    end
+    return nothing
+end
+
+# The window kernel of each kind for the box i0:i1 x j0:j1 with record offset rbase.
+@inline function _ad_e_window_box!(A, C, g, w, X, xoff, Y, yoff, ry, bey, cey, i0, i1, j0, j1, rbase)
+    S = (A.Ez..., A.Pz..., A.Hy..., A.Hx..., A.T..., A.W...)
+    F = (C.fa..., C.fb..., C.fp..., C.c1..., C.c2...)
     nx, p, rdx, rdy = g.nx, g.pe, g.rdx, g.rdy
+    if g.kind isa Val{:single}
+        _ad_e_active!(S..., A.ca..., A.cb..., A.cp..., F..., X..., Y..., C.R1..., C.R2..., C.R3...,
+                      nx, p, i0, i1, j0, j1, xoff, yoff, rdx, rdy, ry, bey, cey, rbase, w.len)
+    elseif g.kind isa Val{:poles}
+        _ad_e_active_pg!(S..., A.ca..., A.cb..., A.cp..., A.c1..., A.c2..., F..., X..., Y...,
+                         C.R1..., C.R2..., C.R3..., C.RN..., nx, p, i0, i1, j0, j1, xoff, yoff, rdx, rdy,
+                         ry, bey, cey, rbase, w.len)
+    else
+        _ad_e_active_mp!(S..., A.ca..., A.cb..., A.cp..., F..., X..., Y..., C.R1..., C.R2..., C.R3...,
+                         nx, p, i0, i1, j0, j1, xoff, yoff, rdx, rdy, ry, bey, cey, rbase, w.len,
+                         g.kind, g.cells, C.rq)
+    end
+    return nothing
+end
+
+@inline function _ad_e_rect!(A, C, g, w, slot, i0, i1, j0, j1, X, xoff, Y, yoff, ry, bey, cey)
+    (i0 > i1 || j0 > j1) && return nothing
     if isnothing(w) || i1 < w.ilo || i0 > w.ihi || j1 < w.jlo || j0 > w.jhi
-        _ad_e_fixed!(S..., F..., X..., Y..., nx, p, i0, i1, j0, j1, xoff, yoff, rdx, rdy, ry, bey, cey)
+        _ad_e_fixed_box!(A, C, g, X, xoff, Y, yoff, ry, bey, cey, i0, i1, j0, j1)
         return nothing
     end
     a, b = max(j0, w.jlo), min(j1, w.jhi)
     l, r = max(i0, w.ilo), min(i1, w.ihi)
-    if j0 < a
-        _ad_e_fixed!(S..., F..., X..., Y..., nx, p, i0, i1, j0, a - 1, xoff, yoff, rdx, rdy, ry, bey, cey)
-    end
-    if i0 < l
-        _ad_e_fixed!(S..., F..., X..., Y..., nx, p, i0, l - 1, a, b, xoff, yoff, rdx, rdy, ry, bey, cey)
-    end
-    rbase = slot + (a - w.jlo) * w.len + (l - w.ilo)
-    _ad_e_active!(S..., A.W..., A.ca..., A.cb..., A.cp..., F..., X..., Y..., C.R1..., C.R2..., C.R3...,
-                  nx, p, l, r, a, b, xoff, yoff, rdx, rdy, ry, bey, cey, rbase, w.len)
-    if r < i1
-        _ad_e_fixed!(S..., F..., X..., Y..., nx, p, r + 1, i1, a, b, xoff, yoff, rdx, rdy, ry, bey, cey)
-    end
-    if b < j1
-        _ad_e_fixed!(S..., F..., X..., Y..., nx, p, i0, i1, b + 1, j1, xoff, yoff, rdx, rdy, ry, bey, cey)
-    end
+    _ad_e_fixed_box!(A, C, g, X, xoff, Y, yoff, ry, bey, cey, i0, i1, j0, a - 1)
+    _ad_e_fixed_box!(A, C, g, X, xoff, Y, yoff, ry, bey, cey, i0, l - 1, a, b)
+    _ad_e_window_box!(A, C, g, w, X, xoff, Y, yoff, ry, bey, cey, l, r, a, b,
+                      slot + (a - w.jlo) * w.len + (l - w.ilo))
+    _ad_e_fixed_box!(A, C, g, X, xoff, Y, yoff, ry, bey, cey, r + 1, i1, a, b)
+    _ad_e_fixed_box!(A, C, g, X, xoff, Y, yoff, ry, bey, cey, i0, i1, b + 1, j1)
     return nothing
 end
 
@@ -422,13 +651,26 @@ end
     return nothing
 end
 
-# The source term of `_inject_source_debye!` with the differentiated cb.
+# The source term of `_inject_source_debye!` (multipole: `_multipole_step!`) with the
+# differentiated cb, and with pole gradients the differentiated c2.
 @inline function _ad_inject!(A, C, g, source_value)
     s = g.source
     delta = _ld(A.cb..., s) * source_value / g.area
     _st(A.Ez..., s, _ld(A.Ez..., s) + delta)
-    _st(A.Pz..., s, _ld(A.Pz..., s) + _ldc(C.c2..., s) * delta)
+    if g.kind isa Val{:single}
+        _st(A.Pz..., s, _ld(A.Pz..., s) + _ldc(C.c2..., s) * delta)
+    elseif g.kind isa Val{:poles}
+        _st(A.Pz..., s, _ld(A.Pz..., s) + _ld(A.c2..., s) * delta)
+    else
+        _ad_inject_poles!(A.Pz..., C.c2..., s, g.cells, delta, g.kind)
+    end
     return nothing
+end
+@generated function _ad_inject_poles!(mP, pP, mc2, pc2, s, cells, delta, ::Val{N}) where {N}
+    body = [:(let o = s + $(q - 1) * cells
+                  _st(mP, pP, o, _ld(mP, pP, o) + _ldc(mc2, pc2, o) * delta)
+              end) for q in 1:N]
+    return Expr(:block, Expr(:meta, :inline), body..., :(return nothing))
 end
 
 @inline function _ad_step!(A, C, g, w, slot, source_value)
@@ -442,18 +684,18 @@ end
 # their constant copies, `rows` the row buffer and the curl row of the window (length nx
 # each), and `record` the three window arrays, written from offset `slot`.
 function _ad_step!(state, material, fixed, polarization, prof, config, rows, window, record,
-                   slot, source_value)
+                   slot, source_value, kind=Val(:single))
     A, C = _ad_arrays(state, material, rows), _ad_constants(fixed, polarization, prof, record)
-    _ad_step!(A, C, _ad_geometry(config, state), window, slot, source_value)
+    _ad_step!(A, C, _ad_geometry(config, state, kind), window, slot, source_value)
     return nothing
 end
 
 # The block loss of `_wave_block_loss!` for `_ad_step!`: steps lo:hi write the record
 # from slot 0 on. `receivers` holds the zero-based offsets of the receiver cells.
 function _ad_block_loss!(state, material, rows, fixed, polarization, prof, config, waveform,
-                         observed, window, record, receivers, lo, hi, loss_parts)
+                         observed, window, record, receivers, lo, hi, loss_parts, kind=Val(:single))
     A, C = _ad_arrays(state, material, rows), _ad_constants(fixed, polarization, prof, record)
-    g = _ad_geometry(config, state)
+    g = _ad_geometry(config, state, kind)
     w = window
     cells = _ad_window_cells(w)
     wave, rx, E = _parts(waveform), _parts(receivers), A.Ez
@@ -481,26 +723,31 @@ end
 # bytes, and otherwise uses the block length with the fewest bytes held.
 const _AD_RECORD_BUDGET = 1 << 28
 
-# Record bytes per step: three Float64 values per window cell.
-_ad_record_step_bytes(cells::Int) = Base.checked_mul(3 * sizeof(Float64), cells)
+# Record values per window cell and step: the old field, the curl term and one old
+# polarization per pole, with pole gradients also the new field.
+_ad_record_values(npoles::Int, poles::Bool) = 2 + npoles + poles
+_ad_record_step_bytes(cells::Int, npoles::Int=1, poles::Bool=false) =
+    Base.checked_mul(sizeof(Float64) * _ad_record_values(npoles, poles), cells)
 
 # Blocks of B steps hold nt/B saved states of S bytes and a record of B*R bytes, fewest
 # at B = sqrt(nt*S/R). Every block length but nt costs one more forward solve.
-function _ad_block_size(config::FDTDConfig, cells::Int)
+function _ad_block_size(config::FDTDConfig, cells::Int, npoles::Int=1, poles::Bool=false)
     nt = config.nt
-    per_step = _ad_record_step_bytes(cells)
+    per_step = _ad_record_step_bytes(cells, npoles, poles)
     (per_step == 0 || per_step <= _AD_RECORD_BUDGET ÷ nt) && return nt
-    return clamp(round(Int, sqrt(nt * (_wave_state_bytes(config) / per_step))), 1, nt)
+    return clamp(round(Int, sqrt(nt * (_wave_state_bytes(config, npoles) / per_step))), 1, nt)
 end
 
-# Entry `k` of `scratch` as three vectors of length `n`; see `_reuse!`.
-function _reuse_record!(scratch, k, n)
-    like = (; e=Float64[], q=Float64[], p=Float64[])
-    isnothing(scratch) && return map(_ -> Vector{Float64}(undef, n), like)
+# Entry `k` of `scratch` as the record arrays of `n` cell steps; see `_reuse!`.
+function _reuse_record!(scratch, k, n, npoles=1, poles=false)
+    sizes = (n, n, n * npoles, poles ? n : 0)
+    like = (; e=Float64[], q=Float64[], p=Float64[], n=Float64[])
+    make() = NamedTuple{keys(like)}(map(m -> Vector{Float64}(undef, m), sizes))
+    isnothing(scratch) && return make()
     k > length(scratch) && push!(scratch, nothing)
     kept = scratch[k]
-    if !(kept isa typeof(like) && all(v -> length(v) == n, kept))
-        kept = scratch[k] = map(_ -> Vector{Float64}(undef, n), like)
+    if !(kept isa typeof(like) && map(length, values(kept)) == sizes)
+        kept = scratch[k] = make()
     end
     return kept::typeof(like)
 end
@@ -509,18 +756,24 @@ end
 # block boundaries with the production step; each block then runs Enzyme on
 # `_ad_block_loss!`, whose forward part writes the record of the block. The returned
 # `dmaterial` is valid until the next call with the same scratch.
+# `kind` selects the step (see `_ad_geometry`); `step` is the production step that
+# stores the block boundaries, called with `polarization`, or with `material` itself
+# when `polarization` is `nothing` (kind :poles).
 function _ad_sweep(state, material, polarization, profiles, config, waveform, obs, mask,
-                   schedule, scratch=nothing)
+                   schedule, scratch=nothing; kind=Val(:single), step=_wave_step!)
     window = _ad_window(config, mask)
     cells = _ad_window_cells(window)
     prof = _ad_profiles(config, profiles)
     nx = config.nx
+    npoles = kind isa Val{:single} || kind isa Val{:poles} ? 1 : typeof(kind).parameters[1]
+    boundary_polarization = isnothing(polarization) ? material : polarization
     dstate = _reuse!(scratch, 1, state)
     dmaterial = _reuse!(scratch, 2, material)
     fixed = _reuse!(scratch, 3, material)
-    rows = _reuse!(scratch, 4, (; buffer=Vector{Float64}(undef, nx), work=Vector{Float64}(undef, nx)))
+    rows = _reuse!(scratch, 4, (; buffer=Vector{Float64}(undef, nx), work=Vector{Float64}(undef, nx),
+                                  old=Vector{Float64}(undef, nx)))
     drows = _reuse!(scratch, 5, rows)
-    record = _reuse_record!(scratch, 6, cells * schedule.block_size)
+    record = _reuse_record!(scratch, 6, cells * schedule.block_size, npoles, kind isa Val{:poles})
     receivers = [(config.rx_iy[r] - 1) * nx + config.rx_ix[r] - 1 for r in eachindex(config.rx_ix)]
     foreach(a -> fill!(a, 0.0), dstate)
     foreach(a -> fill!(a, 0.0), dmaterial)
@@ -530,7 +783,7 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     _flush_subnormals() do
         for b in eachindex(checkpoints)
             for n in ((b - 1) * schedule.block_size + 1):(b * schedule.block_size)
-                _wave_step!(state, material, profiles, config, waveform[n], polarization)
+                step(state, material, profiles, config, waveform[n], boundary_polarization)
             end
             if b == length(checkpoints)
                 checkpoints[b] = state
@@ -562,7 +815,7 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
                 Enzyme.Const(prof), Enzyme.Const(config), Enzyme.Const(waveform), Enzyme.Const(obs),
                 Enzyme.Const(window), Enzyme.Const(record), Enzyme.Const(receivers),
                 Enzyme.Const(lo), Enzyme.Const(hi),
-                Enzyme.Const(block_parts))
+                Enzyme.Const(block_parts), Enzyme.Const(kind))
         end
         loss_parts = (loss_parts[1] + block_parts[1], loss_parts[2] + block_parts[2])
         if b < schedule.nblocks
@@ -570,6 +823,6 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
         end
     end
     stats = (; checkpoints=length(checkpoints), checkpoint_bytes, replayed_steps,
-               record_bytes=sizeof(record.e) + sizeof(record.q) + sizeof(record.p))
+               record_bytes=sum(sizeof, record))
     return (; misfit=_checked_waveform_loss(_receiver_loss(loss_parts)), dmaterial, stats)
 end

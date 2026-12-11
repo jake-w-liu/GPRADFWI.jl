@@ -171,4 +171,89 @@ end
         end
         @test (bytes[2] - bytes[1]) / 60 < 400
     end
+
+    @testset "Pole gradients and several poles, $(nx)x$(ny), CPML $p" for (nx, ny, p) in ((24, 20, 0), (24, 20, 1), (31, 27, 5))
+        pb = _window_problem(nx, ny, p, 45)
+        cfg = pb.cfg
+        for npoles in (1, 2)
+            medium = MultiPoleDebyeMedium(cat((fill(0.8 / q, nx, ny) for q in 1:npoles)...; dims=3),
+                                          cat((fill(0.2e-9 * 10.0^(q - 1), nx, ny) for q in 1:npoles)...; dims=3))
+            dc = init_multipole_coeffs(pb.eps, medium, pb.sigma, cfg.dt, nx, ny)
+            pol = G._multipole_polarization(dc)
+            material = (; dc.ca, dc.cb, dc.cp)
+            for (name, mask) in _window_masks(nx, ny, p, (cfg.source.ix, cfg.source.iy))
+                # Fields of the multipole window step against `_multipole_step!`.
+                reference, profiles = G._wave_workspace(cfg, (nx, ny, npoles))
+                state, _ = G._wave_workspace(cfg, (nx, ny, npoles))
+                w = G._ad_window(cfg, mask)
+                cells = G._ad_window_cells(w)
+                record = (; e=zeros(cells), q=zeros(cells), p=zeros(npoles * cells), n=Float64[])
+                rows = (; buffer=zeros(nx), work=zeros(nx), old=zeros(nx))
+                prof = G._ad_profiles(cfg, profiles)
+                G._flush_subnormals() do
+                    for n in 1:cfg.nt
+                        G._multipole_step!(reference, material, profiles, cfg, pb.wave[n], pol)
+                        G._ad_step!(state, material, map(copy, material), pol, prof, cfg, rows, w, record, 0,
+                                    pb.wave[n], Val(npoles))
+                    end
+                end
+                @test all(k -> isequal(state[k], reference[k]), keys(reference))
+                # Gradient of the multipole method against the Enzyme sweep of `_multipole_step!`.
+                truth = copy(pb.eps)
+                truth[mask] .+= 0.3
+                obs = run_forward_multipole!(cfg, truth, medium, pb.sigma, pb.wave)
+                x = pb.eps[mask]
+                new = checkpointed_gradient(x, cfg, obs, pb.wave, pb.eps, medium, pb.sigma, mask)
+                st, pr = G._wave_workspace(cfg, (nx, ny, npoles))
+                old = G._checkpoint_blocks(G._multipole_step!, st, material, pol, pr, cfg, pb.wave, obs,
+                                           checkpoint_schedule(cfg; block_size=7, npoles))
+                g = zeros(length(x))
+                Enzyme.autodiff(Enzyme.Reverse, G._multipole_material_pairing, Enzyme.Active,
+                                Enzyme.Duplicated(copy(x), g), Enzyme.Const(pb.eps), Enzyme.Const(medium),
+                                Enzyme.Const(pb.sigma), Enzyme.Const(mask), Enzyme.Const(:eps_inf),
+                                Enzyme.Const(cfg.dt), Enzyme.Const(old.dmaterial))
+                @test new.gradient ≈ g rtol=1e-13
+                @test new.misfit ≈ old.misfit rtol=1e-13
+                @test new.schedule.record_bytes == 8 * (2 + npoles) * cells * new.schedule.block_size
+            end
+        end
+        # Single pole with c1 and c2 differentiated (`debye_gradient`) against `_wave_step!`.
+        dc = G._forward_coefficients(cfg, pb.eps, pb.deps, pb.tau, pb.sigma)
+        coefficients = (; dc.ca, dc.cb, dc.cp, dc.c1, dc.c2)
+        for (name, mask) in _window_masks(nx, ny, p, (cfg.source.ix, cfg.source.iy))
+            any(k -> mask[k] && !(pb.deps[k] > 0 && pb.tau[k] > 0), eachindex(mask)) && continue
+            reference, profiles = G._wave_workspace(cfg)
+            state, _ = G._wave_workspace(cfg)
+            w = G._ad_window(cfg, mask)
+            cells = G._ad_window_cells(w)
+            record = (; e=zeros(cells), q=zeros(cells), p=zeros(cells), n=zeros(cells))
+            rows = (; buffer=zeros(nx), work=zeros(nx), old=zeros(nx))
+            G._flush_subnormals() do
+                for n in 1:cfg.nt
+                    G._wave_step!(reference, coefficients, profiles, cfg, pb.wave[n], coefficients)
+                    G._ad_step!(state, coefficients, map(copy, coefficients), nothing, G._ad_profiles(cfg, profiles),
+                                cfg, rows, w, record, 0, pb.wave[n], Val(:poles))
+                end
+            end
+            @test all(k -> isequal(state[k], reference[k]), keys(reference))
+            truth = copy(pb.eps)
+            truth[mask] .+= 0.3
+            obs = run_forward!(cfg, truth, pb.deps, pb.tau, pb.sigma, pb.wave)
+            new = debye_gradient(cfg, obs, pb.wave, pb.eps, pb.deps, pb.tau, pb.sigma, mask)
+            st, pr = G._wave_workspace(cfg)
+            old = G._checkpoint_blocks(G._dispersive_step!, st, (; dc.c1, dc.c2, dc.ca, dc.cb, dc.cp), nothing, pr,
+                                       cfg, pb.wave, obs, checkpoint_schedule(cfg; block_size=7))
+            bars = map(zero, (eps=pb.eps, deps=pb.deps, tau=pb.tau, sigma=pb.sigma))
+            Enzyme.autodiff(Enzyme.Reverse, G._debye_pullback, Enzyme.Active,
+                            Enzyme.Duplicated(copy(pb.eps), bars.eps), Enzyme.Duplicated(copy(pb.deps), bars.deps),
+                            Enzyme.Duplicated(copy(pb.tau), bars.tau), Enzyme.Duplicated(copy(pb.sigma), bars.sigma),
+                            Enzyme.Const(cfg.dt), Enzyme.Const(old.dmaterial))
+            @test new.gradient.eps_inf ≈ bars.eps[mask] rtol=1e-13
+            @test new.gradient.deps ≈ bars.deps[mask] rtol=1e-13
+            @test new.gradient.tau ≈ bars.tau[mask] rtol=1e-13
+            @test new.gradient.sigma ≈ bars.sigma[mask] rtol=1e-13
+            @test new.schedule.record_bytes == 8 * 4 * cells * new.schedule.block_size
+        end
+    end
 end
+

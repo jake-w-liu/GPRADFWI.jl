@@ -19,21 +19,22 @@ Checkpointed compiler AD for any positive number of Debye poles. Every
 boundary includes all polarization fields and all CPML memories. The public
 return fields and parameter packing match the single-pole overload. Gradients
 are with respect to `:eps_inf`, `:sigma` or interleaved `:both` while the pole
-strengths and times remain fixed. Enzyme differentiates the production multipole
-step, so its record holds about 1.8 states per step and the default `block_size`
-is `round(sqrt(nt/1.8))` (see [`checkpoint_schedule`](@ref)). `scratch` keeps
-restart and shadow arrays for the next call, as in the single-pole method.
+strengths and times remain fixed. As in the single-pole method, only the
+coefficients of the window are differentiated, each window cell records its old
+field, curl term and old polarizations, and the default `block_size` is that of
+`checkpoint_schedule(config, mask; npoles)`. `scratch` keeps restart, record and
+shadow arrays for the next call.
 """
 function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matrix{Float64},
                                waveform::Vector{Float64}, eps_bg::Matrix{Float64},
                                medium::MultiPoleDebyeMedium, sigma_bg::Matrix{Float64},
                                mask::BitMatrix, kind::Symbol=:eps_inf;
-                               block_size::Int=_default_block_size(config.nt), scratch=nothing)
+                               block_size::Union{Nothing,Int}=nothing, scratch=nothing)
     _validate_objective_inputs(x, config, obs, waveform, eps_bg, @view(medium.deps[:,:,1]),
                                @view(medium.tau[:,:,1]), sigma_bg, mask, kind)
     nx, ny = config.nx, config.ny
     npoles = size(medium.deps, 3)
-    schedule = checkpoint_schedule(config; block_size, npoles)
+    schedule = checkpoint_schedule(config, mask; block_size, npoles)
     eps_inf, sigma = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind)
     # Validate the material values (in the coefficients) before the stability check.
     dc = init_multipole_coeffs(eps_inf, medium, sigma, config.dt, nx, ny)
@@ -41,8 +42,8 @@ function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matr
     state, profiles = _wave_workspace(config, (nx, ny, npoles))
     material = (; dc.ca, dc.cb, dc.cp)
     polarization = _multipole_polarization(dc)
-    blocks = _checkpoint_blocks(_multipole_step!, state, material, polarization, profiles,
-                                config, waveform, obs, schedule, scratch)
+    blocks = _ad_sweep(state, material, polarization, profiles, config, waveform, obs, mask,
+                       schedule, scratch; kind=Val(npoles), step=_multipole_step!)
     gradient = zeros(length(x))
     Enzyme.autodiff(Enzyme.Reverse, _multipole_material_pairing, Enzyme.Active,
                     Enzyme.Duplicated(x, gradient), Enzyme.Const(eps_bg), Enzyme.Const(medium),
@@ -147,9 +148,8 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
         for k in eachindex(configs)
             if gradient_backend === :checkpointed
                 config = configs[k]
-                steps = isnothing(block_size) ? _default_block_size(config.nt) : block_size
                 g .+= checkpointed_gradient(x, config, observations[k], waveforms[k],
-                                            eps_init, medium, sigma, mask; block_size=steps, scratch).gradient
+                                            eps_init, medium, sigma, mask; block_size, scratch).gradient
             else
                 Enzyme.autodiff(Enzyme.Reverse, multipole_forward_misfit_eps, Enzyme.Active,
                                 Enzyme.Duplicated(x, g), Enzyme.Const(configs[k]),

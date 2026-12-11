@@ -27,16 +27,17 @@ Non-dispersive or instantaneous cells outside the mask may remain fixed.
 Enzyme differentiates both the full ADE time step and its coefficient map.
 For under-resolved relaxation it follows the active substep branch. At a
 substep-count transition, the two one-sided time derivatives can differ.
-The returned misfit, checkpoint schedule, and runtime counters are those of
-the multipole `checkpointed_gradient`: Enzyme differentiates the production
-step, and the default `block_size` is `round(sqrt(nt/1.8))` (see
-[`checkpoint_schedule`](@ref)). An initially empty `scratch::Vector{Any}`
-keeps the restart and shadow arrays for the next call.
+The returned misfit, checkpoint schedule, and runtime counters follow
+`checkpointed_gradient`: only the coefficients of the window are
+differentiated, each window cell records its old field, curl term, old and new
+polarization, and the default `block_size` is that of
+`checkpoint_schedule(config, mask; pole_gradients=true)`. An initially empty
+`scratch::Vector{Any}` keeps the restart, record and shadow arrays for the next call.
 """
 function debye_gradient(config::FDTDConfig, observed::Matrix{Float64}, waveform::Vector{Float64},
                         eps_inf::Matrix{Float64}, deps::Matrix{Float64}, tau::Matrix{Float64},
                         sigma::Matrix{Float64}, mask::BitMatrix;
-                        block_size::Int=_default_block_size(config.nt), scratch=nothing)
+                        block_size::Union{Nothing,Int}=nothing, scratch=nothing)
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, waveform)
     _validate_param_mask(mask,config)
     size(observed) == (config.nt,length(config.rx_ix)) ||
@@ -47,12 +48,13 @@ function debye_gradient(config::FDTDConfig, observed::Matrix{Float64}, waveform:
             throw(DomainError((deps[k],tau[k]), "four-parameter gradients require an active pole in each selected cell"))
         end
     end
-    schedule = checkpoint_schedule(config; block_size)
+    schedule = checkpoint_schedule(config, mask; block_size, pole_gradients=true)
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
-    coefficients = (; dc.c1, dc.c2, dc.ca, dc.cb, dc.cp)
+    # All five coefficients are differentiated in the window (kind :poles).
+    coefficients = (; dc.ca, dc.cb, dc.cp, dc.c1, dc.c2)
     state, profiles = _wave_workspace(config)
-    blocks = _checkpoint_blocks(_dispersive_step!, state, coefficients, nothing, profiles,
-                                config, waveform, observed, schedule, scratch)
+    blocks = _ad_sweep(state, coefficients, nothing, profiles, config, waveform, observed, mask,
+                       schedule, scratch; kind=Val(:poles))
     ge, gd, gt, gs = zero(eps_inf), zero(deps), zero(tau), zero(sigma)
     Enzyme.autodiff(Enzyme.Reverse, _debye_pullback, Enzyme.Active,
                     Enzyme.Duplicated(eps_inf,ge), Enzyme.Duplicated(deps,gd),

@@ -8,7 +8,7 @@ _default_block_size(nt::Integer) = max(1, round(Int, sqrt(nt / 1.8)))
 
 """
     checkpoint_schedule(config; block_size, npoles=1)
-    checkpoint_schedule(config, mask; block_size)
+    checkpoint_schedule(config, mask; block_size, npoles=1, pole_gradients=false)
 
 Return the storage and recomputation counts for a Debye block adjoint.
 The step count of the last block can be smaller than `block_size`. The first
@@ -17,9 +17,10 @@ pass stops at the start of that block. Its preceding steps are replayed once.
 eight compact CPML strips. `checkpoint_bytes` is the payload of the saved block boundaries.
 A one-block solve saves no boundary and replays no steps.
 
-The method with a `mask` is the schedule of the single-pole
-[`checkpointed_gradient`](@ref) and has its default block length. Its reverse
-sweep stores a record of three values per cell of the window, the bounding box
+The method with a `mask` is the schedule of [`checkpointed_gradient`](@ref)
+(with `npoles` poles) and of [`debye_gradient`](@ref) (`pole_gradients=true`),
+and has their default block length. Their reverse sweep stores a record of
+`2 + npoles + pole_gradients` values per cell of the window, the bounding box
 of the selected cells, at every step of a block: `record_bytes` for
 `window_cells` cells. All steps form one block when their record fits in
 256 MiB; otherwise blocks of `round(sqrt(nt*state_bytes/R))` steps, for `R`
@@ -27,10 +28,9 @@ record bytes per step, hold the fewest bytes, `(nblocks-1)*state_bytes + record_
 Neither count includes the coefficients, the shadows or Enzyme's own tape,
 which this sweep leaves empty.
 
-The method without a mask is the schedule of the multipole and four-property
-gradients, which differentiate the production step: Enzyme's tape for one
-block then holds about 1.8 states per step, and the default block length
-`round(sqrt(nt/1.8))` holds the fewest.
+The method without a mask counts the blocks of Enzyme's sweep of the production
+step, whose tape holds about 1.8 states per step, so that the default block
+length `round(sqrt(nt/1.8))` holds the fewest.
 """
 function checkpoint_schedule(config::FDTDConfig; block_size::Int=_default_block_size(config.nt),
                              npoles::Int=1)
@@ -47,16 +47,18 @@ function checkpoint_schedule(config::FDTDConfig; block_size::Int=_default_block_
 end
 
 function checkpoint_schedule(config::FDTDConfig, mask::AbstractMatrix{Bool};
-                             block_size::Union{Nothing,Int}=nothing)
+                             block_size::Union{Nothing,Int}=nothing, npoles::Int=1,
+                             pole_gradients::Bool=false)
     _validate_config(config)
     Base.require_one_based_indexing(mask)
     size(mask) == (config.nx, config.ny) ||
         throw(DimensionMismatch("mask must have size $((config.nx, config.ny)); got $(size(mask))"))
     cells = _ad_window_cells(_ad_window(config, mask))
-    steps = isnothing(block_size) ? _ad_block_size(config, cells) : block_size
-    base = checkpoint_schedule(config; block_size=steps)
+    npoles > 0 || throw(ArgumentError("npoles must be positive"))
+    steps = isnothing(block_size) ? _ad_block_size(config, cells, npoles, pole_gradients) : block_size
+    base = checkpoint_schedule(config; block_size=steps, npoles)
     return (; base..., window_cells=cells,
-              record_bytes=Base.checked_mul(_ad_record_step_bytes(cells), base.block_size))
+              record_bytes=Base.checked_mul(_ad_record_step_bytes(cells, npoles, pole_gradients), base.block_size))
 end
 
 # A scalar block loss seeds the receiver residuals. The duplicated mutable
