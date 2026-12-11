@@ -165,6 +165,11 @@ end
 
 function _device_model(backend, config, dc_host, mask, ::Type{T}) where T
     nx, ny, np = config.nx, config.ny, size(dc_host.cp, 3)
+    # A zero cb would silently disconnect an updated node from its curl and current,
+    # even when their product with the physical coefficient fits in T.
+    interior_cb = @view dc_host.cb[2:nx-1,2:ny-1]
+    all(x -> 0 < T(x) < Inf, interior_cb) ||
+        throw(ArgumentError("electric update coefficient exceeds the requested field precision"))
     cpml = init_cpml(config)
     upload(a) = _upload(backend, T, a)
     axis_coeffs(b, c, k) = (b=upload(b), c=upload(c), ik=upload(inv.(k)))
@@ -374,7 +379,9 @@ end
 Run spatially parallel Yee updates on a KernelAbstractions backend. Fields and
 compact CPML strips stay on the device throughout the shot. Supply host material
 maps and obtain an `nt × nreceiver` Float64 matrix. Field arithmetic defaults
-to Float64 on double-capable backends and Float32 on other devices.
+to Float64 on double-capable backends and Float32 on other devices. The
+electric forcing coefficient at each updated node must remain finite and
+positive in that precision.
 """
 function run_forward!(backend::KA.Backend, config::FDTDConfig, eps_inf, deps, tau, sigma,
                       src; precision::Type=_field_precision(backend))

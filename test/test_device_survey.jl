@@ -132,6 +132,33 @@ function test_device_survey(backend; precisions=(Float64, Float32))
     test_float32_survey_fd(backend)
     test_2d_device_range(backend)
     test_batched_receiver_scales(backend)
+    test_device_ampere_range(backend)
+end
+
+function test_device_ampere_range(backend)
+    @testset "Finite source field with an unrepresentable Ampere coefficient" begin
+        c = create_config(nx=7,ny=7,dx=.01,fc=4e8,npml=1,src_ix=4,src_iy=4,
+                          rx_ix_list=[4],rx_iy=4,nt=1)
+        large = fill(1e60,7,7)
+        zero_map = zero(large)
+        wave = [1e25]
+        expected = c.dt*only(wave)/(c.dx*c.dy*eps0*large[4,4])
+        @test floatmin(Float32) < Float32(expected) < floatmax(Float32)
+        medium = MultiPoleDebyeMedium(reshape(zero_map,7,7,1),reshape(zero_map,7,7,1))
+        mask = falses(7,7)
+        mask[4,4] = true
+        for (forward,physics) in ((run_forward!,(zero_map,zero_map)),(run_forward_multipole!,(medium,)))
+            @test only(forward(c,large,physics...,zero_map,wave)) ≈ expected rtol=2eps()
+            @test_throws ArgumentError forward(backend,c,large,physics...,zero_map,wave;precision=Float32)
+            @test_throws ArgumentError device_survey(backend,large[mask],[c],[zeros(1,1)],[wave],
+                large,physics...,zero_map,mask,:eps_inf;precision=Float32)
+        end
+        # Fixed outer electric nodes have no Ampere update.
+        boundary = fill(2.,7,7)
+        boundary[1,:] .= 1e60
+        @test run_forward!(backend,c,boundary,zero_map,zero_map,zero_map,[1e-5];precision=Float32) ==
+              run_forward!(backend,c,fill(2.,7,7),zero_map,zero_map,zero_map,[1e-5];precision=Float32)
+    end
 end
 
 function test_batched_receiver_scales(backend)
