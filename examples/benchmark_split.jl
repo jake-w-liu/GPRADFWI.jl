@@ -13,7 +13,7 @@ using GPRADFWI, Enzyme, LinearAlgebra, Serialization, Statistics
 include(joinpath(@__DIR__, "benchmark_loop_structure.jl"))
 
 const SPLIT_HEADER = "scale,part,nx,ny,nt,parameters,repetitions,minimum_seconds,median_seconds," *
-                     "minimum_over_forward,median_over_forward,other_load_processors"
+                     "minimum_over_forward,median_over_forward,other_load_processors,paired_over_forward"
 
 "The arguments of the single sweep of `_ad_sweep` for the problem `q` (one block of all steps)."
 function split_arguments(q)
@@ -129,13 +129,15 @@ function split_report(scale, path, reps)
             println(io, "# One process with one computing thread$bound; Julia $VERSION, Enzyme $(pkgversion(Enzyme)), ",
                     "$(Sys.cpu_info()[1].model), $(Sys.KERNEL). The split sweep equals checkpointed_gradient to ",
                     "$(round(out.difference; sigdigits=2)).")
-            println(io, "# Ratios refer to the forward solve of the same process (fastest against fastest, median against median). ",
+            println(io, "# Ratios refer to the forward solve of the same process (fastest against fastest, median against median); ",
+                    "every repetition times the parts in turn, and paired_over_forward is the median over the repetitions of the ratio of a part to the forward solve of the same repetition. ",
                     "other_load_processors is the largest number of processors that the rest of the machine kept busy during a timed call of the part.")
             println(io, SPLIT_HEADER)
             for k in out.order
                 t = out.seconds[k]
                 println(io, join((scale, k, out.nx, out.ny, out.nt, out.parameters, length(t), minimum(t), median(t),
-                                  minimum(t) / fastest, median(t) / middle, round(out.load[k]; digits=2)), ','))
+                                  minimum(t) / fastest, median(t) / middle, round(out.load[k]; digits=2),
+                                  median(t ./ out.seconds[:forward])), ','))
             end
         end
     end

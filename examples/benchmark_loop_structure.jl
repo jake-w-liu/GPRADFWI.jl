@@ -257,7 +257,8 @@ const LOOP_HEADER = "scale,loops,mode,nx,ny,nt,parameters,repetitions,block_size
                     "minimum_seconds,time_over_own_forward,time_over_hand_adjoint,collector_seconds," *
                     "julia_allocated_bytes,large_arrays_per_step,peak_memory_rise_bytes,process_high_water_bytes," *
                     "gradient_relative_l2,own_forward_seconds,hand_adjoint_seconds," *
-                    "own_forward_minimum_seconds,hand_adjoint_minimum_seconds,other_load_processors"
+                    "own_forward_minimum_seconds,hand_adjoint_minimum_seconds,other_load_processors," *
+                    "paired_over_forward,paired_over_hand"
 
 "Measure the cases `(loops, mode, block)` in fresh processes and write one row for each."
 function loop_report(scale, path, reps, cases)
@@ -284,6 +285,8 @@ function loop_report(scale, path, reps, cases)
                     "$(Sys.cpu_info()[1].model), $(Sys.KERNEL).", identical)
             println(io, "# The two time ratios of a row are ratios of medians and refer to the forward solve and the hand-derived adjoint timed in the process of the row; ",
                     "the minimum columns give the fastest repetition of the row and of these two references. ",
+                    "Every repetition times the forward solve, the hand-derived adjoint and the row in turn; paired_over_forward and ",
+                    "paired_over_hand are the medians over the repetitions of the ratio of the row to each reference of the same repetition. ",
                     "other_load_processors is the largest number of processors that the rest of the machine kept busy during a timed call of the row.")
             println(io, LOOP_HEADER)
             function line(loops, mode, out)
@@ -296,7 +299,8 @@ function loop_report(scale, path, reps, cases)
                                   out.state_bytes, out.replayed_steps, out.record_bytes, median(out.seconds), minimum(out.seconds), median(out.seconds) / own,
                                   median(out.seconds) / t_hand, median(out.collector), round(Int,median(out.bytes)),
                                   median(out.large_arrays) / out.nt, out.peak_rise, out.rss, difference, own, t_hand,
-                                  minimum(out.forward_seconds), minimum(out.hand_seconds), round(out.other_load; digits=2)), ','))
+                                  minimum(out.forward_seconds), minimum(out.hand_seconds), round(out.other_load; digits=2),
+                                  median(out.seconds ./ out.forward_seconds), median(out.seconds ./ out.hand_seconds)), ','))
                 flush(io)
             end
             foreach(loops -> line(loops, "forward", forward[loops]), sort(collect(keys(forward)); rev=true))

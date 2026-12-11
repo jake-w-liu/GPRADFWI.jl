@@ -145,13 +145,14 @@ function scatter_report(path, reps)
     open(path, "w") do io
         println(io, "# One process with one computing thread$bound; Julia $VERSION, $(Sys.cpu_info()[1].model), $(Sys.KERNEL). ",
                 "The two reverse forms agree to $(round(same; sigdigits=2)); the scatter is the transpose of the step to $(round(transpose; sigdigits=2)).")
-        println(io, "# Ratios refer to the forward step (fastest against fastest, median against median). other_load_processors is the ",
+        println(io, "# Ratios refer to the forward step (fastest against fastest, median against median); every repetition times the three forms in turn, ",
+                "and paired_over_forward is the median over the repetitions of the ratio to the forward step of the same repetition. other_load_processors is the ",
                 "largest number of processors that the rest of the machine kept busy during a timed run.")
-        println(io, "form,nx,ny,nt,stores_per_cell,repetitions,minimum_seconds,median_seconds,minimum_over_forward,median_over_forward,other_load_processors")
+        println(io, "form,nx,ny,nt,stores_per_cell,repetitions,minimum_seconds,median_seconds,minimum_over_forward,median_over_forward,other_load_processors,paired_over_forward")
         for k in keys(runs)
             t = seconds[k]
             println(io, join((k, NX, NY, NT, STORES[k], length(t), minimum(t), median(t), minimum(t) / fastest,
-                              median(t) / middle, round(load[k]; digits=2)), ','))
+                              median(t) / middle, round(load[k]; digits=2), median(t ./ seconds[:forward])), ','))
         end
     end
     return path
