@@ -568,19 +568,33 @@ function _r3_pole_sens(grid,model,cells,backend,T,requested)
             new_t[k,p]=-de*(o/tau)
         end
     end
-    # The relaxation-time weights are of the order of strength/tau, 1e9 to 1e11 per second
-    # for soils, and multiply the stored fields. In single precision their common power of
-    # two is therefore taken out here, which is exact, and `_r3_shot` restores it in
-    # Float64. The sums then stay in the range of T for the same fields as the other three.
-    shift=0
-    if T!==Float64 && np>0 && !isempty(cells)
-        peak=max(maximum(abs,a_t),maximum(abs,old_t),maximum(abs,new_t))
-        if isfinite(peak) && peak>0
-            shift=exponent(peak)
-            foreach(x -> (x .= ldexp.(x,-shift)),(a_t,old_t,new_t))
+    # The weights multiply the stored fields. Those of the relaxation time are of the order
+    # of strength/tau, 1e9 to 1e11 per second for soils, and those of a slow pole of the
+    # order of dt/tau, 1e-3 and less. In single precision the first overflow at large field
+    # amplitudes and the second fall into the subnormal range at small ones, which the native
+    # loops flush to zero. Each pair of strength weights and each triple of relaxation-time
+    # weights is therefore divided by its own power of two, which is exact, so that its
+    # largest member lies in [1,2), and `_r3_shot` restores the powers on the Float64 copy of
+    # the sums. All four gradients then keep their accuracy over the same range of fields.
+    strength_shift,time_shift=zeros(Int,length(cells),np),zeros(Int,length(cells),np)
+    if T!==Float64
+        for p in 1:np, k in eachindex(cells)
+            strength_shift[k,p]=_r3_take_power!((old,new),k,p)
+            time_shift[k,p]=_r3_take_power!((a_t,old_t,new_t),k,p)
         end
     end
-    return (;map(x->_upload(backend,T,x),(;a_t,old,new,old_t,new_t))...,shift)
+    # The kernels read `weights`; the shifts stay on the host.
+    return (;weights=map(x->_upload(backend,T,x),(;a_t,old,new,old_t,new_t)),strength_shift,time_shift)
+end
+
+# Divide entry (k,p) of each array by the power of two of the largest of these entries and
+# return its exponent, or zero when the entries vanish.
+function _r3_take_power!(arrays,k,p)
+    peak=maximum(a -> abs(a[k,p]),arrays)
+    (isfinite(peak) && peak>0) || return 0
+    shift=exponent(peak)
+    foreach(a -> (a[k,p]=ldexp(a[k,p],-shift)),arrays)
+    return shift
 end
 
 # Scratch of the reverse sweep. The kernels keep two stretched fluxes per field
@@ -707,8 +721,8 @@ function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,rev
         # amplitude and shot weight that leave the forward fields a few binary orders
         # below floatmax(T). The power of two is exact and is undone in Float64 by
         # _r3_rescale_gradient!, so in the normal range the gradient is bit-identical
-        # to that of the unscaled seed. `_r3_pole_sens` scales the relaxation-time
-        # weights in the same way.
+        # to that of the unscaled seed. `_r3_pole_sens` scales the weights of the pole
+        # gradients in the same way.
         peak=maximum(abs,residual)
         extra=peak>0 ? -exponent(peak) : 0
         recorded .= ldexp.(residual,extra)
@@ -730,7 +744,7 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
     np=length(_yee3_poles(dc.cp))
     nc=reverse ? length(domain.cells) : 0
     nt,nr=size(plan.observed)
-    np_grad=reverse ? size(sens.old,2) : 0
+    np_grad=reverse ? size(sens.weights.old,2) : 0
     fresh=isnothing(workspace)
     samples=length(plan.observed)
     native=prepared.native===Val(true)
@@ -758,7 +772,7 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
                 fill!(a,zero(T))
             end
         end
-        _r3n_reverse!(prepared,state,buffers.transpose,plan,domain.runs,sens,tape,qtape,rec,nt)
+        _r3n_reverse!(prepared,state,buffers.transpose,plan,domain.runs,sens.weights,tape,qtape,rec,nt)
     else
         (;qe,qh)=buffers.transpose
         if !fresh
@@ -773,12 +787,13 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
         magnetic=_r3_h_bar!(bk,(32,4,2))
         for n in nt:-1:1
             inject(state,plan.nodes,plan.components,plan.group_start,plan.order,rec,n;ndrange=length(plan.group_start)-1)
-            electric(state,qh,qe,dc,prepared.profiles.e,g,domain.slots,tape,qtape,grad,sens,n;ndrange=g.n)
+            electric(state,qh,qe,dc,prepared.profiles.e,g,domain.slots,tape,qtape,grad,sens.weights,n;ndrange=g.n)
             magnetic(state,qe,qh,prepared.profiles.h,g;ndrange=g.n)
         end
     end
     KA.synchronize(bk)
-    de,tau=Float64.(Array(grad.de)),ldexp.(Float64.(Array(grad.tau)),sens.shift)
+    de=ldexp.(Float64.(Array(grad.de)),sens.strength_shift)
+    tau=ldexp.(Float64.(Array(grad.tau)),sens.time_shift)
     gradient=(eps_inf=Float64.(Array(grad.e)),sigma=Float64.(Array(grad.s)),
               strengths=ntuple(p->de[:,p],np_grad),relaxation_times=ntuple(p->tau[:,p],np_grad))
     _r3_rescale_gradient!(gradient,weight,shift)
