@@ -3,8 +3,11 @@
 # Conductivity contrast of the target when its Debye pole is misassigned:
 # fitted on the true support, and in the cell-by-cell inversions.
 using PlotlySupply
-# Figures go to the manuscript; GPR_FIGS names another folder.
-const FIGS = normpath(get(ENV, "GPR_FIGS", joinpath(@__DIR__, "..", "..", "paper_revise2", "figs")))
+# Figures go to the manuscript, or to the folder figs next to the scripts; GPR_FIGS names another folder.
+const FIGS = normpath(get(ENV, "GPR_FIGS", let base = joinpath(@__DIR__, "..", "..")
+    isdir(joinpath(base, "paper_revise2")) ? joinpath(base, "paper_revise2", "figs") : joinpath(base, "figs")
+end))
+mkpath(FIGS)
 include("style.jl")
 const MS = 1e3   # S/m to mS/m
 
@@ -24,7 +27,7 @@ figure = styled() do
             xlabel=label("Pole mismatch"; unit=raw"\%"), ylabel)
     end
     plot_scatter!(sf, [0, 100], [truth, truth]; row=1, col=1, color=BLACK, dash="dot", legend=math(words("True contrast")))
-    # Above the rising curves, which stay below 10 mS/m in the left half of the panel.
+    # In the upper left corner, above the rising curves (about 13 to 15 mS/m at half the mismatch).
     boxed_legend!(sf; row=1, col=1, position=:topleft)
     for (name, file, color, dash) in traces
         t = table(joinpath(DATA, "joint_runs", file))
@@ -33,7 +36,9 @@ figure = styled() do
     end
     plot_scatter!(sf, [0, 300], [truth, truth]; row=1, col=2, color=BLACK, dash="dot", legend=math(words("True contrast")))
     # Between the two estimates near zero and the true contrast, where no curve runs.
-    boxed_legend!(sf; row=1, col=2, position=(0.97, 0.45))
+    # Between the curves near zero and the true contrast at -4 mS/m: centred at a third of the
+    # height, the box clears the run with the true pole, which rises to +0.5 mS/m.
+    boxed_legend!(sf; row=1, col=2, position=(0.97, 0.33))
     set_legend!(sf; row=1, col=2, xanchor="right", yanchor="middle")
     tags!(sf, 'a':'b')
     sf

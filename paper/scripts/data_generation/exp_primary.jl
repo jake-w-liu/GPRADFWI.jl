@@ -16,7 +16,6 @@ ad, t_ad = invert(:checkpointed)
 hand, t_hand = invert(:adjoint)
 rows = map((("checkpointed_ad", ad, t_ad), ("hand_adjoint", hand, t_hand))) do (name, r, t)
     (; gradient=name, parameters=count(ctx.param_mask), iterations=r.n_iter,
-       objective_evaluations=r.n_iter + sum(r.line_search_backtracks),
        loss_initial=first(r.loss_history), loss_final=last(r.loss_history),
        loss_reduction_pct=reduction_pct(r.loss_history),
        data_initial=first(r.loss_data_history), data_final=last(r.loss_data_history),
@@ -38,7 +37,7 @@ cfg, wave = ctx.configs[k], ctx.src_waveforms[k]
 initial = run_forward!(cfg, host..., wave)
 final = run_forward!(cfg, ad.eps_inf_est, host[2], host[3], host[4], wave)
 write_rows(joinpath(DATA, "primary_gather.csv"),
-    [(; time_ns=1e9 * (n - 0.5) * cfg.dt, receiver_x_m=cell_x(ctx, cfg.rx_ix[r]),
+    [(; time_ns=1e9 * n * cfg.dt, receiver_x_m=cell_x(ctx, cfg.rx_ix[r]),
         observed=ctx.obs_datas_clean[k][n, r], initial=initial[n, r], final=final[n, r])
      for r in eachindex(cfg.rx_ix) for n in 1:cfg.nt]; comment="source x = $(cell_x(ctx, cfg.source.ix)) m")
 println(rows)

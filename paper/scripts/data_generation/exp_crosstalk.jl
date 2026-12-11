@@ -96,6 +96,7 @@ end
 
 case = only(ARGS)
 case == "sweep_single" ? sweep("single_band", band(f0)) :
-case == "sweep_dual" ? sweep("dual_band", vcat(band(f0), band(1.8f0))) :
+# The second band is centred at 1.8 times the first (900 MHz); `1.8f0` would be the Float32 number 1.8.
+case == "sweep_dual" ? sweep("dual_band", vcat(band(f0), band(1.8 * f0))) :
 case == "properties" ? properties("properties", nothing) :
 case == "properties_noisy" ? properties("properties_noisy", 50) : error("unknown case")

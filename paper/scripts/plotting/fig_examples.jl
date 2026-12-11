@@ -15,18 +15,23 @@
 # Further 2D inversions: a scene with two targets, a medium with two Debye
 # poles, and a host model that is wrong or estimated from the data.
 using PlotlySupply
-# Figures go to the manuscript; GPR_FIGS names another folder.
-const FIGS = normpath(get(ENV, "GPR_FIGS", joinpath(@__DIR__, "..", "..", "paper_revise2", "figs")))
+# Figures go to the manuscript, or to the folder figs next to the scripts; GPR_FIGS names another folder.
+const FIGS = normpath(get(ENV, "GPR_FIGS", let base = joinpath(@__DIR__, "..", "..")
+    isdir(joinpath(base, "paper_revise2")) ? joinpath(base, "paper_revise2", "figs") : joinpath(base, "figs")
+end))
+mkpath(FIGS)
 include("style.jl")
 const DX = 0.005
 
 rows(t, keep) = map(v -> v[keep], t)
 # One table column as a map over its cells, with cell-centre coordinates.
 cells(t, values) = (x=sort(unique(t.x_m)), depth=sort(unique(t.depth_m)) .+ DX / 2, U=field(t.i, t.j, values))
-# Circle with the centroid and the area of the cells that satisfy `isin`.
+# The horizontal and vertical diameters pass through the outermost selected cell centres.
 function outline!(sf, t, isin; row, col)
     k = findall(isin)
-    circle!(sf, sum(t.x_m[k]) / length(k), sum(t.depth_m[k]) / length(k) + DX / 2, sqrt(length(k) / pi) * DX;
+    left, right = extrema(t.x_m[k])
+    top, bottom = extrema(t.depth_m[k])
+    circle!(sf, (left + right) / 2, (top + bottom + DX) / 2, (right - left) / 2;
             row, col, edgecolor="#FFFFFF", dash="dash", linewidth=1)
 end
 function show_map!(sf, m; col, ylabel=true)

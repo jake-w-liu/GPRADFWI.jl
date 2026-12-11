@@ -7,40 +7,57 @@ in dispersive media: measured cost and synthetic tests in 2D and 3D*
 
 | Path | Content |
 |---|---|
-| `scripts/data_generation/` | The inversion experiments (`exp_*.jl`) and three launchers: `run_all.sh` (2D inversions), `run_3d.sh` (3D inversions and GPU fits) and `run_benchmarks.sh` (timing and memory tables). |
+| `scripts/data_generation/` | The experiments (`exp_*.jl`) and three launchers: `run_all.sh` (2D inversions, gradient checks and the band of the noise), `run_3d.sh` (3D inversions and GPU fits) and `run_benchmarks.sh` (timing and memory tables). |
 | `scripts/plotting/` | The figure scripts (Julia with PlotlySupply, with their own environment). |
 | `scripts/numbers.jl` | Every number quoted in the article, written as LaTeX macros. |
-| `data.zip` | The tables that the experiments and benchmarks wrote for the article. |
+| `data.zip` | The tables that the experiments and benchmarks wrote for the article (without the run logs); `data/previous` holds the 3D timing rows of the package before its AD step (commit 3dc07fc), which the article compares. |
+| `../benchmarks/results/` | Three tables that the article also quotes: `resources_3d.csv`, `physics3d_cavity.csv` and `gprmax3d_performance.csv` (see below). |
 
 ## Running
 
-From this folder, with Julia 1.13 installed through juliaup (the launchers call
-`julia +1.13`):
+From this folder, with Julia 1.13.5 installed through juliaup (the launchers
+call `julia +1.13.5`; `GPR_JULIA` names another channel):
 
 ```sh
 unzip data.zip                              # creates data/
-export GPR_PACKAGE="$(cd .. && pwd)"        # this repository
-export GPR_FIGS="$PWD/figs" GPR_PAPER="$PWD/out"
-mkdir -p figs out
-julia +1.13 --project=scripts/plotting -e 'using Pkg; Pkg.instantiate()'
-julia +1.13 --project=scripts/plotting scripts/plotting/fig_primary.jl   # one figure from the tables
-julia +1.13 scripts/numbers.jl                                           # the quoted numbers, in out/numbers.tex
+julia +1.13.5 --project=scripts/plotting -e 'using Pkg; Pkg.instantiate()'
+julia +1.13.5 --project=scripts/plotting scripts/plotting/fig_primary.jl   # one figure from the tables
+julia +1.13.5 scripts/numbers.jl                                           # the quoted numbers, in out/numbers.tex
 bash scripts/data_generation/run_all.sh 12   # the 2D inversions, twelve at a time (many hours)
-julia +1.13 --project=scripts/data_generation/gpu -e 'using Pkg; Pkg.instantiate()'   # the package and CUDA.jl
+julia +1.13.5 --project=scripts/data_generation/gpu -e 'using Pkg; Pkg.instantiate()'   # the package and CUDA.jl
 bash scripts/data_generation/run_3d.sh       # 3D inversions and fits; the GPU runs use scripts/data_generation/gpu
-GPR_BENCH_CPUS=0,1,2,3,4 bash scripts/data_generation/run_benchmarks.sh   # timing tables; five idle cores
+GPR_BENCH_CPUS=0,1,2,3,4 bash scripts/data_generation/run_benchmarks.sh   # timing and memory tables
+GPR_PACKAGE=<checkout of 3dc07fc> GPR_DATA=data/previous bash scripts/data_generation/run_benchmarks.sh cylinder cylinder_blocks
 ```
 
-The experiments write to `data/` next to `scripts/` (or to `GPR_DATA`, which
-the launchers, the figure scripts and `numbers.jl` also read), the figures to
-`GPR_FIGS` and the macros to `GPR_PAPER`. The benchmarks bind every measuring process to
-one of the logical processors in `GPR_BENCH_CPUS`. They wait for an idle
-machine before every measurement, record in each row how many processors the
-rest of the machine kept busy, and measure a row again when that number
-exceeded `GPR_BENCH_MAX_OTHER_LOAD` (0.5 by default); on a machine that is
-never idle they therefore do not finish. The stage `cylinder` runs five
-measuring processes at once, so the list must name at least five logical
-processors; the binding is implemented for Windows and Linux. The figure scripts need network access at export, because
+The scripts use the package of this repository, write the experiments to
+`data/` next to `scripts/`, the figures to `figs/` and the macros to `out/`;
+`GPR_PACKAGE`, `GPR_DATA`, `GPR_FIGS` and `GPR_PAPER` name other places; a package copy
+that is not a git repository names its commit in `GPR_PACKAGE_COMMIT`. The benchmarks bind
+every measuring process to one of the logical processors in `GPR_BENCH_CPUS`. Other work
+on the machine can only lengthen a call, so each repetition of a row times the call, the
+forward solve and the hand adjoint in turn, and the tables give the median over the
+repetitions of the ratio within one repetition (`paired_over_forward`, `paired_over_hand`)
+next to the fastest and the median seconds. They record the largest number of processors
+that the rest of the machine kept busy during the timed calls of each row; the counts that do not depend on the load (steps, record
+bytes, stored states, memory) are written next to the times. No call waits for an idle
+machine; `GPR_BENCH_MAX_OTHER_LOAD=<x>` optionally repeats a call during which more than x
+processors were busy. The stage `cylinder_together` runs five measuring processes at once,
+so the list must name at least five logical processors; the binding is implemented for
+Windows and Linux. The figure scripts need network access at export, because
 PlotlySupply typesets the mathematics through MathJax. The tables in
 `data.zip` were produced on an Intel Core Ultra 7 265K with an NVIDIA RTX PRO
 4000; the comment line of each table records its conditions.
+
+Three tables of the article are kept in `../benchmarks/results` and come from
+example scripts of the package, run from the repository root:
+
+```sh
+julia +1.13.5 --project=. examples/estimate_3d_resources.jl > benchmarks/results/resources_3d.csv   # halo exchange and disk traffic
+julia +1.13.5 --project=. examples/validate_3d.jl benchmarks/results                                # cavity, CPML and interface checks
+julia +1.13.5 --project=. examples/benchmark_gprmax3d.jl OUT.csv GPRMAX_PYTHON cpu 1,4 5 standard   # comparison with gprMax 4.0.2
+```
+
+The first two reproduce their tables on any machine. The third needs a Python
+interpreter with gprMax 4.0.2. The archived table was measured with Julia
+1.12.7; the article quotes only its agreement columns.

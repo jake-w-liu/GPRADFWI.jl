@@ -8,14 +8,20 @@
 # separately with run_3d.sh; the timing tables come from run_benchmarks.sh.
 here="$(cd "$(dirname "$0")" && pwd)"
 # GPR_PACKAGE names another checkout of the package, for example a frozen copy.
-pkg="${GPR_PACKAGE:-$here/../../GPRADFWI.jl}"
+# Without it the package is the repository that holds these scripts, or the
+# checkout next to them.
+if [ -f "$here/../../../Project.toml" ]; then default_pkg="$here/../../.."; else default_pkg="$here/../../GPRADFWI.jl"; fi
+pkg="${GPR_PACKAGE:-$default_pkg}"
 # GPR_DATA redirects the outputs, as for the experiment scripts (common.jl).
 logs="${GPR_DATA:-$here/../../data}/logs"
+# GPR_JULIA names the juliaup channel of every Julia process (default 1.13.5, the
+# version of the manuscript), so that an update of a channel cannot mix versions.
+julia_channel="+${GPR_JULIA:-1.13.5}"
 mkdir -p "$logs"
 jobs=(
   "exp_primary.jl"
   "exp_physics.jl eps_inf" "exp_physics.jl eps_static" "exp_physics.jl effective"
-  "exp_twopole.jl two_pole" "exp_twopole.jl one_pole"
+  "exp_twopole.jl two_pole" "exp_twopole.jl one_pole" "exp_twopole.jl one_pole_loss"
   "exp_background.jl"
   "exp_crosstalk.jl sweep_single" "exp_crosstalk.jl sweep_dual"
   "exp_crosstalk.jl properties" "exp_crosstalk.jl properties_noisy"
@@ -26,6 +32,8 @@ jobs=(
   "exp_convergence.jl 300 two_targets" "exp_convergence.jl 300 window"
   "GPR_GRADIENT=adjoint exp_convergence.jl 1500 window"
   "exp_sensitivity.jl"
+  "exp_gradient_checks.jl"
+  "exp_noise_band.jl"
   "exp_noise.jl 60,50,40,30,20,10 1"
   "exp_noise.jl 60,50,40,30,20,10 2"
   "exp_noise.jl 60,50,40,30,20,10 3"
@@ -48,13 +56,13 @@ run_one() {
   set -- $1
   settings=()
   while [[ "$1" == *=* ]]; do settings+=("$1"); shift; done
-  ( cd "$here" && env "${settings[@]}" julia +1.13 --startup-file=no --threads=1 --project="$pkg" "$@" >"$logs/$name.log" 2>&1 )
+  ( cd "$here" && env "${settings[@]}" julia "$julia_channel" --startup-file=no --threads=1 --project="$pkg" "$@" >"$logs/$name.log" 2>&1 )
   status=$?
   printf '%s\n' "$status" >"$logs/$name.exit.part" && mv "$logs/$name.exit.part" "$logs/$name.exit"
 }
 export -f run_one job_name
-export here pkg logs
-printf '%s\n' "${jobs[@]}" | xargs -P "${1:-12}" -I{} bash -c 'run_one "{}"'
+export here pkg logs julia_channel
+printf '%s\n' "${jobs[@]}" | xargs -P "${1:-12}" -I{} bash -c 'run_one "$1"' _ '{}' || exit $?
 # Count the jobs of this run only; a job without an exit record has failed.
 failed=0
 for job in "${jobs[@]}"; do

@@ -2,25 +2,29 @@
 # evidence_density_justification: fig_noise shows 60 noisy inversions, ten seeds at each of six noise levels, one summary row each in data/noise_runs, which resolve the noise level at which the image fails; the clean inversion and the host model give its reference lines.
 # figure_evidence_begin
 # figure_outputs: fig_convergence.pdf
-# evidence_min_rows: 174
-# evidence_density_justification: seven convergence histories of 173 to 300 iterations, one row per iteration, resolve where the data misfit of each inversion stalls.
+# evidence_min_rows: 179
+# evidence_density_justification: seven convergence histories of 178 to 300 iterations, one row per iteration and one for the starting model, resolve where the data misfit of each inversion stalls.
 # evidence_sources: primary_history.csv, two_targets_convergence.csv, twopole_two_pole_history.csv, background_estimated_host_history.csv, twopole_one_pole_history.csv, background_wrong_host_history.csv, physics_effective_history.csv
 # figure_evidence_end
 # Data misfit of the 2D inversions, and the primary inversion with noisy data.
 using PlotlySupply
-# Figures go to the manuscript; GPR_FIGS names another folder.
-const FIGS = normpath(get(ENV, "GPR_FIGS", joinpath(@__DIR__, "..", "..", "paper_revise2", "figs")))
+# Figures go to the manuscript, or to the folder figs next to the scripts; GPR_FIGS names another folder.
+const FIGS = normpath(get(ENV, "GPR_FIGS", let base = joinpath(@__DIR__, "..", "..")
+    isdir(joinpath(base, "paper_revise2")) ? joinpath(base, "paper_revise2", "figs") : joinpath(base, "figs")
+end))
+mkpath(FIGS)
 include("style.jl")
 
 history(name) = (h = table(joinpath(DATA, name)); (iteration=h.iteration, misfit=h.data ./ first(h.data)))
 # Model classes that contain the truth, then the three that do not.
-curves = [("Primary", "primary_history.csv", BLACK, "solid"),
+# The names of the table of inversions of the manuscript.
+curves = [("Primary problem", "primary_history.csv", BLACK, "solid"),
           ("Two targets", "two_targets_convergence.csv", BLUE, "dash"),
-          ("Two poles", "twopole_two_pole_history.csv", GREEN, "dashdot"),
-          ("Host estimated", "background_estimated_host_history.csv", PURPLE, "dot"),
-          ("One pole assumed", "twopole_one_pole_history.csv", VERMILION, "solid"),
-          ("Host wrong", "background_wrong_host_history.csv", ORANGE, "dash"),
-          ("No pole", "physics_effective_history.csv", GREY, "dashdot")]
+          ("Two-pole medium", "twopole_two_pole_history.csv", GREEN, "dashdot"),
+          ("Estimated host model", "background_estimated_host_history.csv", PURPLE, "dot"),
+          ("Two-pole data, one-pole model", "twopole_one_pole_history.csv", VERMILION, "solid"),
+          ("Wrong host model", "background_wrong_host_history.csv", ORANGE, "dash"),
+          ("Non-dispersive host", "physics_effective_history.csv", GREY, "dashdot")]
 
 convergence = styled() do
     sf = subplots(1, 1; sync=false, width=FULL, height=0.5FULL)
@@ -43,7 +47,9 @@ savefig(convergence, joinpath(FIGS, "fig_convergence.pdf"))
 runs = [table(joinpath(DATA, "noise_runs", f)) for f in readdir(joinpath(DATA, "noise_runs")) if endswith(f, ".csv")]
 snr = [only(r.snr_db) for r in runs]
 levels = sort(unique(snr))
-clean = map(first, table(joinpath(DATA, "primary_summary.csv")))   # the row of the AD-driven inversion
+primary = table(joinpath(DATA, "primary_summary.csv"))
+ad_row = only(findall(==("checkpointed_ad"), primary.gradient))
+clean = map(column -> column[ad_row], primary)
 maps = table(joinpath(DATA, "primary_maps.csv"))
 window = maps.in_window .== 1
 host_rmse = sqrt(sum(abs2, (maps.eps_host .- maps.eps_true)[window]) / count(window))

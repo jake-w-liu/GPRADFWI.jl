@@ -16,8 +16,11 @@
 # The primary inversion: scene and acquisition, target and recovered image in
 # the inversion window, and profiles through the target centre.
 using PlotlySupply
-# Figures go to the manuscript; GPR_FIGS names another folder.
-const FIGS = normpath(get(ENV, "GPR_FIGS", joinpath(@__DIR__, "..", "..", "paper_revise2", "figs")))
+# Figures go to the manuscript, or to the folder figs next to the scripts; GPR_FIGS names another folder.
+const FIGS = normpath(get(ENV, "GPR_FIGS", let base = joinpath(@__DIR__, "..", "..")
+    isdir(joinpath(base, "paper_revise2")) ? joinpath(base, "paper_revise2", "figs") : joinpath(base, "figs")
+end))
+mkpath(FIGS)
 include("style.jl")
 const DX = 0.005
 
@@ -78,6 +81,6 @@ profiles_figure = styled() do
     sf
 end
 math_ticks!(profiles_figure)
-# The tick label at the right end of (e) needs room beyond the plot area.
-PlotlySupply.relayout!(profiles_figure; margin_b=44, margin_r=12)
+# Reserve the typeset legend's height and room for the rightmost tick label in (e).
+PlotlySupply.relayout!(profiles_figure; margin_t=66, margin_b=44, margin_r=12)
 savefig(profiles_figure, joinpath(FIGS, "fig_primary_profiles.pdf"))

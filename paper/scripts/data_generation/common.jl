@@ -1,6 +1,6 @@
 # Shared definitions for the manuscript experiments.
 # Run every script with the package as the active project, as the launchers do:
-#   julia +1.13 --project=$GPR_PACKAGE <script>.jl
+#   julia +1.13.5 --project=$GPR_PACKAGE <script>.jl
 using GPRADFWI, LinearAlgebra, Statistics, Random, Printf
 
 const PKG = dirname(dirname(pathof(GPRADFWI)))
@@ -29,13 +29,22 @@ end
 
 # The commit of the package checkout, where it is a git repository, read once
 # when the package is loaded, so that a commit made during a long run does not
-# change the record; "-dirty" marks uncommitted changes.
-const PACKAGE_COMMIT = let commit = try
-        readchomp(pipeline(`git -C $PKG describe --always --dirty --abbrev=7`; stderr=devnull))
+# change the record; "-dirty" marks uncommitted changes. A copy that is not a
+# git repository, such as the output of `git archive`, names its commit in
+# GPR_PACKAGE_COMMIT.
+const PACKAGE_COMMIT = let
+    git(args...) = try
+        readchomp(pipeline(`git -C $PKG $args`; stderr=devnull))
     catch
         ""
     end
-    isempty(commit) ? "unknown" : commit
+    # Only a checkout whose own top is the package folder names the commit: a copy inside
+    # another work tree would otherwise report the commit of that repository.
+    canonical(path) = (p = normpath(realpath(path)); Sys.iswindows() ? lowercase(p) : p)
+    top = git("rev-parse", "--show-toplevel")
+    own = !isempty(top) && ispath(top) && canonical(top) == canonical(PKG)
+    commit = own ? git("describe", "--always", "--dirty", "--abbrev=7") : ""
+    isempty(commit) ? get(ENV, "GPR_PACKAGE_COMMIT", "unknown") : commit
 end
 package_commit() = PACKAGE_COMMIT
 # Threads in the notation of --threads: default pool, interactive pool.
@@ -90,6 +99,24 @@ function two_target_scene(ctx, host)
     return (; truth, mask, targets=(pipe, void), cells)
 end
 
+# Two-pole Debye version of the primary scene: (strength, relaxation time) of the two
+# poles in each material. The second pole takes a quarter to a third of the pole strength
+# of the primary scene, so the static permittivity is unchanged.
+const POLES = (layer1=((3.0, 0.3e-9), (1.0, 2.0e-9)), layer2=((9.0, 1.0e-9), (3.0, 5.0e-9)),
+               target=((7.0, 0.5e-9), (3.0, 2.5e-9)))
+function pole_maps(ctx, with_target)
+    deps, tau = zeros(ctx.nx, ctx.ny, 2), zeros(ctx.nx, ctx.ny, 2)
+    for j in 1:ctx.ny, i in 1:ctx.nx
+        material = with_target && ctx.eps_inf_true[i, j] == 15.0 ? POLES.target :
+                   j >= ctx.layer2_top ? POLES.layer2 : j >= ctx.layer1_top ? POLES.layer1 : nothing
+        isnothing(material) && continue
+        for p in 1:2
+            deps[i, j, p], tau[i, j, p] = material[p]
+        end
+    end
+    return MultiPoleDebyeMedium(deps, tau)
+end
+
 # White Gaussian noise at a prescribed ratio of trace energy to noise energy.
 function noisy(clean, snr_db, rng)
     noise = randn(rng, size(clean))
@@ -118,4 +145,17 @@ function write_geometry(ctx)
                    x2_m=(ctx.nx - cfg.cpml.npml) * ctx.grid_dx, depth2_m=cell_depth(ctx, ctx.ny - cfg.cpml.npml + 1)))
     write_rows(joinpath(DATA, "primary_geometry.csv"), rows;
                comment="cell size $(ctx.grid_dx) m; grid $(ctx.nx) x $(ctx.ny); $(cfg.nt) steps of $(cfg.dt) s; centre frequency $(cfg.source.fc) Hz")
+end
+
+# Each horizontal electric antenna samples the midpoint of its own Yee edge.
+function write_cylinder_geometry(path, scene)
+    hx, hy, _ = scene.grid.spacing
+    function antenna(p, item)
+        x_m = (p.ix - 1 + (p.component === :Ex ? 0.5 : 0.0)) * hx
+        y_m = (p.iy - 1 + (p.component === :Ey ? 0.5 : 0.0)) * hy
+        return (; item, component=String(p.component), x_m, y_m)
+    end
+    rows = [antenna(p, "source") for p in scene.sources]
+    append!(rows, (antenna(p, "receiver") for p in scene.receivers))
+    return write_rows(path, rows)
 end

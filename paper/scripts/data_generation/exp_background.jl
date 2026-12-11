@@ -44,7 +44,8 @@ rows = map((("wrong_host", initial), ("estimated_host", calibrated))) do (label,
         [(; i, j, x_m=cell_x(ctx, i), depth_m=cell_depth(ctx, j), eps_true=ctx.eps_inf_true[i, j],
             eps_start=m[1][i, j], eps_est=fit.eps_inf_est[i, j])
          for j in ctx.inv_y_lo:ctx.inv_y_hi for i in ctx.inv_x_lo:ctx.inv_x_hi])
-    (; case=label, eps_upper=x[1], eps_lower=x[2], interface_depth_m=cell_depth(ctx, x[3]),
+    # The transition is halfway at row x[3]. Its material is sampled at the cell centre.
+    (; case=label, eps_upper=x[1], eps_lower=x[2], interface_depth_m=cell_depth(ctx, x[3]) + ctx.grid_dx / 2,
        strength_scale=x[4], tau_scale=x[5], sigma_scale=x[6],
        host_train_loss=label == "wrong_host" ? first(history) : last(history), host_holdout_loss=held,
        iterations=fit.n_iter, data_initial=first(fit.loss_data_history),
@@ -54,5 +55,5 @@ rows = map((("wrong_host", initial), ("estimated_host", calibrated))) do (label,
        wall_seconds=seconds)
 end
 write_rows(joinpath(DATA, "background_summary.csv"), collect(rows);
-           comment=provenance() * "; true host (4, 6, $(cell_depth(ctx, ctx.layer2_top - 0.5)) m, 1, 1, 1)")
+           comment=provenance() * "; true host (4, 6, $(cell_depth(ctx, ctx.layer2_top)) m, 1, 1, 1)")
 println(rows)
