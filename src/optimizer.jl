@@ -129,6 +129,9 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
         backtracks = 0
         new_terms = f
         for attempt in 1:2
+            # A direction that leaves the Float64 range (an overflowing -q*scale) goes
+            # straight to the restart, which forms its step safely.
+            attempt == 1 && !all(isfinite, direction) && continue
             if attempt == 2
                 empty!(s_hist)
                 empty!(y_hist)
@@ -139,9 +142,10 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
                 # can give an L-BFGS step below the resolution of x.
                 gradient_norm = norm(scaled_g)
                 alpha = inv(gradient_norm)
-                if !(isfinite(alpha) && all(isfinite, direction))
+                if !(isfinite(alpha) && all(isfinite, direction)) ||
+                   (all(iszero, direction) && gradient_norm > 0)
                     # At the ends of the Float64 range the same step is formed from the
-                    # normalized gradient, which stays finite.
+                    # normalized gradient, which stays finite and nonzero.
                     @. direction = -(scaled_g / gradient_norm) * scale
                     alpha = 1.0
                 end

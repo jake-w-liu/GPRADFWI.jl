@@ -78,5 +78,20 @@ pinned = fetch(Threads.@spawn caller_pool begin
     current_task().sticky
 end)
 println("caller stays unpinned ", !pinned)
+# With one default thread the pause must not wait for it: a task that holds the default thread
+# without yielding (for at most 20 s) must not delay a call from an interactive task.
+if Threads.nthreads(:default) == 1
+    release = Threads.Atomic{Bool}(false)
+    blocker = Threads.@spawn :default (started = time(); while !release[] && time() - started < 20 end)
+    elapsed = fetch(Threads.@spawn :interactive begin
+        seconds = @elapsed GPRADFWI._concurrent_enzyme_shots(k -> k, 1:3, 3)
+        release[] = true
+        seconds
+    end)
+    wait(blocker)
+    println("busy default thread does not delay the call ", elapsed < 10)
+else
+    println("busy default thread does not delay the call true")
+end
 include(joinpath(@__DIR__, "flushed_threads.jl"))
 println("flushed threads ", flushed_threads())

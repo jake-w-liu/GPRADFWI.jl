@@ -412,16 +412,22 @@ function _concurrent_enzyme_shots(shot,active,ns;variant=Returns(nothing),bytes=
         GC.gc()
         # `GC.enable` acts on the thread that calls it, and a task that waits may resume on
         # another thread. The collector is therefore paused and resumed by an `@async` task,
-        # which does not migrate, inside a short-lived spawned task, which `@async` pins to its
-        # thread in place of the caller. Every shot ends before the collector may run again,
-        # also when one of them fails; the error of the first failed shot is returned as a value.
-        helper = Threads.@spawn fetch(@async begin
+        # which does not migrate, inside a short-lived task of the shot pool, which `@async`
+        # pins to its thread in place of the caller (under --threads=1,N the default pool
+        # may be busy). Every shot ends before the collector may run again, also when one
+        # of them fails or the pause is interrupted; the error is returned as a value.
+        helper = Threads.@spawn pool fetch(@async begin
             thread = _pause_collector()
+            tasks = Task[]
             try
-                (true,_fetch_shots([Threads.@spawn pool shot(k) for k in batch]))
+                for k in batch
+                    push!(tasks,Threads.@spawn pool shot(k))
+                end
+                (true,_fetch_shots(tasks))
             catch err
                 (false,err)
             finally
+                foreach(task -> try wait(task) catch end,tasks)
                 _resume_collector(thread)
             end
         end)

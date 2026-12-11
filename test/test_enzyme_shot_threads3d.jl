@@ -22,4 +22,5 @@
     @test occursin("collector runs after spawned calls true", output)
     @test occursin("collector runs after overlapping calls true", output)
     @test occursin("caller stays unpinned true", output)
+    @test occursin("busy default thread does not delay the call true", output)
 end

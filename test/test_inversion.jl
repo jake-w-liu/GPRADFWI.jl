@@ -405,12 +405,25 @@ end
         # At the ends of the Float64 range the restart along steepest descent stays finite:
         # with a gradient norm below 1/floatmax(Float64) the step 1/|g| would overflow, and
         # with |g| scale^2 beyond floatmax the direction would; both fits still move to x = 1.
+        # A first L-BFGS direction that overflows goes straight to the restart (fewer than the
+        # 24 trials of a failed search).
         for (c, s) in ((1e-310, 1.0), (1e295, 1e7))
-            tiny = GPRADFWI._projected_lbfgs(x -> (total=c * 0.5 * sum(abs2, x .- 1), data=0.0, reg_eps=0.0, reg_sigma=0.0),
+            evaluations = Ref(0)
+            tiny = GPRADFWI._projected_lbfgs(x -> (evaluations[] += 1; (total=c * 0.5 * sum(abs2, x .- 1), data=0.0, reg_eps=0.0, reg_sigma=0.0)),
                                              x -> c .* (x .- 1), fill(0.5, 5), fill(-10.0, 5), fill(10.0, 5);
                                              max_iter=5, verbose=false, scale=fill(s, 5))
             @test length(tiny.loss_history) >= 2
+            @test evaluations[] < 24
             @test maximum(abs, tiny.x .- 1) < 1e-6
+        end
+        # A restart direction that underflows to zero (gradient 1e-300 in coordinates scaled by
+        # 1e-30) is formed from the normalized gradient and still reaches the minimum.
+        let c = 1e-300, s = 1e-30, xs = fill(3e-30, 3)
+            under = GPRADFWI._projected_lbfgs(x -> (total=c * 0.5 * sum(abs2, (x .- xs) ./ s), data=0.0, reg_eps=0.0, reg_sigma=0.0),
+                                              x -> (c .* ((x .- xs) ./ s)) ./ s, fill(1e-30, 3), fill(-1e-29, 3), fill(1e-29, 3);
+                                              max_iter=10, verbose=false, scale=fill(s, 3))
+            @test length(under.loss_history) >= 2
+            @test maximum(abs, under.x ./ s .- 3) < 1e-6
         end
 
         # When every trial of the first search fails (here the objective reports an
