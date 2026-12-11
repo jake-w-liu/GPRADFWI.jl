@@ -353,8 +353,10 @@ threads.
   against field roundoff. At σ=0 the stencil uses two positive, feasible probes
   unless the conductivity is fixed.
 - `backend`: KernelAbstractions backend for device propagation and the discrete adjoint.
-  Fields default to Float64 on backends with double precision and Float32 on other devices.
   Objectives and parameters use Float64.
+- `precision`: element type of the propagated fields, `Float32` or `Float64`. It defaults
+  to Float64 on backends with double precision and Float32 on other devices; without a
+  backend the fields are Float64.
 - `batch_size`: maximum concurrently propagated shots on the device. One reuses
   the workspace across compatible shots with the smallest trajectory footprint.
 - `keep_forward_bytes`: largest payload, in bytes, of the forward stages that the

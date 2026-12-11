@@ -60,5 +60,23 @@ runs = map(1:12) do _
     collects()
 end
 println("collector runs after spawned calls ", all(runs))
+# Two calls whose pauses overlap (the first ends first) must leave the collector running, and a
+# caller in a spawned task must stay free to migrate (`@async` pins only an internal helper).
+overlap = map(1:6) do _
+    first_call = @async GPRADFWI._concurrent_enzyme_shots(1:3, 3) do k
+        sleep(0.03); k
+    end
+    second_call = @async GPRADFWI._concurrent_enzyme_shots(1:3, 3) do k
+        sleep(0.12); k
+    end
+    fetch(first_call); fetch(second_call)
+    collects()
+end
+println("collector runs after overlapping calls ", all(overlap))
+pinned = fetch(Threads.@spawn caller_pool begin
+    GPRADFWI._concurrent_enzyme_shots(k -> k, 1:3, 3)
+    current_task().sticky
+end)
+println("caller stays unpinned ", !pinned)
 include(joinpath(@__DIR__, "flushed_threads.jl"))
 println("flushed threads ", flushed_threads())

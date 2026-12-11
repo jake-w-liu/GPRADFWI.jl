@@ -29,8 +29,10 @@ Neither count includes the coefficients, the shadows or Enzyme's own tape,
 which this sweep leaves empty.
 
 The method without a mask counts the blocks of Enzyme's sweep of the production
-step, whose tape holds about 1.8 states per step, so that the default block
-length `round(sqrt(nt/1.8))` holds the fewest.
+step itself (the internal `_checkpoint_blocks`, which the tests and benchmarks use as
+the reference for the window sweep; no exported gradient runs it), whose tape holds
+about 1.8 states per step, so that the default block length `round(sqrt(nt/1.8))`
+holds the fewest.
 """
 function checkpoint_schedule(config::FDTDConfig; block_size::Int=_default_block_size(config.nt),
                              npoles::Int=1)
@@ -122,7 +124,9 @@ record, and every other value is read again. See [`checkpoint_schedule`](@ref)
 for the default block length and the byte counts; `block_size = config.nt`
 sweeps all steps in one block, which saves one forward solve.
 An initially empty `scratch::Vector{Any}` keeps the restart, record and shadow
-arrays for the next call. The inversion drivers share one between the shots of a survey.
+arrays for the next call. The inversion drivers share one between the shots of a survey,
+which they run one after another: a scratch serves one call at a time, and a call refuses
+one that another call holds.
 """
 function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
                                obs::Matrix{Float64}, waveform::Vector{Float64},
@@ -132,27 +136,48 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
                                block_size::Union{Nothing,Int}=nothing, scratch=nothing)
     _validate_objective_inputs(params_flat, config, obs, waveform, eps_bg,
                                deps, tau, sigma_bg, mask, param_type)
-    schedule = checkpoint_schedule(config, mask; block_size)
-    eps_inf, sigma = _unpack_material_maps(params_flat, eps_bg, sigma_bg, mask, param_type)
-    dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
-    material = (; dc.ca, dc.cb, dc.cp)
-    polarization = (; dc.c1, dc.c2)
-    state, profiles = _wave_workspace(config)
-    reverse_result = _ad_sweep(state, material, polarization, profiles, config, waveform, obs,
-                               mask, schedule, scratch)
-    gradient = zeros(length(params_flat))
-    Enzyme.autodiff(Enzyme.Reverse, _material_pairing, Enzyme.Active,
-                    Enzyme.Duplicated(params_flat, gradient), Enzyme.Const(eps_bg),
-                    Enzyme.Const(deps), Enzyme.Const(tau), Enzyme.Const(sigma_bg),
-                    Enzyme.Const(mask), Enzyme.Const(param_type), Enzyme.Const(config.dt),
-                    Enzyme.Const(reverse_result.dmaterial))
-    return (; reverse_result.misfit, gradient=_checked_material_gradient(gradient), schedule, reverse_result.stats)
+    _claim_scratch(scratch)
+    try
+        schedule = checkpoint_schedule(config, mask; block_size)
+        eps_inf, sigma = _unpack_material_maps(params_flat, eps_bg, sigma_bg, mask, param_type)
+        dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
+        material = (; dc.ca, dc.cb, dc.cp)
+        polarization = (; dc.c1, dc.c2)
+        state, profiles = _wave_workspace(config)
+        reverse_result = _ad_sweep(state, material, polarization, profiles, config, waveform, obs,
+                                   mask, schedule, scratch)
+        gradient = zeros(length(params_flat))
+        Enzyme.autodiff(Enzyme.Reverse, _material_pairing, Enzyme.Active,
+                        Enzyme.Duplicated(params_flat, gradient), Enzyme.Const(eps_bg),
+                        Enzyme.Const(deps), Enzyme.Const(tau), Enzyme.Const(sigma_bg),
+                        Enzyme.Const(mask), Enzyme.Const(param_type), Enzyme.Const(config.dt),
+                        Enzyme.Const(reverse_result.dmaterial))
+        return (; reverse_result.misfit, gradient=_checked_material_gradient(gradient), schedule, reverse_result.stats)
+    finally
+        _release_scratch(scratch)
+    end
 end
 
 # Entry `k` of the storage that an inversion driver keeps between the
 # checkpointed gradients of its shots: the two shadows, then the block
 # boundaries. An entry is replaced when a shot has other array shapes. Without
 # a scratch every call allocates. The contents are unspecified.
+# A scratch vector serves one gradient call at a time: a second call with the same scratch
+# while the first runs would overwrite the arrays that the first still reads. The public
+# gradients claim their scratch for the whole call and refuse one that another call holds.
+const _SCRATCH_IN_USE = Base.IdSet{Any}()
+const _SCRATCH_LOCK = ReentrantLock()
+function _claim_scratch(scratch)
+    isnothing(scratch) && return nothing
+    lock(_SCRATCH_LOCK) do
+        scratch in _SCRATCH_IN_USE &&
+            throw(ArgumentError("the scratch vector is in use by another call; give each concurrent call its own scratch"))
+        push!(_SCRATCH_IN_USE, scratch)
+    end
+    return nothing
+end
+_release_scratch(scratch) = (isnothing(scratch) || lock(() -> delete!(_SCRATCH_IN_USE, scratch), _SCRATCH_LOCK); nothing)
+
 function _reuse!(scratch, k, like)
     isnothing(scratch) && return map(similar, like)
     k > length(scratch) && push!(scratch, nothing)

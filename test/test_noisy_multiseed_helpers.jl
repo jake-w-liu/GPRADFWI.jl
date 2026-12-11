@@ -33,8 +33,7 @@ include(joinpath(@__DIR__, "..", "examples", "run_fwi_noisy_multiseed.jl"))
             error("injected writer failure")
         end
         @test read(destination, String) == "previous\n" # failed write is invisible
-        @test isempty(filter(name -> startswith(name, ".atomic.txt.tmp-"),
-                             readdir(directory))) # failed staging is cleaned
+        @test readdir(directory) == ["atomic.txt"] # failed staging is cleaned
         _atomic_write(destination) do io
             write(io, "complete replacement\n")
         end

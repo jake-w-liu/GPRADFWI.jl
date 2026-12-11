@@ -20,4 +20,6 @@
     # No thread keeps the subnormal mode of the solvers after they return.
     @test occursin("flushed threads 0", output)
     @test occursin("collector runs after spawned calls true", output)
+    @test occursin("collector runs after overlapping calls true", output)
+    @test occursin("caller stays unpinned true", output)
 end

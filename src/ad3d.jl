@@ -350,6 +350,34 @@ _ad3_shadow_bytes(grid::YeeGrid3D,npoles,poles::Bool) =
     Base.checked_add(Base.checked_mul(2*sizeof(Float64)*(2 + npoles + 3npoles*poles),prod(size(grid))),
                      6*sizeof(Float64)*grid.nx)
 
+# Pauses of the collector for concurrent Enzyme shots, per thread: only the outermost pause of
+# a thread switches the collector off and only its end restores it, so that calls whose pauses
+# overlap on one thread cannot leave it off.
+const _GC_PAUSES = Dict{Int,Tuple{Int,Bool}}()
+const _GC_PAUSE_LOCK = ReentrantLock()
+function _pause_collector()
+    thread = Threads.threadid()
+    lock(_GC_PAUSE_LOCK) do
+        depth,was_enabled = get(_GC_PAUSES,thread,(0,true))
+        depth == 0 && (was_enabled = GC.enable(false))
+        _GC_PAUSES[thread] = (depth+1,was_enabled)
+    end
+    return thread
+end
+function _resume_collector(thread)
+    Threads.threadid() == thread || error("the collector must be resumed on the thread that paused it")
+    lock(_GC_PAUSE_LOCK) do
+        depth,was_enabled = _GC_PAUSES[thread]
+        if depth == 1
+            delete!(_GC_PAUSES,thread)
+            GC.enable(was_enabled)
+        else
+            _GC_PAUSES[thread] = (depth-1,was_enabled)
+        end
+    end
+    return nothing
+end
+
 # Run `shot(k)` for every index in `active` and return the results in a vector of length `ns`.
 # With several threads the shots run concurrently, but only while the collector is paused: a collection
 # that starts while another thread executes Enzyme-generated code crashed Julia 1.12 with Enzyme 0.13.
@@ -383,23 +411,22 @@ function _concurrent_enzyme_shots(shot,active,ns;variant=Returns(nothing),bytes=
         end
         GC.gc()
         # `GC.enable` acts on the thread that calls it, and a task that waits may resume on
-        # another thread. The collector is therefore paused and resumed by a task that stays
-        # on one thread (an `@async` task does not migrate); every shot ends before it may
-        # run again, also when one of them fails.
-        pause = @async begin
-            was_enabled = GC.enable(false)
+        # another thread. The collector is therefore paused and resumed by an `@async` task,
+        # which does not migrate, inside a short-lived spawned task, which `@async` pins to its
+        # thread in place of the caller. Every shot ends before the collector may run again,
+        # also when one of them fails; the error of the first failed shot is returned as a value.
+        helper = Threads.@spawn fetch(@async begin
+            thread = _pause_collector()
             try
-                _fetch_shots([Threads.@spawn pool shot(k) for k in batch])
+                (true,_fetch_shots([Threads.@spawn pool shot(k) for k in batch]))
+            catch err
+                (false,err)
             finally
-                GC.enable(was_enabled)
+                _resume_collector(thread)
             end
-        end
-        results = try
-            fetch(pause)
-        catch err
-            # The error of the first failed shot, as `_fetch_shots` raises it.
-            err isa TaskFailedException ? throw(pause.exception) : rethrow()
-        end
+        end)
+        completed,results = fetch(helper)
+        completed || throw(results)
         for (k,result) in zip(batch,results)
             out[k] = result
         end

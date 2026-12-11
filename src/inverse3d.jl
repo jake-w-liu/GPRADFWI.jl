@@ -890,8 +890,9 @@ times its nonnegative `shot_weights` entry. Receiver samples retain their
 electric-field (V/m) or magnetic-field (A/m) units.
 
 Bounded L-BFGS fits `:eps_inf`, `:sigma` or interleaved `:both` under
-`lower_bound/upper_bound` and `lower_bound_sigma/upper_bound_sigma`.
-`eps_scale` and `sigma_scale` set physical parameter step units. Optional
+`lower_bound/upper_bound` (default 1 and 25) and `lower_bound_sigma/upper_bound_sigma`
+(default 0 and 0.1 S/m), for at most `max_iter` accepted updates (default 30).
+`eps_scale` and `sigma_scale` (default 1 and 0.005 S/m) set physical parameter step units. Optional
 `lambda` and `lambda_sigma` penalize the squared spatial gradients of the
 respective maps, integrated over neighboring selected voxels with the physical
 grid spacings. These three modes fix all Debye poles.

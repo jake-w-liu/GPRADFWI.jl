@@ -23,7 +23,7 @@ strengths and times remain fixed. As in the single-pole method, only the
 coefficients of the window are differentiated, each window cell records its old
 field, curl term and old polarizations, and the default `block_size` is that of
 `checkpoint_schedule(config, mask; npoles)`. `scratch` keeps restart, record and
-shadow arrays for the next call.
+shadow arrays for the next call; it serves one call at a time.
 """
 function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matrix{Float64},
                                waveform::Vector{Float64}, eps_bg::Matrix{Float64},
@@ -32,24 +32,29 @@ function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matr
                                block_size::Union{Nothing,Int}=nothing, scratch=nothing)
     _validate_objective_inputs(x, config, obs, waveform, eps_bg, @view(medium.deps[:,:,1]),
                                @view(medium.tau[:,:,1]), sigma_bg, mask, kind)
-    nx, ny = config.nx, config.ny
-    npoles = size(medium.deps, 3)
-    schedule = checkpoint_schedule(config, mask; block_size, npoles)
-    eps_inf, sigma = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind)
-    # Validate the material values (in the coefficients) before the stability check.
-    dc = init_multipole_coeffs(eps_inf, medium, sigma, config.dt, nx, ny)
-    _validate_material_cfl(config, minimum(@view eps_inf[2:nx-1, 2:ny-1]))
-    state, profiles = _wave_workspace(config, (nx, ny, npoles))
-    material = (; dc.ca, dc.cb, dc.cp)
-    polarization = _multipole_polarization(dc)
-    blocks = _ad_sweep(state, material, polarization, profiles, config, waveform, obs, mask,
-                       schedule, scratch; kind=Val(npoles), step=_multipole_step!)
-    gradient = zeros(length(x))
-    Enzyme.autodiff(Enzyme.Reverse, _multipole_material_pairing, Enzyme.Active,
-                    Enzyme.Duplicated(x, gradient), Enzyme.Const(eps_bg), Enzyme.Const(medium),
-                    Enzyme.Const(sigma_bg), Enzyme.Const(mask), Enzyme.Const(kind),
-                    Enzyme.Const(config.dt), Enzyme.Const(blocks.dmaterial))
-    return (; blocks.misfit, gradient=_checked_material_gradient(gradient), schedule, blocks.stats)
+    _claim_scratch(scratch)
+    try
+        nx, ny = config.nx, config.ny
+        npoles = size(medium.deps, 3)
+        schedule = checkpoint_schedule(config, mask; block_size, npoles)
+        eps_inf, sigma = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind)
+        # Validate the material values (in the coefficients) before the stability check.
+        dc = init_multipole_coeffs(eps_inf, medium, sigma, config.dt, nx, ny)
+        _validate_material_cfl(config, minimum(@view eps_inf[2:nx-1, 2:ny-1]))
+        state, profiles = _wave_workspace(config, (nx, ny, npoles))
+        material = (; dc.ca, dc.cb, dc.cp)
+        polarization = _multipole_polarization(dc)
+        blocks = _ad_sweep(state, material, polarization, profiles, config, waveform, obs, mask,
+                           schedule, scratch; kind=Val(npoles), step=_multipole_step!)
+        gradient = zeros(length(x))
+        Enzyme.autodiff(Enzyme.Reverse, _multipole_material_pairing, Enzyme.Active,
+                        Enzyme.Duplicated(x, gradient), Enzyme.Const(eps_bg), Enzyme.Const(medium),
+                        Enzyme.Const(sigma_bg), Enzyme.Const(mask), Enzyme.Const(kind),
+                        Enzyme.Const(config.dt), Enzyme.Const(blocks.dmaterial))
+        return (; blocks.misfit, gradient=_checked_material_gradient(gradient), schedule, blocks.stats)
+    finally
+        _release_scratch(scratch)
+    end
 end
 
 """

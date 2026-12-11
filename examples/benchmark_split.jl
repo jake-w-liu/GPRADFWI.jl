@@ -59,8 +59,10 @@ function split_worker(scale, reps, path)
     processor = bind_processor()
     G = GPRADFWI
     p = loop_problem(scale)
-    runs, ncells = G._hand_cell_runs(p.mask)
     function parts(q)
+        # The cells of the hand adjoint's history belong to the mask of `q` (the warm-up
+        # problem has a grid and a mask of its own).
+        runs, ncells = G._hand_cell_runs(q.mask)
         a = split_arguments(q)
         fwd, rev, args = split_thunks(a, q)
         tape = Ref{Any}(nothing)

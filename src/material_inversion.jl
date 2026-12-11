@@ -32,7 +32,8 @@ The returned misfit, checkpoint schedule, and runtime counters follow
 differentiated, each window cell records its old field, curl term, old
 polarization and new field, and the default `block_size` is that of
 `checkpoint_schedule(config, mask; pole_gradients=true)`. An initially empty
-`scratch::Vector{Any}` keeps the restart, record and shadow arrays for the next call.
+`scratch::Vector{Any}` keeps the restart, record and shadow arrays for the next call;
+a scratch serves one call at a time, and a call refuses one that another call holds.
 """
 function debye_gradient(config::FDTDConfig, observed::Matrix{Float64}, waveform::Vector{Float64},
                         eps_inf::Matrix{Float64}, deps::Matrix{Float64}, tau::Matrix{Float64},
@@ -48,21 +49,26 @@ function debye_gradient(config::FDTDConfig, observed::Matrix{Float64}, waveform:
             throw(DomainError((deps[k],tau[k]), "four-parameter gradients require an active pole in each selected cell"))
         end
     end
-    schedule = checkpoint_schedule(config, mask; block_size, pole_gradients=true)
-    dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
-    # All five coefficients are differentiated in the window (kind :poles).
-    coefficients = (; dc.ca, dc.cb, dc.cp, dc.c1, dc.c2)
-    state, profiles = _wave_workspace(config)
-    blocks = _ad_sweep(state, coefficients, nothing, profiles, config, waveform, observed, mask,
-                       schedule, scratch; kind=Val(:poles))
-    ge, gd, gt, gs = zero(eps_inf), zero(deps), zero(tau), zero(sigma)
-    Enzyme.autodiff(Enzyme.Reverse, _debye_pullback, Enzyme.Active,
-                    Enzyme.Duplicated(eps_inf,ge), Enzyme.Duplicated(deps,gd),
-                    Enzyme.Duplicated(tau,gt), Enzyme.Duplicated(sigma,gs),
-                    Enzyme.Const(config.dt), Enzyme.Const(blocks.dmaterial))
-    gradient = (eps_inf=ge[mask], deps=gd[mask], tau=gt[mask], sigma=gs[mask])
-    foreach(_checked_material_gradient,gradient)
-    return (; blocks.misfit, gradient, schedule, blocks.stats)
+    _claim_scratch(scratch)
+    try
+        schedule = checkpoint_schedule(config, mask; block_size, pole_gradients=true)
+        dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
+        # All five coefficients are differentiated in the window (kind :poles).
+        coefficients = (; dc.ca, dc.cb, dc.cp, dc.c1, dc.c2)
+        state, profiles = _wave_workspace(config)
+        blocks = _ad_sweep(state, coefficients, nothing, profiles, config, waveform, observed, mask,
+                           schedule, scratch; kind=Val(:poles))
+        ge, gd, gt, gs = zero(eps_inf), zero(deps), zero(tau), zero(sigma)
+        Enzyme.autodiff(Enzyme.Reverse, _debye_pullback, Enzyme.Active,
+                        Enzyme.Duplicated(eps_inf,ge), Enzyme.Duplicated(deps,gd),
+                        Enzyme.Duplicated(tau,gt), Enzyme.Duplicated(sigma,gs),
+                        Enzyme.Const(config.dt), Enzyme.Const(blocks.dmaterial))
+        gradient = (eps_inf=ge[mask], deps=gd[mask], tau=gt[mask], sigma=gs[mask])
+        foreach(_checked_material_gradient,gradient)
+        return (; blocks.misfit, gradient, schedule, blocks.stats)
+    finally
+        _release_scratch(scratch)
+    end
 end
 
 include("inclusion.jl")

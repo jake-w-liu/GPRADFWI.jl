@@ -137,7 +137,14 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
                 # One unit in scaled coordinates along the steepest descent, which does
                 # not depend on the scale of the objective either; small-amplitude data
                 # can give an L-BFGS step below the resolution of x.
-                alpha = inv(norm(scaled_g))
+                gradient_norm = norm(scaled_g)
+                alpha = inv(gradient_norm)
+                if !(isfinite(alpha) && all(isfinite, direction))
+                    # At the ends of the Float64 range the same step is formed from the
+                    # normalized gradient, which stays finite.
+                    @. direction = -(scaled_g / gradient_norm) * scale
+                    alpha = 1.0
+                end
             end
             for _ in 1:24
                 @. trial = clamp(x + alpha * direction, lower, upper)

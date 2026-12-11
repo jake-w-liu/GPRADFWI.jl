@@ -402,6 +402,17 @@ end
         @test only(first.x) ≈ 5e-9
         @test first.loss_history[end] == stiff_cost(first.x).total < stiff_cost(initial).total
 
+        # At the ends of the Float64 range the restart along steepest descent stays finite:
+        # with a gradient norm below 1/floatmax(Float64) the step 1/|g| would overflow, and
+        # with |g| scale^2 beyond floatmax the direction would; both fits still move to x = 1.
+        for (c, s) in ((1e-310, 1.0), (1e295, 1e7))
+            tiny = GPRADFWI._projected_lbfgs(x -> (total=c * 0.5 * sum(abs2, x .- 1), data=0.0, reg_eps=0.0, reg_sigma=0.0),
+                                             x -> c .* (x .- 1), fill(0.5, 5), fill(-10.0, 5), fill(10.0, 5);
+                                             max_iter=5, verbose=false, scale=fill(s, 5))
+            @test length(tiny.loss_history) >= 2
+            @test maximum(abs, tiny.x .- 1) < 1e-6
+        end
+
         # When every trial of the first search fails (here the objective reports an
         # unstable model for those 24 trials), the search restarts along steepest
         # descent from one unit in scaled coordinates and finds a step that satisfies Armijo.

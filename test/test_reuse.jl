@@ -136,6 +136,30 @@ end
     @test saved >= schedule.checkpoints*schedule.state_bytes
 end
 
+@testset "A 2D scratch serves one call at a time" begin
+    G = GPRADFWI
+    cfg = create_config(nx=24, ny=20, dx=0.01, fc=600e6, npml=2, src_ix=12, src_iy=10,
+                        rx_ix_list=[4, 12, 20], rx_iy=11, nt=40)
+    eps, d, t, s = fill(4.0, 24, 20), fill(1.0, 24, 20), fill(0.3e-9, 24, 20), fill(0.005, 24, 20)
+    mask = falses(24, 20); mask[10:14, 8:12] .= true
+    wave = create_source(cfg)
+    obs = run_forward!(cfg, eps .+ mask, d, t, s, wave)
+    x = eps[mask]
+    scratch = Any[]
+    serial = checkpointed_gradient(x, cfg, obs, wave, eps, d, t, s, mask; scratch)
+    # While another call holds the scratch, every gradient that takes one refuses it.
+    G._claim_scratch(scratch)
+    @test_throws ArgumentError checkpointed_gradient(x, cfg, obs, wave, eps, d, t, s, mask; scratch)
+    @test_throws ArgumentError debye_gradient(cfg, obs, wave, eps, d, t, s, mask; scratch)
+    medium = MultiPoleDebyeMedium(reshape(d, 24, 20, 1), reshape(t, 24, 20, 1))
+    @test_throws ArgumentError checkpointed_gradient(x, cfg, obs, wave, eps, medium, s, mask; scratch)
+    G._release_scratch(scratch)
+    @test checkpointed_gradient(x, cfg, obs, wave, eps, d, t, s, mask; scratch).gradient == serial.gradient
+    # A call that fails after claiming its scratch releases it.
+    @test_throws ArgumentError checkpointed_gradient(x, cfg, obs, wave, eps, d, t, s, mask; block_size=0, scratch)
+    @test checkpointed_gradient(x, cfg, obs, wave, eps, d, t, s, mask; scratch).gradient == serial.gradient
+end
+
 @testset "Kept 2D forward stages" begin
     nx,ny,nt = 60,60,400
     shots = [create_config(;nx,ny,dx=0.01,fc=600e6,npml=5,nt,src_ix=15+5k,src_iy=10,rx_iy=10,
