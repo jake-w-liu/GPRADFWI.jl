@@ -460,7 +460,8 @@ function _concurrent_enzyme_shots(shot,active,ns;variant=Returns(nothing),bytes=
                 isnothing(pending) || throw(pending)
             end
         end)
-        completed,results = fetch(helper)
+        # The caller also owns the lifetime of the helper and its GC pause.
+        completed,results = only(_fetch_shots((helper,)))
         completed || throw(results)
         for (k,result) in zip(batch,results)
             out[k] = result

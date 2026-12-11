@@ -545,15 +545,24 @@ end
 function _fetch_shots(tasks)
     failure = nothing
     for task in tasks
-        try
-            wait(task)
-        catch err
-            err isa TaskFailedException || rethrow()
-            failure = something(failure, Some(task.exception))
+        while true
+            try
+                wait(task)
+                break
+            catch err
+                if err isa TaskFailedException
+                    isnothing(failure) && (failure = Some(task.exception))
+                    break
+                end
+                # A caller can release or mutate the shot inputs once its
+                # interrupt propagates. Join this task and all its siblings first.
+                err isa InterruptException || rethrow()
+                isnothing(failure) && (failure = Some(err))
+            end
         end
     end
     isnothing(failure) || throw(something(failure))
-    return [fetch(task) for task in tasks]
+    return map(fetch, tasks)
 end
 
 function _native_survey_misfit(forward, x, configs, observations, waves, eps_bg, physics,
