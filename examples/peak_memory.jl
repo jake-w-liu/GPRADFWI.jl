@@ -91,11 +91,12 @@ end
 
 # Other work on the machine lengthens a timed call, most of all one whose data
 # do not fit in the processor cache. A benchmark process therefore reports how
-# many processors the rest of the machine kept busy while it measured. With
-# GPR_BENCH_MAX_OTHER_LOAD=<processors> a driver also waits until the machine
-# is that quiet before it starts a process, the process waits again when it
-# has compiled, just before its timed calls, and the driver repeats a
-# measurement during which the machine was not quiet.
+# many processors the rest of the machine kept busy during its timed calls.
+# With GPR_BENCH_MAX_OTHER_LOAD=<processors> a measuring process also waits
+# until the machine is that quiet before every timed call and repeats a call
+# during which it was not (`timed_quietly`). Processes that are measured
+# together cannot do so; their driver waits before it starts them and repeats
+# the whole measurement (`measure_quietly`).
 
 "Busy and total processor time of the whole machine since it started, in one unit, and its number of processors."
 function machine_times()
@@ -106,13 +107,6 @@ end
 
 "Processors that the machine kept busy, on average, between the readings `a` and `b` of `machine_times`."
 busy_processors(a, b) = b.total > a.total ? b.processors * (b.busy - a.busy) / (b.total - a.total) : 0.0
-
-"Run `f` and return its value with the processors that the rest of the machine kept busy meanwhile; the measurement itself keeps `own` busy."
-function with_other_load(f; own=1)
-    before = machine_times()
-    value = f()
-    return value, busy_processors(before, machine_times()) - own
-end
 
 "The limit on the other load in GPR_BENCH_MAX_OTHER_LOAD, or `nothing` without one."
 other_load_limit() = tryparse(Float64, get(ENV, "GPR_BENCH_MAX_OTHER_LOAD", ""))
@@ -130,6 +124,36 @@ function wait_for_quiet(limit; window=5.0, windows=3)
     end
     return nothing
 end
+
+"""
+    timed_quietly(f)
+
+`@timed f()` after a collection, with the processors that the rest of the machine kept busy during
+the call. With a limit in GPR_BENCH_MAX_OTHER_LOAD the call waits for a quiet machine and is repeated
+while that load exceeded the limit. The calling thread computes on one processor. The load is taken
+over at least one second, since the processor times of the system advance in steps of several
+milliseconds. After a call that the machine left undisturbed, the next call waits for one quiet
+second only.
+"""
+function timed_quietly(f)
+    limit = other_load_limit()
+    while true
+        GC.gc()
+        if !isnothing(limit)
+            LAST_CALL_WAS_QUIET[] ? wait_for_quiet(limit; window=1.0, windows=1) : wait_for_quiet(limit)
+        end
+        start = machine_times()
+        run = @timed f()
+        rest = max(0.0, 1.0 - run.time)
+        rest > 0 && Libc.systemsleep(rest)
+        # The call kept one processor busy for its duration, and none while this thread slept.
+        load = busy_processors(start, machine_times()) - run.time / (run.time + rest)
+        LAST_CALL_WAS_QUIET[] = !isnothing(limit) && load <= limit
+        (isnothing(limit) || load <= limit) && return run, load
+        @info "Other work on the machine disturbed a timed call, which is repeated" other_load_processors=round(load; digits=2) limit seconds=round(run.time; digits=3)
+    end
+end
+const LAST_CALL_WAS_QUIET = Ref(false)
 
 """
 Call `measure()` until `load(result)`, the processors that other work kept busy during it, is within

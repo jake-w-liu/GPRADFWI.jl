@@ -19,7 +19,7 @@
 # the repetitions of every call is therefore written next to the median, and
 # every row gives the processors that the rest of the machine kept busy during
 # its timed calls (other_load_processors; GPR_BENCH_MAX_OTHER_LOAD=<x> repeats
-# a row with more than x, see peak_memory.jl). With GPR_BENCH_CPUS=<n> the
+# a timed call with more than x, see peak_memory.jl). With GPR_BENCH_CPUS=<n> the
 # computing thread is bound to logical processor n.
 using GPRADFWI, Enzyme, LinearAlgebra, Serialization, Statistics
 include(joinpath(@__DIR__, "peak_memory.jl"))
@@ -202,22 +202,22 @@ function loop_worker(scale, loops, mode, block, reps, path)
         error("the first full call compiled for $(first_call.compile_time) s, so its memory is not that of the method")
     first_result, peak_rise = first_call.value
     forward_seconds, hand_seconds = Float64[], Float64[]
-    # Compilation is over; the timed calls start on a quiet machine.
-    wait_for_quiet()
-    rows, other_load = with_other_load() do
-        map(1:reps) do _
-            GC.gc()
-            push!(forward_seconds, @elapsed forward(p))
-            GC.gc()
-            push!(hand_seconds, @elapsed hand(p))
-            GC.gc()
+    # Every timed call waits for a quiet machine and is repeated when other work disturbed it.
+    rows = map(1:reps) do _
+        reference, forward_load = timed_quietly(() -> forward(p))
+        push!(forward_seconds, reference.time)
+        reference, hand_load = timed_quietly(() -> hand(p))
+        push!(hand_seconds, reference.time)
+        trial, load = timed_quietly() do
             before = Base.gc_num()
-            trial = @timed work(p)
-            counted = Base.GC_Diff(Base.gc_num(), before)
-            (; seconds=trial.time, bytes=trial.bytes, value=trial.value, collector=trial.gctime,
-               large_arrays=counted.bigalloc)
+            value = work(p)
+            (; value, counted=Base.GC_Diff(Base.gc_num(), before))
         end
+        (; seconds=trial.time, bytes=trial.bytes, value=trial.value.value, collector=trial.gctime,
+           large_arrays=trial.value.counted.bigalloc, other_load=max(forward_load, hand_load, load))
     end
+    # The largest load of the rest of the machine during a timed call of this row.
+    other_load = maximum(r.other_load for r in rows)
     result = last(rows).value
     schedule = mode == "ad" ? checkpoint_schedule(p.cfg; block_size=span(nt)) : nothing
     state_bytes = sum(sizeof, first(GPRADFWI._wave_workspace(p.cfg)))
@@ -248,10 +248,9 @@ function loop_report(scale, path, reps, cases)
         function measure(loops, mode, block)
             raw = joinpath(tmp, "$(loops)_$(mode)_$(block)")
             worker = `$(Base.julia_cmd()) --startup-file=no --project=$project --threads=1,1 $(@__FILE__) --worker $scale $loops $mode $block $reps $raw`
-            return measure_quietly(out -> out.other_load) do
-                run(setenv(worker, processor_environment()))
-                deserialize(raw)
-            end
+            # The worker waits for a quiet machine before each of its timed calls.
+            run(setenv(worker, processor_environment()))
+            return deserialize(raw)
         end
         forward = Dict(loops => measure(loops, "forward", "nt") for loops in unique(first.(cases)))
         identical = ""
@@ -266,7 +265,7 @@ function loop_report(scale, path, reps, cases)
                     "$(Sys.cpu_info()[1].model), $(Sys.KERNEL).", identical)
             println(io, "# The two time ratios of a row are ratios of medians and refer to the forward solve and the hand-derived adjoint timed in the process of the row; ",
                     "the minimum columns give the fastest repetition of the row and of these two references. ",
-                    "other_load_processors is the number of processors that the rest of the machine kept busy during the timed calls of the row.")
+                    "other_load_processors is the largest number of processors that the rest of the machine kept busy during a timed call of the row.")
             println(io, LOOP_HEADER)
             function line(loops, mode, out)
                 own, t_hand = median(out.forward_seconds), median(out.hand_seconds)

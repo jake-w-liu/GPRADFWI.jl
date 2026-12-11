@@ -1,7 +1,7 @@
 # Cost of the 3D reverse-mode gradient relative to a forward solve and to the
 # hand-derived adjoint: time, peak memory, the growth of the reverse-mode
 # record with the block length, and the effect of the loop structure.
-#   julia --project=. examples/benchmark_ad3d.jl [output.csv] [small|medium|large|cylinder|cylinder_blocks|extruded|extruded_short ...]
+#   julia --project=. examples/benchmark_ad3d.jl [output.csv] [small|medium|large|cylinder|cylinder_blocks|cylinder_together|extruded|extruded_short ...]
 # Each row is measured in a fresh process with one computing thread. The model
 # differs from voxel to voxel, as an inversion iterate does (inside the window
 # on the two scenes of the manuscript), so every method reads full coefficient
@@ -17,8 +17,8 @@
 # repetition of the row and of the two references is written as well, because
 # other work on the machine can only lengthen a call. Every row also gives the
 # processors that the rest of the machine kept busy during its timed calls
-# (other_load_processors), and GPR_BENCH_MAX_OTHER_LOAD=<x> repeats a row with
-# more than x (see peak_memory.jl). GPR_BENCH_CPUS=<n,...> binds the
+# (other_load_processors), and GPR_BENCH_MAX_OTHER_LOAD=<x> repeats a timed
+# call with more than x (see peak_memory.jl). GPR_BENCH_CPUS=<n,...> binds the
 # computing thread of each process to one of the listed logical processors.
 using GPRADFWI, Enzyme, LinearAlgebra, Random, Statistics
 include(joinpath(@__DIR__, "peak_memory.jl"))
@@ -40,15 +40,15 @@ const AD3D_METHODS = (small=("forward","forward_cell_tests","hand_adjoint","one_
                       large=("forward","hand_adjoint","checkpointed","hand_adjoint_poles",
                              "checkpointed_poles"),
                       cylinder=("forward","hand_adjoint","checkpointed","two_level",
-                                "hand_adjoint_poles","two_level_poles",
-                                "forward_x5","hand_adjoint_x5","two_level_x5"),
+                                "hand_adjoint_poles","two_level_poles"),
+                      cylinder_together=("forward_x5","hand_adjoint_x5","two_level_x5"),
                       cylinder_blocks=("block_4","block_8","block_13","block_24","block_48","block_96",
                                        "two_level_2_34","two_level_8_64","two_level_13_91"),
                       extruded=("forward","hand_adjoint","two_level"),
                       extruded_short=("block_4","block_8","block_12"))
 const AD3D_REPEATS = parse(Int,get(ENV,"GPR_BENCH_REPEATS","3"))
 
-# `cylinder` and `cylinder_blocks` are the centre shot of the 3D inversion problem of the manuscript
+# `cylinder`, `cylinder_blocks` and `cylinder_together` are the centre shot of the 3D inversion problem of the manuscript
 # and `extruded` the centre shot of the 2D primary problem extended to 3D
 # (scenes3d.jl); `extruded_short` is the first 24 steps of the latter, on which
 # the record of one step is measured. The other scales use the random voxel
@@ -57,8 +57,8 @@ const AD3D_REPEATS = parse(Int,get(ENV,"GPR_BENCH_REPEATS","3"))
 const AD3D_SHORT_STEPS = 24
 
 function ad3d_problem(scale)
-    if scale in (:cylinder,:cylinder_blocks,:extruded,:extruded_short)
-        cylinder = scale in (:cylinder,:cylinder_blocks)
+    if scale in (:cylinder,:cylinder_blocks,:cylinder_together,:extruded,:extruded_short)
+        cylinder = scale in (:cylinder,:cylinder_blocks,:cylinder_together)
         s = cylinder ? cylinder3d_scene() : extruded3d_scene()
         src = s.sources[cld(length(s.sources),2) + (cylinder ? 2 : 0)]
         w = scale == :extruded_short ? s.wave[1:AD3D_SHORT_STEPS] : s.wave
@@ -224,39 +224,50 @@ function ad3d_trial(scale,method)
     # which it compiles at the first such workspace; the grid of a few cells has none.
     GPRADFWI.KA.zeros(GPRADFWI.KA.CPU(),Float64,2^17+1)
     GC.gc()
-    # Compilation is over; the full calls start on a quiet machine.
-    wait_for_quiet()
+    # The first full call gives the memory of the method. Every timed call waits for a quiet
+    # machine and is repeated when other work disturbed it (`timed_quietly`). On the extruded
+    # grids the first full call is the timed one if the machine stays quiet, so it waits too.
+    single && wait_for_quiet()
     machine = machine_times()
     first_call = @timed with_peak_memory(() -> evaluate(p,nt,block))
+    first_load = busy_processors(machine,machine_times()) - 1
     first_call.compile_time < 0.1 ||
         error("the first full call compiled for $(first_call.compile_time) s, so its memory is not that of the method")
     result,rise = first_call.value
-    times,allocs = Float64[],Int[]
-    if single
+    times,allocs,loads = Float64[],Int[],Float64[]
+    function timed!(seconds,f)
+        run,load = timed_quietly(f)
+        push!(seconds,run.time)
+        push!(loads,load)
+        return run
+    end
+    # A disturbed first call of an extruded grid gives the memory only, and the call is timed again.
+    limit = other_load_limit()
+    if single && (isnothing(limit) || first_load <= limit)
         push!(times,first_call.time)
         push!(allocs,first_call.bytes)
-    end
-    for _ in 1:(single ? 0 : AD3D_REPEATS)
-        GC.gc()
-        run = @timed evaluate(p,nt,block)
-        result = run.value
-        push!(times,run.time)
-        push!(allocs,run.bytes)
+        push!(loads,first_load)
+    else
+        for _ in 1:(single ? 1 : AD3D_REPEATS)
+            run = timed!(times,() -> evaluate(p,nt,block))
+            result = run.value
+            push!(allocs,run.bytes)
+        end
     end
     samples = single ? 1 : AD3D_REPEATS
-    forward_times = startswith(method,"forward") ? times : [(GC.gc(); @elapsed own_forward(p)) for _ in 1:samples]
+    forward_times = startswith(method,"forward") ? times : Float64[]
+    startswith(method,"forward") || foreach(_ -> timed!(forward_times,() -> own_forward(p)),1:samples)
     hand_times = hand ? times : Float64[]
     state = restart = history = checkpoints = replayed = 0
     de = ds = dp = dt = NaN
     ref = result
     if !startswith(method,"forward")
         for _ in 1:(hand ? 0 : samples)
-            GC.gc()
-            push!(hand_times,@elapsed(ref = reference(p)))
+            ref = timed!(hand_times,() -> reference(p)).value
         end
     end
-    # Processors that the rest of the machine kept busy during the calls above; this process computes on one.
-    other_load = busy_processors(machine,machine_times()) - 1
+    # The largest load of the rest of the machine during a timed call of this row.
+    other_load = maximum(loads)
     if !startswith(method,"forward")
         # The relative difference is undefined (NaN) where the reference gradient is zero, as on
         # the short extruded record, which ends before the wave reaches the window; there the two
@@ -294,7 +305,7 @@ function compare_ad3d(io,scales=keys(AD3D_METHODS))
     bound = haskey(ENV,"GPR_BENCH_CPUS") ? " bound to one of the logical processors $(ENV["GPR_BENCH_CPUS"])" : ""
     println(io,"# One shot per row, fresh processes with one computing thread$bound; Julia $VERSION, Enzyme $(Base.pkgversion(GPRADFWI.Enzyme)), $(Sys.cpu_info()[1].model), $(Sys.KERNEL).")
     println(io,"# own_forward_seconds and hand_adjoint_seconds are the forward solve and the hand-derived adjoint timed in the process of the row (medians); the minimum columns give the fastest repetition.")
-    println(io,"# other_load_processors is the number of processors that the rest of the machine kept busy during the calls of the row.")
+    println(io,"# other_load_processors is the largest number of processors that the rest of the machine kept busy during a timed call of the row.")
     println(io,"# peak_memory_rise_bytes is the rise of the resident memory during the first full call; hand_history_bytes is the forward history kept by the hand-derived adjoint.")
     println(io,"scale,method,nx,ny,nz,nt,mask_voxels,threads,repeats,block_size,median_seconds,minimum_seconds,julia_allocated_bytes,peak_memory_rise_bytes,process_high_water_bytes,state_bytes,restart_bytes,hand_history_bytes,restart_states,replayed_steps,eps_gradient_relative_l2,sigma_gradient_relative_l2,strength_gradient_relative_l2,relaxation_gradient_relative_l2,segment_size,own_forward_seconds,hand_adjoint_seconds,own_forward_minimum_seconds,hand_adjoint_minimum_seconds,other_load_processors")
     project = dirname(Base.active_project())
@@ -305,9 +316,8 @@ function compare_ad3d(io,scales=keys(AD3D_METHODS))
         if copies == 1
             # The trial's error output goes to a file of its own, so that a crash leaves a trace.
             errlog = joinpath(get(ENV,"GPR_BENCH_LOGS",tempdir()),"ad3d_trial_$(scale)_$(base).stderr")
-            write(io,measure_quietly(row -> parse(Float64,last(split(strip(row),',')))) do
-                read(pipeline(setenv(worker,processor_environment());stderr=errlog),String)
-            end)
+            # The trial waits for a quiet machine before each of its timed calls.
+            write(io,read(pipeline(setenv(worker,processor_environment());stderr=errlog),String))
         else
             # Each of the processes counts the others as other work.
             other_load(rows) = median(parse.(Float64,last.(rows))) - (copies-1)
@@ -338,14 +348,16 @@ end
 if abspath(PROGRAM_FILE)==@__FILE__
     if length(ARGS)==3 && ARGS[1]=="--trial"
         scale = Symbol(ARGS[2])
-        haskey(AD3D_METHODS,scale) && (ARGS[3] in AD3D_METHODS[scale] ||
+        # A method of the scale, the method of one of its groups of processes, or a schedule.
+        single(m) = replace(m,r"_x[1-9][0-9]*$" => "")
+        haskey(AD3D_METHODS,scale) && (ARGS[3] in single.(AD3D_METHODS[scale]) ||
             occursin(r"^(block_[1-9][0-9]*|two_level(_[1-9][0-9]*_[1-9][0-9]*)?)(_poles)?$",ARGS[3])) || error("unknown scale or method")
         ad3d_trial(scale,ARGS[3])
     elseif isempty(ARGS)
         compare_ad3d(stdout)
     else
         scales = length(ARGS)==1 ? keys(AD3D_METHODS) : Symbol.(ARGS[2:end])
-        all(scale -> haskey(AD3D_METHODS,scale),scales) || error("usage: benchmark_ad3d.jl [output.csv] [small|medium|large|cylinder|cylinder_blocks|extruded|extruded_short ...]")
+        all(scale -> haskey(AD3D_METHODS,scale),scales) || error("usage: benchmark_ad3d.jl [output.csv] [small|medium|large|cylinder|cylinder_blocks|cylinder_together|extruded|extruded_short ...]")
         open(io -> compare_ad3d(io,scales),first(ARGS),"w")
     end
 end
