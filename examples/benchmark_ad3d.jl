@@ -262,7 +262,7 @@ function ad3d_trial(scale,method)
     forward_times = startswith(method,"forward") ? times : Float64[]
     startswith(method,"forward") || foreach(_ -> timed!(forward_times,() -> own_forward(p)),1:samples)
     hand_times = hand ? times : Float64[]
-    state = restart = history = checkpoints = replayed = 0
+    state = restart = history = checkpoints = replayed = record = 0
     de = ds = dp = dt = NaN
     ref = result
     if !startswith(method,"forward")
@@ -294,6 +294,7 @@ function ad3d_trial(scale,method)
         elseif method != "one_block_cell_tests"
             state,restart = result.stats.state_bytes,result.stats.checkpoint_bytes
             checkpoints,replayed = result.stats.checkpoints,result.stats.replayed_steps
+            record = result.stats.record_bytes
         end
     end
     println(join((scale,method,size(p.g)...,nt,count(p.mask),Threads.nthreads(:default),length(times),
@@ -302,16 +303,20 @@ function ad3d_trial(scale,method)
                   state,restart,history,checkpoints,replayed,de,ds,dp,dt,something(segment,0),
                   median(forward_times),isempty(hand_times) ? NaN : median(hand_times),
                   minimum(forward_times),isempty(hand_times) ? NaN : minimum(hand_times),
-                  round(other_load;digits=2)),','))
+                  round(other_load;digits=2),record),','))
 end
+
+const AD3D_HEADER = "scale,method,nx,ny,nz,nt,mask_voxels,threads,repeats,block_size,median_seconds,minimum_seconds,julia_allocated_bytes,peak_memory_rise_bytes,process_high_water_bytes,state_bytes,restart_bytes,hand_history_bytes,restart_states,replayed_steps,eps_gradient_relative_l2,sigma_gradient_relative_l2,strength_gradient_relative_l2,relaxation_gradient_relative_l2,segment_size,own_forward_seconds,hand_adjoint_seconds,own_forward_minimum_seconds,hand_adjoint_minimum_seconds,other_load_processors,record_bytes"
+"Position of the column `name` in a row of the table."
+ad3d_column(name) = something(findfirst(==(name),split(AD3D_HEADER,',')))
 
 function compare_ad3d(io,scales=keys(AD3D_METHODS))
     bound = haskey(ENV,"GPR_BENCH_CPUS") ? " bound to one of the logical processors $(ENV["GPR_BENCH_CPUS"])" : ""
     println(io,"# One shot per row, fresh processes with one computing thread$bound; Julia $VERSION, Enzyme $(Base.pkgversion(GPRADFWI.Enzyme)), $(Sys.cpu_info()[1].model), $(Sys.KERNEL).")
     println(io,"# own_forward_seconds and hand_adjoint_seconds are the forward solve and the hand-derived adjoint timed in the process of the row (medians); the minimum columns give the fastest repetition.")
     println(io,"# other_load_processors is the largest number of processors that the rest of the machine kept busy during a timed call of the row.")
-    println(io,"# peak_memory_rise_bytes is the rise of the resident memory during the first full call; hand_history_bytes is the forward history kept by the hand-derived adjoint.")
-    println(io,"scale,method,nx,ny,nz,nt,mask_voxels,threads,repeats,block_size,median_seconds,minimum_seconds,julia_allocated_bytes,peak_memory_rise_bytes,process_high_water_bytes,state_bytes,restart_bytes,hand_history_bytes,restart_states,replayed_steps,eps_gradient_relative_l2,sigma_gradient_relative_l2,strength_gradient_relative_l2,relaxation_gradient_relative_l2,segment_size,own_forward_seconds,hand_adjoint_seconds,own_forward_minimum_seconds,hand_adjoint_minimum_seconds,other_load_processors")
+    println(io,"# peak_memory_rise_bytes is the rise of the resident memory during the first full call; hand_history_bytes is the forward history kept by the hand-derived adjoint; record_bytes is the record of one block of the reverse-mode gradient.")
+    println(io,AD3D_HEADER)
     project = dirname(Base.active_project())
     for scale in scales, method in AD3D_METHODS[scale]
         together = match(r"^(.*)_x([1-9][0-9]*)$",method)
@@ -324,7 +329,8 @@ function compare_ad3d(io,scales=keys(AD3D_METHODS))
             write(io,read(pipeline(setenv(worker,processor_environment());stderr=errlog),String))
         else
             # Each of the processes counts the others as other work.
-            other_load(rows) = median(parse.(Float64,last.(rows))) - (copies-1)
+            load_column = ad3d_column("other_load_processors")
+            other_load(rows) = median(parse.(Float64,getindex.(rows,load_column))) - (copies-1)
             rows = measure_quietly(other_load) do
                 tasks = [Threads.@spawn read(setenv(worker,processor_environment(k;together=true)),String) for k in 1:copies]
                 # Wait for every process before reporting a failure, so none is left running.
@@ -336,13 +342,13 @@ function compare_ad3d(io,scales=keys(AD3D_METHODS))
             row = copy(first(rows))
             row[2] = method
             # The references of these processes do not run together and are left out.
-            row[end-4:end-1] .= "NaN"
-            # Columns 11 to 15: median and minimum time, Julia allocation, memory rise and high-water mark,
-            # as medians over the processes.
-            for k in 11:15
+            row[ad3d_column("own_forward_seconds"):ad3d_column("hand_adjoint_minimum_seconds")] .= "NaN"
+            # Median and minimum time, Julia allocation, memory rise and high-water mark, as medians
+            # over the processes.
+            for k in ad3d_column("median_seconds"):ad3d_column("process_high_water_bytes")
                 row[k] = string(median(parse.(Float64,getindex.(rows,k))))
             end
-            row[end] = string(round(other_load(rows);digits=2))
+            row[load_column] = string(round(other_load(rows);digits=2))
             println(io,join(row,','))
         end
         flush(io)
