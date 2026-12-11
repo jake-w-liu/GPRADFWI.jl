@@ -131,6 +131,33 @@ function test_device_survey(backend; precisions=(Float64, Float32))
     end
     test_float32_survey_fd(backend)
     test_2d_device_range(backend)
+    test_batched_receiver_scales(backend)
+end
+
+function test_batched_receiver_scales(backend)
+    @testset "Independent residual scales in a Float32 shot batch" begin
+        make_shot(i,rx) = create_config(nx=9,ny=7,dx=.013,fc=4e8,npml=1,nt=1,
+                                         src_ix=i,src_iy=3,rx_ix_list=rx,rx_iy=3)
+        shots = [make_shot(3,[3]),make_shot(7,[7,7])]
+        eps_inf, rest = fill(2.,9,7), zeros(9,7)
+        mask = falses(9,7)
+        mask[3,3] = mask[7,3] = true
+        waves = [[1e-4],[2e-4]]
+        observed = [fill(1e60,1,1),zeros(1,2)]
+        # At the first step only the collocated source contributes. Differentiate
+        # E = dt*I/(area*(eps0*eps_inf + sigma*dt/2)) for each independent shot.
+        expected = Float64[]
+        for (c,src,obs) in zip(shots,waves,observed)
+            field = c.dt*only(src)/(c.dx*c.dy*2eps0)
+            ge = -sum(field .- obs)*field/2
+            append!(expected,(ge,ge*c.dt/(2eps0)))
+        end
+        for width in (1,2)
+            grad = device_survey(backend,[2.,0.,2.,0.],shots,observed,waves,eps_inf,
+                                 rest,rest,rest,mask,:both;precision=Float32,batch_size=width).gradient
+            @test all(isapprox.(grad,expected;rtol=3e-6))
+        end
+    end
 end
 
 function test_2d_device_range(backend)
