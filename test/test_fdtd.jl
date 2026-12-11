@@ -509,3 +509,32 @@ end
           GPRADFWI._run_forward_multipole!(cfg, e, medium(deps, tau), sigma, w)
     @test maximum(abs, traces) > 0
 end
+
+@testset "An iterate on the subnormal lower bound of run_fwi" begin
+    # run_fwi bounds eps_inf below by nextfloat(0.0). In a cell with an instantaneous pole the
+    # optimizer reaches that bound when the data ask for less than the pole strength. The forward
+    # solves of the line search must accept the iterate as the gradients do, or the result
+    # depends on the gradient and on the kept stages.
+    nx, ny = 18, 16
+    cfg = create_config(nx=nx, ny=ny, dx=0.01, fc=800e6, npml=3, src_ix=6, src_iy=6, rx_iy=6, rx_ix_list=[5, 9, 13], nt=60)
+    w = create_source(cfg)
+    e = fill(4.0, nx, ny); none = zeros(nx, ny); sigma = fill(0.002, nx, ny)
+    mask = falses(nx, ny); mask[9:10, 8:9] .= true
+    pole = copy(none); pole[mask] .= 3.0                       # an instantaneous pole of strength 3
+    truth = copy(e); truth[mask] .= 2.0                        # the data come from a total permittivity of 2
+    obs = run_forward!(cfg, truth, none, none, sigma, w)
+    bound = copy(e); bound[mask] .= nextfloat(0.0)
+    traces = run_forward!(cfg, bound, pole, none, sigma, w)
+    @test traces == GPRADFWI._run_forward!(cfg, bound, pole, none, sigma, w)
+    @test first(run_forward_snapshots(cfg, bound, pole, none, sigma, w, [10])) == traces
+    @test only(run_forward_survey([cfg], [w], bound, pole, none, sigma)) == traces
+    start = copy(e); start[mask] .= 1.0
+    fit(; kw...) = run_fwi(cfg, obs, w, start, pole, none, sigma, mask; param_type=:eps_inf, max_iter=8, verbose=false, kw...)
+    kept = fit(; gradient_backend=:adjoint)
+    @test all(==(nextfloat(0.0)), kept.eps_inf_est[mask])
+    for other in (fit(; gradient_backend=:adjoint, keep_forward_bytes=0), fit(; gradient_backend=:checkpointed))
+        @test other.n_iter == kept.n_iter
+        @test other.eps_inf_est[mask] == kept.eps_inf_est[mask]
+        @test other.loss_history[end] ≈ kept.loss_history[end] rtol=1e-12   # two transposes of the same steps
+    end
+end
