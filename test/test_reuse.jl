@@ -4,6 +4,8 @@ using Test, LinearAlgebra, GPRADFWI
 warmed_bytes(f) = (f(); @allocated f())
 warmed_count(f) = (f(); @allocations f())
 
+include("test_staged_trajectory.jl")
+
 # Workspaces reused between shots or evaluations must reproduce a fresh call
 # exactly: every reused array is reset or overwritten before it is read.
 @testset "Reused 3D Enzyme workspace" begin

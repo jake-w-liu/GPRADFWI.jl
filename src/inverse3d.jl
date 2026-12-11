@@ -609,30 +609,22 @@ function _r3_transpose(::Val{true},backend,T,dims,npml,grad)
     return (;w=ntuple(_ -> zeros(T,dims...),3),te=map(strip,(2,3,3,1,1,2)),grad)
 end
 
-function _r3_workspace(grid,backend,np,T,nc,np_grad,nt,trace_length,native::Val=Val(false))
+function _r3_shared_workspace(grid,backend,np,T,nc,np_grad,native::Val)
     dims = size(grid)
     state = _yee3_state(backend,(n=dims,p=grid.npml),np,T)
-    # All shots start at rest. History column one therefore stays zero
-    # across shots. Every subsequent column used by a shot is overwritten.
-    tape = KA.zeros(backend,T,nc,3,nt+1)
-    qtape = KA.zeros(backend,T,nc,3,np_grad,nt+1)
-    # Ragged shots use the leading nt*nr entries. One buffer holds the gather
-    # during propagation and then the receiver cotangent during the transpose.
-    trace = KA.allocate(backend,T,(trace_length,))
-    host_trace = backend isa KA.CPU ? trace : Vector{T}(undef,trace_length)
-    residual = T===Float64 ? host_trace : Vector{Float64}(undef,trace_length)
     transpose = if nc > 0
         grad = (e=KA.zeros(backend,T,nc),s=KA.zeros(backend,T,nc),
                 de=KA.zeros(backend,T,nc,np_grad),tau=KA.zeros(backend,T,nc,np_grad))
         _r3_transpose(native,backend,T,dims,grid.npml,grad)
     end
-    return (;state,tape,qtape,transpose,trace,host_trace,residual)
+    return (;state,transpose)
 end
 
 # Buffers of one shot for a staged forward solve and transpose: the tape, the
 # trace and the seed numbers belong to the shot, while the wavefield and the
 # transpose workspace are shared, because the transpose resets them.
 function _r3_shot_buffers(shared,backend,T,nc,np_grad,nt,trace_length)
+    # All shots start at rest, so the first history column stays zero when reused.
     tape = KA.zeros(backend,T,nc,3,nt+1)
     qtape = KA.zeros(backend,T,nc,3,np_grad,nt+1)
     trace = KA.allocate(backend,T,(trace_length,))
@@ -748,7 +740,12 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
     fresh=isnothing(workspace)
     samples=length(plan.observed)
     native=prepared.native===Val(true)
-    buffers=fresh ? _r3_workspace(grid,bk,np,T,nc,np_grad,nt,samples,prepared.native) : workspace
+    buffers=if fresh
+        shared=_r3_shared_workspace(grid,bk,np,T,nc,np_grad,prepared.native)
+        _r3_shot_buffers(shared,bk,T,nc,np_grad,nt,samples)
+    else
+        workspace
+    end
     (;state,tape,qtape)=buffers
     rec=reshape(view(buffers.trace,1:samples),nt,nr)
     if stage===:transpose
@@ -1009,20 +1006,24 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     fixed_sens=_r3_pole_sens(grid,initial,cells,bk,precision,false)
     fit_poles = !isempty(strengths)
     adjoint_cells = gradient_backend === :adjoint ? length(cells) : 0
-    active_nt = maximum(length(waveforms[k]) for k in 1:ns if shot_weights[k]>0)
-    trace_length = maximum(length(plans[k].observed) for k in 1:ns if shot_weights[k]>0)
-    workspace = _r3_workspace(grid,bk,length(initial.strengths),precision,adjoint_cells,
-                              adjoint_cells>0 ? length(strengths) : 0,active_nt,trace_length,
-                              Val(isnothing(backend)))
     # Staged shots: an objective evaluation keeps the forward stage of every shot,
     # and the gradient at the same point (the accepted trial, and the start) runs
     # only the transposes, when the tapes fit in keep_forward_bytes.
     np_fit = adjoint_cells>0 ? length(strengths) : 0
+    shared = _r3_shared_workspace(grid,bk,length(initial.strengths),precision,adjoint_cells,np_fit,
+                                  Val(isnothing(backend)))
     kept_bytes = sum(shot_weights[k]>0 ? _r3_shot_buffer_bytes(precision,adjoint_cells,np_fit,
                      length(waveforms[k]),length(plans[k].observed)) : 0 for k in 1:ns)
     keep = gradient_backend===:adjoint && adjoint_cells>0 && kept_bytes<=keep_forward_bytes
-    shot_buffers = keep ? [shot_weights[k]>0 ? _r3_shot_buffers(workspace,bk,precision,adjoint_cells,np_fit,
+    shot_buffers = keep ? [shot_weights[k]>0 ? _r3_shot_buffers(shared,bk,precision,adjoint_cells,np_fit,
                            length(waveforms[k]),length(plans[k].observed)) : nothing for k in 1:ns] : nothing
+    # Staged shots can reuse their own buffers on a backtracking trial. Only
+    # the recomputation path needs a single buffer sized for the largest shot.
+    common_buffers = if !keep
+        active_nt = maximum(length(waveforms[k]) for k in 1:ns if shot_weights[k]>0)
+        trace_length = maximum(length(plans[k].observed) for k in 1:ns if shot_weights[k]>0)
+        _r3_shot_buffers(shared,bk,precision,adjoint_cells,np_fit,active_nt,trace_length)
+    end
     staged = Ref(false)
     # Only the first objective evaluation after a gradient (and the start) is staged:
     # most iterations accept it, and backtracking trials run plain forward solves.
@@ -1120,14 +1121,15 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
         for k in 1:ns
             weight=Float64(shot_weights[k])
             iszero(weight) && continue
+            workspace=keep ? shot_buffers[k] : common_buffers
             out=if use_enzyme
                 enzyme_out[k]
             elseif transpose_only
                 _r3_shot(grid,prepared,plans[k],domain,sens,precision;reverse=true,stage=:transpose,
-                         workspace=shot_buffers[k],weight)
+                         workspace,weight)
             elseif stage_now
                 _r3_shot(grid,prepared,plans[k],domain,sens,precision;reverse=true,stage=:forward,
-                         workspace=shot_buffers[k],weight,saved_seed=seed_cache[k])
+                         workspace,weight,saved_seed=seed_cache[k])
             else
                 _r3_shot(grid,prepared,plans[k],domain,sens,precision;reverse,workspace,weight,saved_seed=seed_cache[k])
             end
