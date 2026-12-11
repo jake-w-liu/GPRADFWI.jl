@@ -822,9 +822,12 @@ backend, the forward and reverse sweeps run as native loops over the interior
 and the CPML strips, on several threads when Julia has them. They perform the
 operations of the kernels in the same order and flush subnormal numbers to
 zero, so they return the gradient of the kernels bit for bit as long as no
-field value is subnormal, and to rounding error otherwise (the field ahead of
-a wavefront decays through the subnormal range, in Float32 already on a grid
-of 44 x 40 x 36 cells). Host arrays carry the returned gradient.
+field value is subnormal. Otherwise the two differ by what the flushing
+removes: by rounding errors for fields of ordinary size (the field ahead of a
+wavefront decays through the subnormal range, in Float32 already on a grid of
+44 x 40 x 36 cells), and by up to 1e-3 in single entries when the whole field
+lies within a few orders of magnitude of the smallest normal number (Float32
+fields below about 1e-30). Host arrays carry the returned gradient.
 The time history stores three electric samples per
 selected voxel per time level, plus three polarization samples per requested
 pole for strength/time derivatives. `stats` reports both tape payloads.
