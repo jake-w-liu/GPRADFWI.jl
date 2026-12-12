@@ -55,15 +55,36 @@ function sig(x, n=3)
     return sign * whole * (isempty(frac) ? "" : "." * frac)
 end
 fixed(x, d) = @sprintf("%.*f", d, x)
+# Use exact decimal arithmetic up to the last rounding. In binary arithmetic
+# the printed pair 2.8 / 1.6 falls just below the tie at 1.75.
+function decimal_value(text)
+    parts = split(replace(text, "{,}" => ""), 'e')
+    mantissa = split(first(parts), '.')
+    places = length(mantissa) == 2 ? length(last(mantissa)) : 0
+    exponent = length(parts) == 2 ? parse(Int, last(parts)) : 0
+    return parse(BigInt, join(mantissa)) * (big(10)//1)^(exponent - places)
+end
+
+function ratio_digits(a, b, n)
+    q = decimal_value(a) / decimal_value(b)
+    iszero(q) && return "0"
+    decade = (big(10)//1)^(ndigits(numerator(q)) - ndigits(denominator(q)))
+    abs(q) < decade && (decade /= 10)
+    unit = decade / big(10)^(n-1)
+    return sig(Float64(round(BigInt, q / unit) * unit), n)
+end
+
 """
-A ratio that the text derives from two values it quotes with `n` figures ("costs 4.5 forward
-solves and the hand adjoint 2.1, so that ..."): the quotient of the unrounded values, which a
-reader must also obtain from the quoted ones.
+The quotient to `n` significant figures must also follow from the two values
+as printed with `quoted` significant figures.
 """
 function derived(numerator, denominator, n=2; quoted=2)
-    ratio = sig(numerator / denominator, n)
-    shown = sig(parse(Float64, sig(numerator, quoted)) / parse(Float64, sig(denominator, quoted)), n)
-    ratio == shown || error("the quoted values $(sig(numerator, quoted)) and $(sig(denominator, quoted)) give $shown, not $ratio; revise the text")
+    isfinite(numerator) && isfinite(denominator) && !iszero(denominator) ||
+        throw(DomainError((numerator, denominator), "a ratio needs finite values and a nonzero denominator"))
+    ratio = ratio_digits(string(numerator), string(denominator), n)
+    a, b = sig(numerator, quoted), sig(denominator, quoted)
+    shown = ratio_digits(a, b, n)
+    ratio == shown || error("the quoted values $a and $b give $shown, not $ratio; revise the text")
     return ratio
 end
 
@@ -474,7 +495,7 @@ from("numSensEps", "numSensStrength", "numSensTau", "numSensSigma", "numSensSigm
     define("numSensSigmaPct", sig(100 * row(t, :replaced, "sigma").fraction_of_host_misfit, 1))
     define("numSensPole", sig(misfit("strength_and_tau"), 3))
     isnan(primary_final[]) && unavailable("the primary summary is missing")
-    define("numResidualOverSigma", sig(primary_final[] / misfit("sigma"), 2))
+    define("numResidualOverSigma", derived(primary_final[], misfit("sigma"); quoted=3))
 end
 from("numSignChangeOne", "numSignChangeTwo", "numSweepFullOne", "numSweepFullTwo") do
     function crossing(t)
@@ -819,7 +840,8 @@ from("numRefSteps", "numRefRecordMB", "numRefBlock", "numRefMemoryGB", "numRefAd
     forward, hand, ad = timed(e["forward"]), timed(e["hand_adjoint"]), timed(e["two_level"])
     # Single runs: the forward solves of a row are the ratio of its time to that of the forward
     # solve of the table, so that Table 5, the minutes in the text and the ratio agree.
-    single(r) = r.minimum_seconds / forward.minimum_seconds
+    seconds(r) = sig(r.minimum_seconds, 4)
+    single(r) = derived(r.minimum_seconds, forward.minimum_seconds; quoted=4)
     R = ad.record_bytes / ad.block_size
     # Section 3.6 and the response: nine values per cell of the 51 x 41 x 41 window of the 200 x 170 x 170 grid.
     all(r -> r.repeats == 1, (forward, hand, ad)) || error("the rows of the extruded grid are not single runs; revise Table 5")
@@ -836,7 +858,7 @@ from("numRefSteps", "numRefRecordMB", "numRefBlock", "numRefMemoryGB", "numRefAd
     ad.peak_memory_rise_bytes < 0.2 * memory ||
         error("one AD shot of the extruded grid takes a fifth of the workstation or more; revise Section 4.1")
     grid = "\$200\\times170\\times170\$"
-    line(name, r; solves=sig(single(r), 2)) = "$grid & $name & $(count_text(r.minimum_seconds)) & $solves & $(gigabytes(r.peak_memory_rise_bytes)) \\\\"
+    line(name, r; solves=single(r)) = "$grid & $name & $(seconds(r)) & $solves & $(gigabytes(r.peak_memory_rise_bytes)) \\\\"
     define("numCostRowsExtruded", join([
         line("Forward solve", forward; solves="1"),
         line("Hand adjoint", hand),
