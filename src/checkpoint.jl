@@ -105,7 +105,7 @@ end
 
 """
     checkpointed_gradient(params_flat, config, obs, waveform, eps_bg, deps, tau,
-                          sigma_bg, mask, param_type=:eps_inf; block_size)
+                          sigma_bg, mask, param_type=:eps_inf; block_size, scratch, traces)
 
 Compute the receiver misfit and its masked discrete gradient for the single-pole
 Debye–CPML solver. Parameter ordering and units match `forward_misfit` for
@@ -129,6 +129,7 @@ arrays for the next call. The inversion drivers share one between the shots of a
 which they run one after another: a scratch serves one call at a time, and a call refuses
 one that another call holds. An `nt × nreceiver` matrix `traces` receives the receiver
 traces of the forward part, equal to those of `run_forward!` bit for bit.
+The output matrix must have separate storage from the inputs.
 """
 function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
                                obs::Matrix{Float64}, waveform::Vector{Float64},
@@ -139,7 +140,7 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
                                traces::Union{Nothing,Matrix{Float64}}=nothing)
     _validate_objective_inputs(params_flat, config, obs, waveform, eps_bg,
                                deps, tau, sigma_bg, mask, param_type)
-    _validate_traces(traces, config)
+    _validate_traces(traces, config, params_flat, obs, waveform, eps_bg, deps, tau, sigma_bg)
     _claim_scratch(scratch)
     try
         schedule = checkpoint_schedule(config, mask; block_size)
@@ -162,9 +163,17 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
     end
 end
 
-_validate_traces(::Nothing, config) = nothing
-_validate_traces(traces, config) = size(traces) == (config.nt, length(config.rx_ix)) ? nothing :
-    throw(DimensionMismatch("traces must have size $((config.nt, length(config.rx_ix))); got $(size(traces))"))
+_validate_traces(::Nothing, config, inputs...) = nothing
+function _validate_traces(traces, config, inputs...)
+    expected = (config.nt, length(config.rx_ix))
+    size(traces) == expected ||
+        throw(DimensionMismatch("traces must have size $expected; got $(size(traces))"))
+    # The block loss writes each sample before forming its residual, and the
+    # coefficient pullback still needs the original model after the sweep.
+    any(a -> Base.mightalias(traces, a), inputs) &&
+        throw(ArgumentError("traces must not share storage with the gradient inputs"))
+    return nothing
+end
 
 # Entry `k` of the storage that an inversion driver keeps between the
 # checkpointed gradients of its shots: the two shadows, then the block

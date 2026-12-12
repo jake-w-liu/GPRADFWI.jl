@@ -714,7 +714,7 @@ function _ad_block_loss!(state, material, rows, fixed, polarization, prof, confi
         for r in eachindex(receivers)
             field = _ld(E..., _ldci(rx..., r - 1))
             # The trace of the forward part, which equals that of the forward solve: an
-            # inversion driver takes the objective from it (`_ad_stage_objective!`).
+            # inversion driver takes the objective from it (`_ad_first_trial_misfit!`).
             traces === nothing || (traces[n, r] = field)
             residual = field - observed[n, r]
             if _tiny_residual(residual)

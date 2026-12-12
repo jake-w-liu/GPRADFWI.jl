@@ -13,7 +13,7 @@ end
 
 """
     checkpointed_gradient(x, config, obs, waveform, eps_bg, medium, sigma_bg, mask,
-                          kind=:eps_inf; block_size)
+                          kind=:eps_inf; block_size, scratch, traces)
 
 Checkpointed compiler AD for any positive number of Debye poles. Every
 boundary includes all polarization fields and all CPML memories. The public
@@ -25,7 +25,8 @@ field, curl term and old polarizations, and the default `block_size` is that of
 `checkpoint_schedule(config, mask; npoles)`. `scratch` keeps restart, record and
 shadow arrays for the next call; it serves one call at a time. An `nt × nreceiver`
 matrix `traces` receives the receiver traces of the forward part, equal to those of
-`run_forward_multipole!` bit for bit.
+`run_forward_multipole!` bit for bit. The output matrix must have separate
+storage from the inputs.
 """
 function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matrix{Float64},
                                waveform::Vector{Float64}, eps_bg::Matrix{Float64},
@@ -35,7 +36,7 @@ function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matr
                                traces::Union{Nothing,Matrix{Float64}}=nothing)
     _validate_objective_inputs(x, config, obs, waveform, eps_bg, @view(medium.deps[:,:,1]),
                                @view(medium.tau[:,:,1]), sigma_bg, mask, kind)
-    _validate_traces(traces, config)
+    _validate_traces(traces, config, x, obs, waveform, eps_bg, medium.deps, medium.tau, sigma_bg)
     _claim_scratch(scratch)
     try
         nx, ny = config.nx, config.ny

@@ -222,6 +222,24 @@ end
     @test 0.6trajectory < per_shot() < 1.6trajectory
 end
 
+@testset "Trace output cannot overwrite gradient inputs" begin
+    c = create_config(nx=7,ny=6,dx=.01,fc=5e8,npml=1,nt=2,src_ix=3,src_iy=3,rx_ix_list=[3],rx_iy=3)
+    e = fill(2.,7,6); d = fill(.8,size(e)); t = fill(3c.dt,size(e)); s = fill(.003,size(e))
+    mask = falses(size(e)); mask[3:4,3] .= true
+    medium = MultiPoleDebyeMedium(cat(d,.5d;dims=3),cat(t,2t;dims=3))
+    for physics in ((d,t),(medium,))
+        x, obs, wave = e[mask], zeros(2,1), [1e-5,3e-5]
+        args = (x,c,obs,wave,e,physics...,s,mask)
+        for traces in (obs,reshape(wave,2,1),reshape(x,2,1))
+            @test_throws ArgumentError checkpointed_gradient(args...;block_size=1,traces)
+        end
+        @test iszero(obs) && wave == [1e-5,3e-5] && x == e[mask]
+        traces = similar(obs)
+        result = checkpointed_gradient(args...;block_size=1,traces)
+        @test result.misfit ≈ sum(abs2,traces)/2 > 0
+    end
+end
+
 @testset "AD gradients with the first trials" begin
     nx,ny,nt = 40,36,260
     shots = [create_config(;nx,ny,dx=0.01,fc=600e6,npml=5,nt,src_ix=12+6k,src_iy=9,rx_iy=9,
