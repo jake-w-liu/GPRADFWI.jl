@@ -7,8 +7,9 @@
 # coefficients of every cell although no step writes them: the coefficients reach the
 # loops through Julia arrays, and Enzyme cannot prove that these arrays differ from the
 # fields that the step writes. This file writes the same step so that the reverse sweep
-# stores nothing (Enzyme 0.13.221 on Julia 1.13; `test_ad_step.jl` checks it through the
-# allocations of a gradient):
+# stores nothing but one value per receiver and step, for the derivative of the misfit,
+# and a few values per step (Enzyme 0.13.221 on Julia 1.13; `test_ad_step.jl` checks it
+# through the allocations of a gradient):
 #
 # 1. Arrays that a block of steps never writes (the coefficients, the CPML profiles and
 #    the record of item 2) are read with `_ldc`. Its load carries Enzyme's mark

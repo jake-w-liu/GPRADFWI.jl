@@ -26,8 +26,10 @@ of the selected cells, at every step of a block: `record_bytes` for
 256 MiB. Otherwise the block length `round(sqrt(nt*state_bytes/R))` uses the
 continuous storage model for `R` record bytes per step. The discrete schedule
 holds `(nblocks-1)*state_bytes + record_bytes` bytes of boundaries and record.
-Neither count includes the coefficients, the shadows or Enzyme's own tape,
-which this sweep leaves empty.
+Neither count includes the coefficients, the shadows or Enzyme's own tape. That
+tape holds one value per receiver and step of a block, for the derivative of the
+misfit (`8*nreceivers` bytes per step), and a few values per step besides; the
+256 MiB budget and the block length leave it out.
 
 The method without a mask counts the blocks of Enzyme's sweep of the production
 step itself (the internal `_checkpoint_blocks`, which the tests and benchmarks use as
@@ -121,7 +123,9 @@ Only the coefficients of the window, the bounding box of the selected cells, are
 differentiated. Enzyme differentiates a version of the time step whose fields
 equal those of the production step and whose reverse sweep stores no field
 values: each window cell writes its old field, curl and old polarization to a
-record, and every other value is read again. See [`checkpoint_schedule`](@ref)
+record, Enzyme keeps one value per receiver and step for the derivative of the
+misfit and a few values per step, and every other value is read again. See
+[`checkpoint_schedule`](@ref)
 for the default block length and the byte counts; `block_size = config.nt`
 sweeps all steps in one block, which saves one forward solve.
 An initially empty `scratch::Vector{Any}` keeps the restart, record and shadow
