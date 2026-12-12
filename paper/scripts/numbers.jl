@@ -194,9 +194,11 @@ from("numCpuModel", "numJuliaVersion", "numEnzymeVersion") do
     # and each part must hold rows.
     parts3d = joinpath.(BENCH, ["ad3d_cylinder.csv", "ad3d_cylinder_blocks.csv", "ad3d_extruded.csv", "ad3d_cylinder_together.csv"])
     all(path -> length(first(table(path))) > 0, parts3d) || error("a part of the 3D table holds no rows")
-    timing = vcat(joinpath.(BENCH, ["loops_primary.csv", "loops_fine.csv", "blocks_primary.csv", "split_primary.csv", "ad3d.csv"]), parts3d)
+    timing = vcat(joinpath.(BENCH, ["loops_primary.csv", "loops_fine.csv", "blocks_primary.csv", "split_primary.csv",
+                                    "window_cost_primary.csv", "ad3d.csv"]), parts3d)
     previous = joinpath.(DATA, "previous", "bench", ["ad3d_cylinder.csv", "ad3d_cylinder_blocks.csv"])
-    chains = toolchain.(vcat(joinpath(DATA, "primary_summary.csv"), timing, previous))
+    control = joinpath(DATA, "joint_runs", "joint_true_model_sigma.csv")
+    chains = toolchain.(vcat(joinpath(DATA, "primary_summary.csv"), control, timing, previous))
     allequal(chains) || error("the tables name different toolchains: " * join(unique(chains), "; "))
     c = first(chains)
     # The scatter benchmark uses no AD tool; its Julia version and processor must agree as well.
@@ -462,7 +464,7 @@ end
 
 # ---------------------------------------------------------------- conductivity
 from("numJointContrastLong", "numJointUnscaled", "numJointScaledMatched", "numJointTruePoleLong", "numJointIterations",
-     "numSigmaOnlyContrast") do
+     "numJointTruePoleIterations", "numJointScaledLow", "numJointScaledHigh", "numSigmaOnlyContrast") do
     joint(name) = only_row(table(joinpath(DATA, "joint_runs", "joint_$(name).csv")))
     main, true_pole = joint("scaled_lambda0"), joint("true_poles_lambda0")
     define("numJointContrastLong", signed(1e3 * main.est_sigma_contrast))
@@ -473,14 +475,19 @@ from("numJointContrastLong", "numJointUnscaled", "numJointScaledMatched", "numJo
     # Section 3.5: with the permittivity and the pole at their true values, the cell-wise conductivity
     # alone has the sign of the true contrast, so the residual of the permittivity image causes the drift.
     sigma_only = joint("true_model_sigma")
-    sigma_only.iterations == 300 && sigma_only.est_eps_contrast == sigma_only.true_eps_contrast ||
-        error("the conductivity-only run is not 300 iterations with the true permittivity; revise Section 3.5")
-    sign(sigma_only.est_sigma_contrast) == sign(sigma_only.true_sigma_contrast) != sign(true_pole.est_sigma_contrast) ||
+    sigma_only.case == "true_model_sigma" && sigma_only.iterations == 300 &&
+        sigma_only.assumed_poles == true_pole.assumed_poles == "true" &&
+        sigma_only.lambda_sigma == true_pole.lambda_sigma == main.lambda_sigma == 0 &&
+        sigma_only.sigma_scale == true_pole.sigma_scale == main.sigma_scale &&
+        iszero(sigma_only.eps_rmse) && sigma_only.est_eps_contrast == sigma_only.true_eps_contrast ||
+        error("the conductivity-only run must use the true permittivity and pole and match the joint controls; revise Section 3.5")
+    isapprox(sigma_only.true_sigma_contrast, target.sigma - host.sigma) &&
+        sigma_only.est_sigma_contrast < 0 < true_pole.est_sigma_contrast ||
         error("the conductivity-only run does not restore the sign of the contrast; revise Section 3.5")
     define("numSigmaOnlyContrast", signed(1e3 * sigma_only.est_sigma_contrast))
     # The run without scaling is set against the scaled run of the same penalty weight.
     unscaled, matched = joint("unscaled"), joint("scaled")
-    unscaled.lambda_sigma == matched.lambda_sigma || error("the unscaled and the scaled joint run have different penalty weights")
+    unscaled.lambda_sigma == matched.lambda_sigma == 1e4 || error("the joint scaling comparison requires a penalty weight of 1e4")
     define("numJointUnscaled", signed(1e3 * unscaled.est_sigma_contrast))
     define("numJointScaledMatched", signed(1e3 * matched.est_sigma_contrast))
     scaled = [1e3 * joint(n).est_sigma_contrast for n in ("scaled_lambda0", "scaled_lambda1e2", "scaled", "scaled_lambda1e6")]
@@ -625,7 +632,8 @@ from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreemen
     # The text gives the speed-up as about three: so do the paired times, the forward solves of
     # Table 3 and their quoted values, which differ in the second figure.
     words = Dict("2" => "two", "3" => "three", "4" => "four", "5" => "five")
-    sig(speedup, 1) == derived(over_forward(region_blocks), over_forward(ad), 1) ||
+    faster = min(over_forward(region_blocks), over_forward(region_sweep))
+    sig(speedup, 1) == derived(faster, over_forward(ad), 1) ||
         error("the speed-up does not follow from the forward solves of Table 3; revise Section 3.1")
     define("numStepSpeedup", words[sig(speedup, 1)])
     # Section 3.1: tests in the loop body enlarge the record.
@@ -675,11 +683,21 @@ subsurface_window() = timed(row(table(joinpath(BENCH, "window_cost_primary.csv")
 from("numSubsurfaceShare", "numSubsurfaceBlock", "numSubsurfaceAdOverForward", "numSubsurfaceHandOverForward") do
     t = table(joinpath(BENCH, "window_cost_primary.csv"))
     small, whole = timed(row(t, :window, "inversion_window")), subsurface_window()
-    # Section 3.1: the window of Table 3 is one sweep; the whole subsurface needs blocks.
-    small.cells == 2091 && small.block_size == small.nt && whole.block_size < whole.nt ||
-        error("the window table does not set the inversion window against blocks over the subsurface; revise Section 3.1")
-    max(small.gradient_relative_difference, whole.gradient_relative_difference) < 1e-12 ||
-        error("the two gradients of the window table differ; revise Section 3.1")
+    # Ten CPML cells on each side. Soil begins at row 25 of the primary grid.
+    nx, ny, nt, p = 200, 170, 1028, 10
+    state = 8 * (4nx * ny + 4p * (nx + ny))
+    for (r, cells) in ((small, 51 * 41), (whole, (nx - 2p) * (ny - p - 25 + 1)))
+        step = 3 * 8 * cells
+        block = nt * step <= 2^28 ? nt : round(Int, sqrt(nt * state / step))
+        (r.nx,r.ny,r.nt) == (nx,ny,nt) && r.cells == cells && r.grid_share == cells / (nx * ny) &&
+            r.block_size == block && r.record_bytes == step * block && r.hand_history_bytes == 8 * cells * (nt + 1) ||
+            error("inconsistent window geometry or storage in $(r.window); revise Section 3.1")
+        0 <= r.gradient_relative_difference < 1e-12 ||
+            error("the two gradients of the window table differ; revise Section 3.1")
+    end
+    whole.paired_ad_over_forward > small.paired_ad_over_forward > 0 &&
+        whole.paired_hand_over_forward > small.paired_hand_over_forward > 0 ||
+        error("both gradients must cost more over the whole subsurface; revise Section 3.1")
     define("numSubsurfaceShare", count_text(100 * whole.grid_share)); define("numSubsurfaceBlock", count_text(whole.block_size))
     define("numSubsurfaceAdOverForward", sig(whole.paired_ad_over_forward, 2))
     define("numSubsurfaceHandOverForward", sig(whole.paired_hand_over_forward, 2))
@@ -874,7 +892,7 @@ from("numRefHalo") do
 end
 
 # Range of the measured ratio of the AD gradient to the hand adjoint over the
-# 2D primary and fine grids and the 3D cylinder and extruded grids.
+# two primary windows, the fine grid and the 3D cylinder and extruded grids.
 from("numRatioLow", "numRatioHigh", "numAdForwardLow", "numAdForwardHigh"; partial_benchmark=true) do
     two = table(joinpath(BENCH, "loops_primary.csv")); fine = table(joinpath(BENCH, "loops_fine.csv")); t = ad3d()
     first_row(u, loops, mode) = at(u, first(findall(i -> u.loops[i] == loops && u.mode[i] == mode, eachindex(u.mode))))
@@ -977,7 +995,7 @@ end
 from("numLoadHigh") do
     isempty(TIMING_LOADS) && unavailable("no timing row was read")
     tables = vcat(joinpath.(BENCH, ["loops_primary.csv", "loops_fine.csv", "blocks_primary.csv", "split_primary.csv",
-                                     "scatter_primary.csv", "ad3d.csv"]),
+                                     "scatter_primary.csv", "window_cost_primary.csv", "ad3d.csv"]),
                   joinpath.(DATA, "previous", "bench", ["ad3d_cylinder.csv", "ad3d_cylinder_blocks.csv"]))
     loads = reduce(vcat, [table(path).other_load_processors for path in tables])
     maximum(TIMING_LOADS) <= maximum(loads) || error("a quoted timing row is missing from the load tables")
