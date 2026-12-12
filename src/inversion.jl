@@ -183,11 +183,11 @@ within each cell to penalize (1 = first parameter, 2 = second, etc.).
 The flat vector is assumed to have `stride` entries per cell, with the
 `param_idx`-th entry at position `(cell_index - 1) * stride + param_idx`.
 """
-function tikhonov_penalty(x::Vector{Float64}, idx_map::Matrix{Int},
+function tikhonov_penalty(x::Vector{T}, idx_map::Matrix{Int},
                           param_mask::BitMatrix;
-                          stride::Int=1, param_idx::Int=1)
+                          stride::Int=1, param_idx::Int=1) where {T<:Union{Float64,BigFloat}}
     nx, ny = size(param_mask)
-    penalty = 0.0
+    penalty = zero(T)
     for j in 1:ny, i in 1:nx
         if !param_mask[i, j]
             continue
@@ -217,11 +217,11 @@ parameter field.
 
 For multi-parameter cells (stride > 1), see `tikhonov_penalty` for layout.
 """
-function tikhonov_gradient(x::Vector{Float64}, idx_map::Matrix{Int},
+function tikhonov_gradient(x::Vector{T}, idx_map::Matrix{Int},
                            param_mask::BitMatrix;
-                           stride::Int=1, param_idx::Int=1)
+                           stride::Int=1, param_idx::Int=1) where {T<:Union{Float64,BigFloat}}
     nx, ny = size(param_mask)
-    grad = zeros(length(x))
+    grad = zeros(T,length(x))
     for j in 1:ny, i in 1:nx
         if !param_mask[i, j]
             continue
@@ -244,6 +244,34 @@ function tikhonov_gradient(x::Vector{Float64}, idx_map::Matrix{Int},
         end
     end
     return grad
+end
+
+# Keep the ordinary sum and its rounding. Only repeat it in a wider range
+# when a square or a sum leaves Float64 before its weight is applied.
+function _weighted_penalty(weight, x, idx, mask; stride=1, param_idx=1)
+    value = tikhonov_penalty(x, idx, mask; stride, param_idx)
+    if !isfinite(value) || (value < floatmin(Float64) && weight > 1 &&
+                            !allequal(@view x[param_idx:stride:end]))
+        return Float64(weight * tikhonov_penalty(big.(x), idx, mask; stride, param_idx))
+    end
+    return weight * value
+end
+
+function _add_smoothness!(g, weight, x, idx, mask; stride=1, param_idx=1)
+    grad = tikhonov_gradient(x, idx, mask; stride, param_idx)
+    if weight < 1 && !all(isfinite, grad)
+        wide = tikhonov_gradient(big.(x), idx, mask; stride, param_idx)
+        g .+= Float64.(weight .* wide)
+    else
+        g .+= weight .* grad
+    end
+    return g
+end
+
+@inline function _damping(weight, difference)
+    iszero(weight) && return 0.0
+    square = difference^2
+    return floatmin(Float64) <= square < Inf ? weight * square : (weight * difference) * difference
 end
 
 """
@@ -654,15 +682,15 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
         # Tikhonov regularization (per-parameter for joint inversion)
         if param_type == :sigma
             if lam_sig > 0
-                loss_reg_sigma += lam_sig * tikhonov_penalty(x, idx_map, param_mask;
+                loss_reg_sigma += _weighted_penalty(lam_sig, x, idx_map, param_mask;
                                                               stride=param_stride, param_idx=1)
             end
         elseif lambda > 0
-            loss_reg_eps += lambda * tikhonov_penalty(x, idx_map, param_mask;
+            loss_reg_eps += _weighted_penalty(lambda, x, idx_map, param_mask;
                                                       stride=param_stride, param_idx=1)
         end
         if param_stride > 1 && lam_sig > 0
-            loss_reg_sigma += lam_sig * tikhonov_penalty(x, idx_map, param_mask;
+            loss_reg_sigma += _weighted_penalty(lam_sig, x, idx_map, param_mask;
                                                          stride=param_stride, param_idx=2)
         end
         # Norm damping: penalize deviations from initial model
@@ -670,14 +698,14 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
             for k in 1:length(x)
                 if param_type == :both
                     if k % 2 == 1
-                        loss_reg_eps += lam_d * (x[k] - x0[k])^2
+                        loss_reg_eps += _damping(lam_d, x[k] - x0[k])
                     else
-                        loss_reg_sigma += lam_d_sig * (x[k] - x0[k])^2
+                        loss_reg_sigma += _damping(lam_d_sig, x[k] - x0[k])
                     end
                 elseif param_type == :sigma
-                    loss_reg_sigma += lam_d_sig * (x[k] - x0[k])^2
+                    loss_reg_sigma += _damping(lam_d_sig, x[k] - x0[k])
                 else
-                    loss_reg_eps += lam_d * (x[k] - x0[k])^2
+                    loss_reg_eps += _damping(lam_d, x[k] - x0[k])
                 end
             end
         end
@@ -767,15 +795,15 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
         # Add Tikhonov regularization gradient (per-parameter for joint inversion)
         if param_type == :sigma
             if lam_sig > 0
-                g .+= lam_sig .* tikhonov_gradient(x, idx_map, param_mask;
+                _add_smoothness!(g, lam_sig, x, idx_map, param_mask;
                                                     stride=param_stride, param_idx=1)
             end
         elseif lambda > 0
-            g .+= lambda .* tikhonov_gradient(x, idx_map, param_mask;
+            _add_smoothness!(g, lambda, x, idx_map, param_mask;
                                                stride=param_stride, param_idx=1)
         end
         if param_stride > 1 && lam_sig > 0
-            g .+= lam_sig .* tikhonov_gradient(x, idx_map, param_mask;
+            _add_smoothness!(g, lam_sig, x, idx_map, param_mask;
                                                 stride=param_stride, param_idx=2)
         end
         # Norm damping gradient: 2 * lambda_damp * (x - x0)

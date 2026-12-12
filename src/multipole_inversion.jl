@@ -169,7 +169,7 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
     end
     function terms(x)
         data = data_misfit(x)
-        reg = iszero(lambda) ? 0.0 : lambda * tikhonov_penalty(x, idx_map, mask)
+        reg = iszero(lambda) ? 0.0 : _weighted_penalty(lambda, x, idx_map, mask)
         return (total=data + reg, data=data, reg_eps=reg, reg_sigma=0.0)
     end
     function data_gradient(x)
@@ -197,7 +197,7 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
     function gradient(x)
         g = data_gradient(x)
         if !iszero(lambda)
-            g .+= lambda .* tikhonov_gradient(x, idx_map, mask)
+            _add_smoothness!(g, lambda, x, idx_map, mask)
         end
         return g
     end

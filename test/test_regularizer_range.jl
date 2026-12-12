@@ -1,5 +1,42 @@
 using GPRADFWI, Test
 
+@testset "2D weighted squares outside the unweighted range" begin
+    c = create_config(nx=6,ny=6,dx=.01,fc=400e6,npml=1,nt=1,src_ix=3,src_iy=3,
+                      rx_ix_list=[3],rx_iy=3)
+    e = fill(2.,6,6); z = zero(e)
+    mask = falses(6,6); mask[3:4,3] .= true
+    medium = MultiPoleDebyeMedium(zeros(6,6,2),zeros(6,6,2))
+    # One edge with no data residual. Evaluate the square and derivative as
+    # exact rationals before rounding the physical results to Float64.
+    Q = Rational{BigInt}
+    for (kind,high,weight) in ((:sigma,1e-180,1e308),(:eps_inf,1e155,1e-300),(:eps_inf,1e308,1e-310))
+        eps, sigma = copy(e), copy(z)
+        map = kind == :sigma ? sigma : eps
+        map[4,3] = high
+        delta = Q(high) - Q(map[3,3])
+        expected = Float64(Q(weight)*delta^2)
+        g = Float64(2Q(weight)*delta)
+        for b in (0,4096)
+            options = (;lambda=weight,keep_forward_bytes=b,max_iter=0,verbose=false)
+            result = run_fwi(c,zeros(1,1),zeros(1),eps,z,z,sigma,mask;param_type=kind,options...)
+            @test only(result.loss_history) ≈ expected
+            @test only(result.grad_norm_history) ≈ hypot(g,g)
+            if kind == :eps_inf
+                poles = run_fwi_multipole([c],[zeros(1,1)],[zeros(1)],eps,medium,sigma,mask;
+                                          upper_bound=floatmax(Float64),options...)
+                @test only(poles.loss_history) ≈ expected
+                @test only(poles.grad_norm_history) ≈ hypot(g,g)
+            end
+        end
+    end
+    # An unused conductivity damping weight must not change an eps-only line search.
+    mask[4,3] = false
+    e[3,3] = 1e155
+    fit(unused) = run_fwi(c,zeros(1,1),[1e153],e,z,z,z,mask;max_iter=1,verbose=false,
+                          lambda_damp_sigma=unused)
+    @test fit(1.).loss_history == fit(0.).loss_history
+end
+
 @testset "Finite large quadratic regularization weights" begin
     # A constant model and a zero residual have exactly zero objective and
     # derivative for every finite weight, also when twice the weight overflows.
