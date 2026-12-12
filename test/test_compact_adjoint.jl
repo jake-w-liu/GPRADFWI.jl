@@ -1,4 +1,4 @@
-using Test, LinearAlgebra, GPRADFWI, Enzyme
+using Test, LinearAlgebra, GPRADFWI, Enzyme, Random
 
 @testset "Masked electric trajectories for the hand adjoint" begin
     for width in (0, 2)
@@ -65,12 +65,14 @@ include(joinpath(@__DIR__, "..", "examples", "estimate_3d_resources.jl"))
     @test x.simultaneous_block_trajectory_bytes == 2 * (2+4) * x.state_bytes
     @test x.survey_receiver_bytes == 5*7*7*8
     @test x.shot_group_gradient_reduce_sent_bytes == (2-1)*11*8
-    @test x.halo_sent_bytes_per_step_per_shot == 30*8*8
-    @test x.halo_messages_per_step_per_shot == 4
+    # One face of 5*6 nodes: two tangential E one way and two tangential H the other way,
+    # one message each (the subdomain test below).
+    @test x.halo_sent_bytes_per_step_per_shot == 30*4*8
+    @test x.halo_messages_per_step_per_shot == 2
     @test x.replay_steps_per_survey == 6*5
     @test x.survey_disk_checkpoint_io_bytes == 2 * 2 * 16256 * 5
-    @test x.checkpointed_survey_halo_sent_bytes == (2*7+6)*5*30*8*8
-    @test x.checkpointed_survey_halo_messages == (2*7+6)*5*4
+    @test x.checkpointed_survey_halo_sent_bytes == (2*7+6)*5*30*4*8
+    @test x.checkpointed_survey_halo_messages == (2*7+6)*5*2
     # The record of a step may differ from one state, as in reverse-mode AD.
     @test x.record_bytes_per_step == x.state_bytes == 16256
     @test x.per_shot_restart_states == 2 && x.per_shot_block_bytes == 4 * x.state_bytes
@@ -90,7 +92,7 @@ include(joinpath(@__DIR__, "..", "examples", "estimate_3d_resources.jl"))
     # Kept on disk, the starts of blocks 2 to 13 are each written and read once.
     @test two.survey_disk_checkpoint_io_bytes == 2 * 12 * 16256 * 5
     @test two.per_shot_block_bytes == x.per_shot_block_bytes
-    @test two.checkpointed_survey_halo_messages == (2*37+63)*5*4
+    @test two.checkpointed_survey_halo_messages == (2*37+63)*5*2
     level = estimate_3d_resources((4,5,6), 37; args...)
     @test level.per_shot_restart_states == 12 && level.replay_steps_per_survey == 5 * 36
     whole = estimate_3d_resources((4,5,6), 37; args..., segment_size=39)
@@ -111,4 +113,58 @@ include(joinpath(@__DIR__, "..", "examples", "estimate_3d_resources.jl"))
     wide = create_config(nx=10^6, ny=10^6, dx=0.01, fc=300e6, npml=10,
                          src_ix=5, src_iy=5, rx_ix_list=[5], rx_iy=5, nt=10^6)
     @test_throws OverflowError hand_adjoint_store_all_bytes(wide)
+end
+
+# The halo of estimate_3d_resources: across a face normal to axis A, the update of the
+# subdomain below needs the two tangential E components of the first layer above before its
+# magnetic update, and the subdomain above needs the two tangential H components of the last
+# layer below before its electric update. NaN in every other value beyond the face must not
+# reach a subdomain's update, and NaN in any one of the four components must.
+@testset "A 3D subdomain step needs two tangential components of each field across a face" begin
+    G = GPRADFWI
+    rng = MersenneTwister(17)
+    n = (12, 11, 10)
+    grid = YeeGrid3D(n...; spacing=0.01, npml=2)
+    field(lo, hi) = lo .+ (hi - lo) .* rand(rng, n...)
+    model = DebyeModel3D(field(1.0, 9.0), field(0.0, 0.05); strengths=(field(0.0, 5.0),),
+                         relaxation_times=(field(0.1e-9, 1e-9),))
+    ctx = G._yee3_prepare(grid, model, nothing, Float64)
+    g, dc, profiles = ctx.g, ctx.dc, ctx.profiles
+    start = G._yee3_state(ctx.backend, g, 1, Float64)
+    for a in (start.E..., start.H..., start.Q..., start.psiH..., start.psiE...)
+        a .= randn(rng, size(a))
+    end
+    hsweep!(s) = (G._yee3_hsweeps!(s, profiles, g, 1:n[3]); s)
+    esweep!(s) = (G._yee3_esweeps!(s, dc, dc, profiles, g, 1:n[3]); s)
+    half = hsweep!(deepcopy(start))     # H half a step later
+    whole = esweep!(deepcopy(half))     # E and the polarization one step later
+    "NaN in E, H and Q at the layers `layers` of axis A, except the (field, component) pairs `keep`."
+    function poison!(s, A, layers; keep=())
+        for (name, parts) in ((:E, s.E), (:H, s.H), (:Q, s.Q)), C in 1:3
+            (name, C) in keep || (selectdim(parts[C], A, layers) .= NaN)
+        end
+        return s
+    end
+    same(a, b, A, layers) = all(C -> selectdim(a[C], A, layers) == selectdim(b[C], A, layers), 1:3)
+    for A in 1:3, K in (g.p[A], n[A] ÷ 2)
+        tangential = filter(!=(A), 1:3)
+        below, above = 1:K, (K+1):n[A]
+        # The magnetic update below the face reads the tangential E of layer K+1 and nothing else above.
+        halo_e(components) = poison!(poison!(deepcopy(start), A, (K+2):n[A]), A, (K+1):(K+1);
+                                     keep=[(:E, C) for C in components])
+        @test same(hsweep!(halo_e(tangential)).H, half.H, A, below)
+        for C in tangential
+            @test !same(hsweep!(halo_e(filter(!=(C), tangential))).H, half.H, A, below)
+        end
+        @test same(hsweep!(poison!(deepcopy(start), A, below)).H, half.H, A, above)
+        # The electric update above the face reads the tangential H of layer K and nothing else below.
+        halo_h(components) = poison!(poison!(deepcopy(half), A, 1:(K-1)), A, K:K; keep=[(:H, C) for C in components])
+        s = esweep!(halo_h(tangential))
+        @test same(s.E, whole.E, A, above) && same(s.Q, whole.Q, A, above)
+        for C in tangential
+            @test !same(esweep!(halo_h(filter(!=(C), tangential))).E, whole.E, A, above)
+        end
+        s = esweep!(poison!(deepcopy(half), A, above))
+        @test same(s.E, whole.E, A, below) && same(s.Q, whole.Q, A, below)
+    end
 end

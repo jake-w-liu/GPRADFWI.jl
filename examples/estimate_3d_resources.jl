@@ -21,9 +21,18 @@ that stores every state. The reverse-mode gradient of the package keeps
 allocator overhead, padding for ghost cells and optimizer state are outside
 the trajectory count.
 
-Halo traffic assumes a symmetric, one-layer tangential E and H exchange on
-each internal partition face, counting sent bytes once across the domain.
-For each stage the two tangential components are packed into one message.
+Halo traffic counts the field values that the Yee update of `yee3d.jl` reads
+across an internal partition face, counting sent bytes once across the domain.
+The magnetic update reads E at its own node and at the next node along each
+curl direction, and the electric update reads H at its own node and at the
+previous one (`_yee3_htile!`, `_yee3_etile!`); polarizations and CPML
+memories belong to their node. Before the magnetic update of a step, the
+subdomain below a face therefore receives the two tangential E components of
+the first node layer above it, and before the electric update the subdomain
+above receives the two tangential H components of the last layer below it:
+four values per interface node and step, in one message per stage and
+neighbouring pair. The reverse sweep has the transposed dependencies and
+exchanges as much.
 The disk projection writes and reads the state at the start of every block
 after the first once; with two levels these are more states than are held at
 one time. Work arrays and
@@ -69,9 +78,11 @@ function estimate_3d_resources(dims::NTuple{3,Int}, nt::Int; poles::Int, npml::I
     restart_bytes = state_bytes * restart_states
     block_bytes = state_bytes + record_bytes * span
     interface_area = (px-1)*ny*nz + (py-1)*nx*nz + (pz-1)*nx*ny
-    halo_sent_per_step = 8 * interface_area * word_bytes
+    # Two tangential E components one way and two tangential H components the other way
+    # (see above); test_compact_adjoint.jl checks on a subdomain step that these suffice.
+    halo_sent_per_step = 4 * interface_area * word_bytes
     neighbor_pairs = (px-1)*py*pz + px*(py-1)*pz + px*py*(pz-1)
-    halo_messages = 4 * neighbor_pairs
+    halo_messages = 2 * neighbor_pairs
     passes = (2*big(nt)+replayed)*shots
     gradient_bytes = big(parameters) * word_bytes
     return (; field_bytes, polarization_bytes, cpml_bytes, state_bytes,
