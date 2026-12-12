@@ -240,6 +240,41 @@ end
     end
 end
 
+@testset "Forward and AD traces at the subnormal boundary" begin
+    c = create_config(nx=7,ny=6,dx=.01,fc=5e8,npml=1,nt=2,src_ix=3,src_iy=3,rx_ix_list=[3],rx_iy=3)
+    e = fill(2.,7,6); z = zero(e); wave = [1e-5,3e-5]
+    mask = falses(size(e)); mask[3,3] = true
+    # The explicit waveform is independent of the source frequency. A positive
+    # subnormal frequency or CPML scale is valid in the caller's mode.
+    for (cp,src) in ((c.cpml,SourceConfig(nextfloat(0.),3,3,0.)),
+                     (CPMLParams(npml=1,sigma_fac=nextfloat(0.)),c.source))
+        config = FDTDConfig(c.nx,c.ny,c.dx,c.dy,c.dt,c.nt,cp,src,c.rx_ix,c.rx_iy)
+        fit(b) = run_fwi(config,zeros(2,1),wave,e,z,z,z,mask;max_iter=0,verbose=false,keep_forward_bytes=b)
+        @test fit(0).loss_history == fit(4096).loss_history
+    end
+    # In the time loop a subnormal dt is zero. No magnetic update can
+    # propagate the source to its neighbour, including inside a CPML strip.
+    c = FDTDConfig(5,5,1e-60,1e-60,1e-308,2,CPMLParams(npml=2),SourceConfig(6e8,2,3,0.),[3],[3])
+    e = fill(1e-140,5,5); z = zero(e)
+    medium = MultiPoleDebyeMedium(zeros(5,5,2),zeros(5,5,2))
+    mask = falses(5,5); mask[3,3] = true
+    for b in (0,4096)
+        fit = run_fwi_multipole([c],[zeros(2,1)],[[1e250,0.]],e,medium,z,mask;
+                                max_iter=0,lower_bound=1e-142,verbose=false,keep_forward_bytes=b)
+        @test fit.loss_history == [0.]
+    end
+    # The last electric update underflows to a negative zero. == alone
+    # would miss the sign change from adding the AD step's zero bracket.
+    c = create_config(nx=3,ny=3,dx=.01,fc=6e8,npml=0,nt=4,src_ix=2,src_iy=2,rx_ix_list=[2],rx_iy=2)
+    e = fill(1e20,3,3); d = fill(1e11,3,3); t = fill(c.dt,3,3)
+    s = fill(2*eps0*1e20/c.dt*(1+1e-9),3,3)
+    mask = falses(3,3); mask[2,2] = true
+    w = [7.583666606573167e-287,-5.308566624601215e-287,3.7918333032865834e-288,-0.0]
+    traces = zeros(4,1)
+    checkpointed_gradient(e[mask],c,zeros(4,1),w,e,d,t,s,mask;traces)
+    @test isequal(traces,run_forward!(c,e,d,t,s,w))
+end
+
 @testset "AD gradients with the first trials" begin
     nx,ny,nt = 40,36,260
     shots = [create_config(;nx,ny,dx=0.01,fc=600e6,npml=5,nt,src_ix=12+6k,src_iy=9,rx_iy=9,

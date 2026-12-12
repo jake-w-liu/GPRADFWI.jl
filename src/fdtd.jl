@@ -128,7 +128,10 @@ function run_forward!(config::FDTDConfig,
     # relaxation time would be read as zero and checked as another medium.
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
-    return _flush_subnormals(() -> _forward_traces(config, dc, src_waveform))
+    # CPML initialization revalidates the configuration. As in the checkpointed
+    # sweep, build its profiles before enabling the time loop's floating-point mode.
+    state, profiles = _wave_workspace(config)
+    return _flush_subnormals(() -> _forward_traces(config, dc, src_waveform, state, profiles))
 end
 
 # `run_forward!` without the switch of the subnormal mode: `forward_misfit`,
@@ -136,13 +139,13 @@ end
 function _run_forward!(config::FDTDConfig, eps_inf, deps, tau, sigma, src_waveform)
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
-    return _forward_traces(config, dc, src_waveform)
+    state, profiles = _wave_workspace(config)
+    return _forward_traces(config, dc, src_waveform, state, profiles)
 end
 
 # The time loop of the forward solve. It is inlined, so that the reverse pass
 # of `forward_misfit` sees one function, as before the loop had a name.
-@inline function _forward_traces(config::FDTDConfig, dc, src_waveform)
-    state, profiles = _wave_workspace(config)
+@inline function _forward_traces(config::FDTDConfig, dc, src_waveform, state, profiles)
     nrx = length(config.rx_ix)
     rec_data = Matrix{Float64}(undef, config.nt, nrx)
     @inbounds for n in 1:config.nt

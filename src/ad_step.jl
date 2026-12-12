@@ -31,8 +31,7 @@
 #    reverse sweep.
 #
 # The fields are those of `_wave_step!` and `_multipole_step!` value for value: every
-# expression of the production step is evaluated in the same order. Only the sign of a zero field value in the window can
-# differ (`_ad_e_active!`).
+# expression of the production step is evaluated in the same order.
 
 # ---- memory access -------------------------------------------------------------------
 # Offsets are zero-based and in elements. `m` is the memory object of an array and `d` a
@@ -209,8 +208,9 @@ end
 # eold, q and pold to the record R1, R2 and R3 at r = rbase + (j-j0)*rstride + n. The
 # second loop evaluates
 #     enew = fa*eold + fb*q + fp*pold + ((ca - fa)*R1 + (cb - fb)*R2) + (cp - fp)*R3.
-# The bracket is zero because ca == fa bit for bit; enew is the production value, up to
-# the sign of a zero. Its derivative is that of ca*eold + cb*q + cp*pold at this point:
+# The bracket is zero because ca == fa bit for bit. Subtracting (0 - bracket)
+# adds its derivative while preserving even a negative zero of the production value.
+# Its derivative is that of ca*eold + cb*q + cp*pold at this point:
 # with respect to ca it is R1 = eold, read again from the record in the reverse sweep, and
 # with respect to eold it is fa. Enzyme therefore stores nothing for the window, and the
 # record needs no shadow: the derivative of q reaches the curl through W, which the next
@@ -260,9 +260,10 @@ end
             eold, pold, q = _ld(mE, pE, c), _ld(mP, pP, c), _ld(mW, pW, n)
             fa, fb, fp = _ldc(mfa, pfa, c), _ldc(mfb, pfb, c), _ldc(mfp, pfp, c)
             enew = fa * eold + fb * q + fp * pold
-            enew += ((_ld(mca, pca, c) - fa) * _ldc(mR1, pR1, r + n) +
+            bracket = ((_ld(mca, pca, c) - fa) * _ldc(mR1, pR1, r + n) +
                      (_ld(mcb, pcb, c) - fb) * _ldc(mR2, pR2, r + n)) +
                     (_ld(mcp, pcp, c) - fp) * _ldc(mR3, pR3, r + n)
+            enew -= 0.0 - bracket
             _st(mE, pE, c, enew)
             _st(mP, pP, c, _ldc(mc1, pc1, c) * pold + _ldc(mc2, pc2, c) * enew)
         end
@@ -323,9 +324,10 @@ end
             eold, pold, q = _ld(mE, pE, c), _ld(mP, pP, c), _ld(mW, pW, n)
             fa, fb, fp = _ldc(mfa, pfa, c), _ldc(mfb, pfb, c), _ldc(mfp, pfp, c)
             enew = fa * eold + fb * q + fp * pold
-            enew += ((_ld(mca, pca, c) - fa) * _ldc(mR1, pR1, r + n) +
+            bracket = ((_ld(mca, pca, c) - fa) * _ldc(mR1, pR1, r + n) +
                      (_ld(mcb, pcb, c) - fb) * _ldc(mR2, pR2, r + n)) +
                     (_ld(mcp, pcp, c) - fp) * _ldc(mR3, pR3, r + n)
+            enew -= 0.0 - bracket
             _st(mE, pE, c, enew)
             _st(mRN, pRN, r + n, enew)
         end
@@ -333,7 +335,8 @@ end
             c = k + n
             f1, f2 = _ldc(mf1, pf1, c), _ldc(mf2, pf2, c)
             value = f1 * _ld(mP, pP, c) + f2 * _ld(mE, pE, c)
-            value += (_ld(mc1, pc1, c) - f1) * _ldc(mR3, pR3, r + n) + (_ld(mc2, pc2, c) - f2) * _ldc(mRN, pRN, r + n)
+            bracket = (_ld(mc1, pc1, c) - f1) * _ldc(mR3, pR3, r + n) + (_ld(mc2, pc2, c) - f2) * _ldc(mRN, pRN, r + n)
+            value -= 0.0 - bracket
             _st(mP, pP, c, value)
         end
     end
@@ -458,8 +461,9 @@ end
             c = k + n
             fa, fb = _ldc(mfa, pfa, c), _ldc(mfb, pfb, c)
             enew = fa * _ld(mE, pE, c) + fb * _ld(mW, pW, n) + _ad_feedback(mfp, pfp, mP, pP, c, cells, np)
-            enew += ((_ld(mca, pca, c) - fa) * _ldc(mR1, pR1, r + n) + (_ld(mcb, pcb, c) - fb) * _ldc(mR2, pR2, r + n)) +
+            bracket = ((_ld(mca, pca, c) - fa) * _ldc(mR1, pR1, r + n) + (_ld(mcb, pcb, c) - fb) * _ldc(mR2, pR2, r + n)) +
                     _ad_pole_bracket(mcp, pcp, mfp, pfp, mRQ, pRQ, c, r + n, cells, rq, np)
+            enew -= 0.0 - bracket
             _st(mE, pE, c, enew)
             _ad_relax!(mP, pP, mc1, pc1, mc2, pc2, enew, c, cells, np)
         end
@@ -777,7 +781,9 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
                    schedule, scratch=nothing; kind=Val(:single), step=_wave_step!, traces=nothing)
     window = _ad_window(config, mask)
     cells = _ad_window_cells(window)
-    prof = _ad_profiles(config, profiles)
+    # These scales belong to the time step. The native step evaluates them
+    # inside the flushed region, unlike the initial CPML coefficients.
+    prof = _flush_subnormals(() -> _ad_profiles(config, profiles))
     nx = config.nx
     npoles = kind isa Val{:single} || kind isa Val{:poles} ? 1 : typeof(kind).parameters[1]
     boundary_polarization = isnothing(polarization) ? material : polarization
