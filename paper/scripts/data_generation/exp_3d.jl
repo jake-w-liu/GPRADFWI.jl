@@ -48,6 +48,6 @@ function main(mode, iterations, lambda)
     println(row)
 end
 
-# The GPU package comes from the user's default environment and is loaded only on request.
+# The launcher selects the GPU project for CUDA runs.
 first(ARGS) == "cuda" && @eval using CUDA
 main(ARGS[1], length(ARGS) > 1 ? parse(Int, ARGS[2]) : MAX_ITER, length(ARGS) > 2 ? parse(Float64, ARGS[3]) : 1e-3)

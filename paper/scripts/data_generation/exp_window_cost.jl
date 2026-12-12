@@ -3,7 +3,7 @@
 # thread. Each repetition times the forward solve, the AD gradient and the hand adjoint in
 # turn, with the processors that other work kept busy (timed_quietly of the package's
 # examples/peak_memory.jl), and a ratio is the median over the repetitions of the ratio
-# within one. GPR_BENCH_CPUS binds the thread as for the package benchmarks.
+# within one. The launcher sets GPR_BENCH_CPU to the first entry of GPR_BENCH_CPUS.
 #   julia --threads=1 --project=<package> exp_window_cost.jl
 include("common.jl")
 include(joinpath(PKG, "examples", "peak_memory.jl"))

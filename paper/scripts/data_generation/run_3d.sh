@@ -29,7 +29,7 @@ julia_channel="+${GPR_JULIA:-1.13.5}"
 failed=0
 run() {
   name="$1"; threads="$2"; project="$3"; shift 3
-  ( cd "$here" && julia "$julia_channel" --startup-file=no --threads="$threads" --project="$project" "$@" >"$logs/$name.log" 2>&1 )
+  julia "$julia_channel" --startup-file=no --threads="$threads" --project="$project" "$@" >"$logs/$name.log" 2>&1
   status=$?
   printf '%s\n' "$status" >"$logs/$name.exit.part" && mv "$logs/$name.exit.part" "$logs/$name.exit"
   [ "$status" -eq 0 ] || failed=$((failed + 1))
@@ -42,10 +42,10 @@ for group in "$@"; do
   fi
   case "$group" in
     cuda)
-      for lambda in 1e-3 0.0 2e-4 3e-3; do run "exp3d_cuda_lambda$lambda" 4 "$gpu" exp_3d.jl cuda 300 "$lambda"; done
-      run exp3d_cuda_lambda0.001_50 4 "$gpu" exp_3d.jl cuda 50 1e-3 ;;
+      for lambda in 1e-3 0.0 2e-4 3e-3; do run "exp3d_cuda_lambda$lambda" 4 "$gpu" "$here/exp_3d.jl" cuda 300 "$lambda"; done
+      run exp3d_cuda_lambda0.001_50 4 "$gpu" "$here/exp_3d.jl" cuda 50 1e-3 ;;
     ad)
-      run exp3d_ad_lambda0.001_50 1,5 "$pkg" exp_3d.jl ad 50 1e-3 ;;
+      run exp3d_ad_lambda0.001_50 1,5 "$pkg" "$here/exp_3d.jl" ad 50 1e-3 ;;
     joint)
       run joint_cuda_primary 4 "$gpu" "$pkg/examples/run_dispersive_joint.jl" "$data/dispersive_joint" cuda primary
       run joint_cuda_asymmetric 4 "$gpu" "$pkg/examples/run_dispersive_joint.jl" "$data/dispersive_joint" cuda asymmetric ;;

@@ -1,12 +1,9 @@
 #!/bin/bash
-# Timing and memory tables of the manuscript (data/bench). Every row is
-# measured in a fresh process whose computing thread is bound to one of the
-# processors listed in GPR_BENCH_CPUS, here five performance cores of the Core
-# Ultra 7 265K. Other work on the machine can only lengthen a call, so every
-# table gives the fastest of its runs next to the median, both as ratios to a
-# forward solve timed in the same process, and every row records the largest
-# number of processors that the rest of the machine kept busy during its timed
-# calls. No call waits for an idle machine; GPR_BENCH_MAX_OTHER_LOAD=<x>
+# Timing and memory tables of the manuscript (data/bench). The computing
+# threads use the processors listed in GPR_BENCH_CPUS, here five performance
+# cores of the Core Ultra 7 265K. The window stage times both windows in one
+# process on the first processor. Its ratios use the forward solve of each
+# repetition. No call waits for an idle machine by default. GPR_BENCH_MAX_OTHER_LOAD=<x>
 # optionally repeats a call during which more than x processors were busy.
 # Counts that do not depend on the load (steps, record bytes, stored states,
 # memory) are written next to the times.
@@ -91,7 +88,7 @@ for stage in "$@"; do
     # One process, bound to the first processor of the list.
     cache)     GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" julia_run "$scripts/benchmark_cache.jl" "$out/cache_primary.csv" 5 4 ;;
     scatter)   GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" julia_run "$scripts/benchmark_scatter.jl" "$out/scatter_primary.csv" 9 ;;
-    window)    GPR_DATA="$data" GPR_BENCH_REPS=7 julia_run "$here/exp_window_cost.jl" ;;
+    window)    GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" GPR_DATA="$data" GPR_BENCH_REPS=7 julia_run "$here/exp_window_cost.jl" ;;
     small|cylinder|cylinder_blocks|extruded_short|extruded|cylinder_together)
                julia_run "$scripts/benchmark_ad3d.jl" "$out/ad3d_$stage.csv" "$stage" ;;
     ad3d)      join_ad3d ;;
