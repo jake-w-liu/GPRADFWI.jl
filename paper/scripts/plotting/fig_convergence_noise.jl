@@ -7,8 +7,8 @@
 # figure_evidence_end
 # figure_evidence_begin
 # figure_outputs: fig_convergence.pdf
-# evidence_min_rows: 179
-# evidence_density_justification: seven convergence histories of 178 to 300 iterations, one row per iteration and one for the starting model, resolve where the data misfit of each inversion stalls.
+# evidence_min_rows: 180
+# evidence_density_justification: seven convergence histories of 179 to 300 iterations, one row per iteration and one for the starting model, resolve where the data misfit of each inversion stalls.
 # evidence_sources: primary_history.csv, two_targets_convergence.csv, twopole_two_pole_history.csv, background_estimated_host_history.csv, twopole_one_pole_history.csv, background_wrong_host_history.csv, physics_effective_history.csv
 # figure_evidence_end
 # Data misfit of the 2D inversions, and the primary inversion with noisy data.

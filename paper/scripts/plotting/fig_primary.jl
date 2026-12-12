@@ -23,7 +23,7 @@ include("style.jl")
 const DX = 0.005
 
 maps = table(joinpath(DATA, "primary_maps.csv"))
-# The same inversion with a ten times smaller penalty weight (scripts/exp_convergence.jl).
+# The same inversion with a ten times smaller penalty weight (scripts/data_generation/exp_convergence.jl).
 weak = table(joinpath(DATA, "primary_lambda0.1_convergence_maps.csv"))
 weak_at(i, j) = weak.eps_est[only(findall(k -> weak.i[k] == i && weak.j[k] == j, eachindex(weak.i)))]
 geometry = table(joinpath(DATA, "primary_geometry.csv"))
@@ -61,6 +61,7 @@ maps_figure = styled() do
     sf
 end
 math_ticks!(maps_figure)
+tight_maps!(maps_figure)
 savefig(maps_figure, joinpath(FIGS, "fig_primary_maps.pdf"))
 
 profiles_figure = styled() do

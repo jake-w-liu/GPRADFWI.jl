@@ -20,9 +20,10 @@ const MARKER, OPEN_MARKER = 5, 6
 # Latin Modern; the serif family is only the fallback for untypeset text.
 styled(build) = with_style(build, :elsevier; font_family="Times New Roman, Times, serif")
 
-"Words set upright inside a math label."
-# A hyphen typed in math mode would be set as a minus sign.
-words(text) = raw"\mathit{" * replace(text, " " => raw"\ ", "-" => raw"\text{-}") * "}"
+"Words set in text italics inside a math label."
+# A hyphen typed in math mode would be set as a minus sign, and a comma would
+# add a space of its own before the word space.
+words(text) = raw"\mathit{" * replace(text, " " => raw"\ ", "-" => raw"\text{-}", "," => "{,}") * "}"
 "A label made of words, an optional symbol and an optional unit."
 function label(text; symbol="", unit="")
     body = words(text)

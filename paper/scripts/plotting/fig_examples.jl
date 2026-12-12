@@ -53,6 +53,7 @@ two_targets = styled() do
     sf
 end
 math_ticks!(two_targets)
+tight_maps!(two_targets)
 PlotlySupply.relayout!(two_targets; margin_b=44)
 savefig(two_targets, joinpath(FIGS, "fig_examples_two_targets.pdf"))
 
@@ -69,5 +70,6 @@ windows = styled() do
     sf
 end
 math_ticks!(windows)
+tight_maps!(windows)
 PlotlySupply.relayout!(windows; margin_b=44)
 savefig(windows, joinpath(FIGS, "fig_examples_windows.pdf"))

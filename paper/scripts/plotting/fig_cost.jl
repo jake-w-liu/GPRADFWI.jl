@@ -7,7 +7,6 @@ const FIGS = normpath(get(ENV, "GPR_FIGS", joinpath(@__DIR__, "..", "..", "figs"
 mkpath(FIGS)
 include("style.jl")
 const BENCH = joinpath(DATA, "bench")
-median(v) = (s = sort(v); n = length(s); isodd(n) ? s[(n + 1) ÷ 2] : (s[n ÷ 2] + s[n ÷ 2 + 1]) / 2)
 # A time is the median over the repetitions of a row of its ratio to the forward solve timed in
 # the same repetition (as in scripts/numbers.jl), whose two calls share the load of the moment.
 
@@ -96,7 +95,7 @@ cost = styled() do
     sf
 end
 math_ticks!(cost)
-# Reserve the three rows of typeset legend entries before the renderer locates the axes.
-PlotlySupply.relayout!(cost; margin_t=112, margin_b=44)
+# Reserve the two rows of typeset legend entries before the renderer locates the axes.
+PlotlySupply.relayout!(cost; margin_t=80, margin_b=44)
 savefig(cost, joinpath(FIGS, "fig_cost.pdf"))
 println("record per step: 2D ", round(flat.record; sigdigits=3), " states, 3D ", round(solid.record; sigdigits=3), " states")
