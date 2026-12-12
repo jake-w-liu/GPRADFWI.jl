@@ -110,11 +110,23 @@ import GPRADFWI: TraceFit
     x = [3.0, 0.0]
     scales = [2., 0.005]
     lower, upper = [1.,0.], [8.,0.1]
-    _, J = TraceFit.trace_jacobian(predict, x, scales, lower, upper)
+    value, J = TraceFit.trace_jacobian(predict, x, scales, lower, upper)
     expected = [6.0 6.0; 0.0 3.0; 5.0 -4.0] * Diagonal(scales)
     @test J ≈ expected rtol=1e-10
+    # A prediction passed by the caller replaces the evaluation at x and nothing else.
+    calls = Ref(0)
+    counting(z) = (calls[] += 1; predict(z))
+    @test TraceFit.trace_jacobian(counting, x, scales, lower, upper; prediction=predict(x)) == (value, J)
+    probes = calls[]
+    TraceFit.trace_jacobian(counting, x, scales, lower, upper)
+    @test calls[] == 2probes + 1
     target = [3.2, 0.032]
-    estimate, history = TraceFit.fit_traces(predict, predict(target), x, scales, lower, upper)
+    # The fit passes the residuals of the start and of every accepted trial to the
+    # Jacobian, so that no point is evaluated twice.
+    evaluated = Vector{Float64}[]
+    estimate, history = TraceFit.fit_traces(z -> (push!(evaluated, copy(z)); predict(z)), predict(target), x,
+                                            scales, lower, upper)
+    @test allunique(evaluated)
     @test estimate ≈ target rtol=1e-7
     @test last(history) < 1e-15
     @test all(diff(history) .< 0)

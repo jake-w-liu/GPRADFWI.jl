@@ -23,11 +23,13 @@ end
 
 # Dense trace Jacobians are practical for the few global host or target
 # parameters in these examples. The field inversions use reverse-mode AD.
-function trace_jacobian(predict, x, scales, lower, upper; h=2e-4)
+# A caller that has already evaluated `predict(x)` passes it as `prediction`,
+# so that the point is not evaluated again.
+function trace_jacobian(predict, x, scales, lower, upper; h=2e-4, prediction=nothing)
     _check_domain(x, scales, lower, upper)
     isfinite(h) && h > 0 || throw(ArgumentError("h must be finite and positive"))
     x = collect(Float64,x)
-    prediction = _check_trace(collect(Float64,_check_trace(predict(x))))
+    prediction = _check_trace(collect(Float64,_check_trace(isnothing(prediction) ? predict(x) : prediction)))
     checked(z) = _check_trace(predict(z), length(prediction))
     J = Matrix{Float64}(undef, length(prediction), length(x))
     probe = copy(x)
@@ -65,14 +67,16 @@ function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, rid
     # Retain physical half-squared residuals in the reported history.
     unit = (amplitude==0 || 0x1p-200<=amplitude<=0x1p200) ? 1.0 : amplitude
     residual(z) = (_check_trace(predict(z),length(data)) .- data) ./ unit
-    residual_norm = norm((first_trace .- data) ./ unit)
+    # The residuals at x: those of the start, then those of each accepted trial.
+    differences = (first_trace .- data) ./ unit
+    residual_norm = norm(differences)
     halfsquare(n) = (0.5*n)*n
     history = [halfsquare(residual_norm*unit)]
     isfinite(first(history)) || throw(DomainError(first(history),"initial trace loss exceeds Float64 range"))
     exact_fit = (sqrt(2.)*16eps(Float64))*norm(data ./ unit)
     for _ in 1:max_iter
         residual_norm <= exact_fit && break
-        differences, J = trace_jacobian(residual, x, scales, lower, upper;h)
+        differences, J = trace_jacobian(residual, x, scales, lower, upper; h, prediction=differences)
         g = J' * differences
         free = [i for i in eachindex(x) if !((x[i] == lower[i] && g[i] >= 0) ||
                                               (x[i] == upper[i] && g[i] <= 0))]
@@ -91,11 +95,13 @@ function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, rid
         current_loss = halfsquare(residual_norm)
         for _ in 0:20
             trial = clamp.(x .+ scales .* step, lower, upper)
-            next_norm = norm(residual(trial))
+            trial_differences = residual(trial)
+            next_norm = norm(trial_differences)
             f = halfsquare(next_norm)
             slope = dot(g, (trial .- x) ./ scales)
             if slope < 0 && f < current_loss && f <= current_loss + 1e-4 * slope
                 x = trial
+                differences = trial_differences
                 residual_norm = next_norm
                 push!(history, halfsquare(next_norm*unit))
                 accepted = true
