@@ -1,11 +1,9 @@
-# evidence_min_rows: 16
+# evidence_min_rows: 14
 # evidence_density_justification: fourteen block lengths in 2D and seven one-level and three two-level schedules in 3D, spaced by factors of about two, place the block length of least memory to within one sample and show how the run time depends on the block length.
 # Time and memory of the AD gradient against the block length of the reverse sweep.
 using PlotlySupply
-# Figures go to the manuscript, or to the folder figs next to the scripts; GPR_FIGS names another folder.
-const FIGS = normpath(get(ENV, "GPR_FIGS", let base = joinpath(@__DIR__, "..", "..")
-    isdir(joinpath(base, "paper_revise2")) ? joinpath(base, "paper_revise2", "figs") : joinpath(base, "figs")
-end))
+# Figures go to the folder figs next to scripts/; GPR_FIGS names another folder.
+const FIGS = normpath(get(ENV, "GPR_FIGS", joinpath(@__DIR__, "..", "..", "figs")))
 mkpath(FIGS)
 include("style.jl")
 const BENCH = joinpath(DATA, "bench")

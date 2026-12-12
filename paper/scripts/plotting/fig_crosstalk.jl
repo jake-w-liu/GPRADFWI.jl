@@ -3,10 +3,8 @@
 # Conductivity contrast of the target when its Debye pole is misassigned:
 # fitted on the true support, and in the cell-by-cell inversions.
 using PlotlySupply
-# Figures go to the manuscript, or to the folder figs next to the scripts; GPR_FIGS names another folder.
-const FIGS = normpath(get(ENV, "GPR_FIGS", let base = joinpath(@__DIR__, "..", "..")
-    isdir(joinpath(base, "paper_revise2")) ? joinpath(base, "paper_revise2", "figs") : joinpath(base, "figs")
-end))
+# Figures go to the folder figs next to scripts/; GPR_FIGS names another folder.
+const FIGS = normpath(get(ENV, "GPR_FIGS", joinpath(@__DIR__, "..", "..", "figs")))
 mkpath(FIGS)
 include("style.jl")
 const MS = 1e3   # S/m to mS/m

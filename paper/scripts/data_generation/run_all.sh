@@ -70,5 +70,10 @@ failed=0
 for job in "${jobs[@]}"; do
   [ "$(cat "$logs/$(job_name "$job").exit" 2>/dev/null)" = "0" ] || failed=$((failed + 1))
 done
+# Fig. 5 plots one table of all noisy inversions, gathered once every job has succeeded.
+if [ "$failed" -eq 0 ]; then
+  run_one collect_noise_runs.jl
+  [ "$(cat "$logs/$(job_name collect_noise_runs.jl).exit" 2>/dev/null)" = "0" ] || failed=$((failed + 1))
+fi
 echo "finished; failed jobs: $failed"
 [ "$failed" -eq 0 ]

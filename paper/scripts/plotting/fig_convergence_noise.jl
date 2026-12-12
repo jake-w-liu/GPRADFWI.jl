@@ -1,5 +1,10 @@
-# evidence_min_rows: 1
-# evidence_density_justification: fig_noise shows 60 noisy inversions, ten seeds at each of six noise levels, one summary row each in data/noise_runs, which resolve the noise level at which the image fails; the clean inversion and the host model give its reference lines.
+# figure_evidence_begin
+# figure_outputs: fig_noise.pdf
+# evidence_min_rows: 60
+# evidence_density_justification: sixty noisy inversions, ten seeds at each of six noise levels, one row each in data/noise_summary.csv (gathered from data/noise_runs), resolve the noise level at which the image fails; the noise-free inversion and the host model give the reference lines.
+# evidence_sources: noise_summary.csv
+# evidence_aux_sources: primary_summary.csv, primary_maps.csv
+# figure_evidence_end
 # figure_evidence_begin
 # figure_outputs: fig_convergence.pdf
 # evidence_min_rows: 179
@@ -8,10 +13,8 @@
 # figure_evidence_end
 # Data misfit of the 2D inversions, and the primary inversion with noisy data.
 using PlotlySupply
-# Figures go to the manuscript, or to the folder figs next to the scripts; GPR_FIGS names another folder.
-const FIGS = normpath(get(ENV, "GPR_FIGS", let base = joinpath(@__DIR__, "..", "..")
-    isdir(joinpath(base, "paper_revise2")) ? joinpath(base, "paper_revise2", "figs") : joinpath(base, "figs")
-end))
+# Figures go to the folder figs next to scripts/; GPR_FIGS names another folder.
+const FIGS = normpath(get(ENV, "GPR_FIGS", joinpath(@__DIR__, "..", "..", "figs")))
 mkpath(FIGS)
 include("style.jl")
 
@@ -44,8 +47,9 @@ math_ticks!(convergence)
 PlotlySupply.relayout!(convergence; margin_b=44)
 savefig(convergence, joinpath(FIGS, "fig_convergence.pdf"))
 
-runs = [table(joinpath(DATA, "noise_runs", f)) for f in readdir(joinpath(DATA, "noise_runs")) if endswith(f, ".csv")]
-snr = [only(r.snr_db) for r in runs]
+# One row per noisy inversion (scripts/data_generation/collect_noise_runs.jl).
+runs = table(joinpath(DATA, "noise_summary.csv"))
+snr = runs.snr_db
 levels = sort(unique(snr))
 primary = table(joinpath(DATA, "primary_summary.csv"))
 ad_row = only(findall(==("checkpointed_ad"), primary.gradient))
@@ -57,9 +61,9 @@ mean_at(values) = [sum(values[snr .== l]) / count(==(l), snr) for l in levels]
 
 noise = styled() do
     sf = subplots(1, 2; sync=false, width=FULL, height=0.34FULL, horizontal_spacing=0.11)
-    panels = ((1, [only(r.contrast_recovery_pct) for r in runs], clean.contrast_recovery_pct,
+    panels = ((1, runs.contrast_recovery_pct, clean.contrast_recovery_pct,
                label("Contrast recovery"; unit=raw"\%")),
-              (2, [only(r.rmse) for r in runs], clean.rmse, label("Permittivity RMSE")))
+              (2, runs.rmse, clean.rmse, label("Permittivity RMSE")))
     for (col, values, reference, ylabel) in panels
         named(text) = col == 1 ? math(words(text)) : ""
         plot_scatter!(sf, snr, values; row=1, col, mode="markers", marker_symbol="circle-open", marker_size=OPEN_MARKER,

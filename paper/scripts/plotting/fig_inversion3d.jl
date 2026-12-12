@@ -8,10 +8,8 @@
 # figure_evidence_end
 # 3D inversion of an oblique cylinder: true and inverted permittivity on three sections.
 using PlotlySupply
-# Figures go to the manuscript, or to the folder figs next to the scripts; GPR_FIGS names another folder.
-const FIGS = normpath(get(ENV, "GPR_FIGS", let base = joinpath(@__DIR__, "..", "..")
-    isdir(joinpath(base, "paper_revise2")) ? joinpath(base, "paper_revise2", "figs") : joinpath(base, "figs")
-end))
+# Figures go to the folder figs next to scripts/; GPR_FIGS names another folder.
+const FIGS = normpath(get(ENV, "GPR_FIGS", joinpath(@__DIR__, "..", "..", "figs")))
 mkpath(FIGS)
 include("style.jl")
 const LABEL = get(ENV, "GPR_INVERSION3D", "cuda_lambda0.001")
