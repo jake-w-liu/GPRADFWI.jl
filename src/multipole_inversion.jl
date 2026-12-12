@@ -86,8 +86,10 @@ histories as `run_fwi_multisource`. Neither the initial map nor the acquisition
 is modified. CPU AD processes one shot at a time. On a device, `batch_size`
 limits the number of simultaneous shot trajectories.
 
-With one thread, the `:checkpointed` gradients run with the first objective
-evaluation after each gradient, as in `run_fwi_multisource`: the misfit comes from
+With one shot thread and sufficient storage, the `:checkpointed` gradients run
+at the start and on predicted first-trial acceptances, as in
+`run_fwi_multisource`. After a rejection, first trials use forward solves
+until one is accepted. On trials with gradients, the misfit comes from
 the receiver traces of their forward parts, which equal those of the forward
 solves bit for bit, and an accepted first trial saves one forward solve per shot.
 The traces and the gradient count against `keep_forward_bytes`; with

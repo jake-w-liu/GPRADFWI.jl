@@ -327,6 +327,11 @@ end
     # The start: the misfit is that of the traces, 0.5*(2^2+3^2) per sample, and the
     # gradient call takes the stored gradients.
     @test misfit!(x0) == 0.5*13*nt*nr && calls[] == 2
+    @test sum(sizeof,stage.traces) + sizeof(stage.gradient) ==
+          GPRADFWI._ad_first_trial_bytes(shots[1:2],length(x0))
+    @test sizeof(stage.x) == sizeof(x0) && stage.x !== x0
+    help = sprint(show, MIME"text/plain"(), @doc run_fwi_multisource)
+    @test !occursin("peak memory stays at the level of one source",join(split(help)," "))
     @test gradient!(x0) == [3.0,3.0] && calls[] == 2
     # A rejected first trial ran the gradients; the backtracking trial solves the forward
     # problems, and its point has no stored gradient.

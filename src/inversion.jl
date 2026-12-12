@@ -398,13 +398,13 @@ end
                         lower_bound_sigma=0.0, upper_bound_sigma=0.1,
                         lambda=0.0, lambda_sigma=-1.0,
                         lambda_damp=0.0, lambda_damp_sigma=-1.0,
-                        callback=nothing)
+                        keep_forward_bytes=4*2^30, callback=nothing)
 
 Run multi-source full-waveform inversion using L-BFGS optimization.
 Each source position has its own FDTDConfig and observed data. The total misfit
 is the sum over all sources, and gradients are accumulated per source. The
-reverse-mode gradients process one source at a time, so their peak memory stays
-at the level of one source. The `:adjoint` gradient on the processor keeps the
+reverse-mode gradients process one source at a time and can retain receiver
+traces for the whole survey. The `:adjoint` gradient on the processor keeps the
 forward stage of every source between an objective evaluation and its gradient,
 which saves one forward solve per source and iteration. A stage holds the
 electric field of the selected cells at every step, the final fields, the
@@ -414,14 +414,16 @@ together need at most `keep_forward_bytes` (default 4 GiB). With
 with one thread, and with several threads that of the shots that run at the
 same time.
 
-With one thread, the `:checkpointed` gradient runs with the first objective
-evaluation after each gradient, the first trial of a line search, and the
+With one shot thread and sufficient storage, the `:checkpointed` gradient runs
+at the start and on predicted first-trial acceptances. In those calls the
 misfit comes from the receiver traces of its forward parts, which equal those of
 the forward solves bit for bit. When the line search accepts that trial, as it
 does in most iterations, its gradient is already computed, which saves one
 forward solve per source and iteration. A rejected first trial costs its reverse
-sweeps, and the next first trial then solves the forward problems. The traces and
-the gradient count against `keep_forward_bytes`; with `keep_forward_bytes=0`
+sweeps, and first trials then use forward solves until one is accepted.
+The budget covers the Float64 traces and one summed gradient. It excludes
+the copy of the trial point used for comparison and the solver workspace.
+With `keep_forward_bytes=0`
 every objective evaluation solves the forward problems. Neither choice changes
 the iterates.
 

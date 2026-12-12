@@ -216,7 +216,7 @@ function loop_worker(scale, loops, mode, block, reps, path)
         error("the first full call compiled for $(first_call.compile_time) s, so its memory is not that of the method")
     first_result, peak_rise = first_call.value
     forward_seconds, hand_seconds = Float64[], Float64[]
-    # Every timed call waits for a quiet machine and is repeated when other work disturbed it.
+    # With a load limit, each timed call waits for a quiet machine and repeats if disturbed.
     rows = map(1:reps) do _
         reference, forward_load = timed_quietly(() -> forward(p))
         push!(forward_seconds, reference.time)
@@ -267,7 +267,7 @@ function loop_report(scale, path, reps, cases)
         function measure(loops, mode, block)
             raw = joinpath(tmp, "$(loops)_$(mode)_$(block)")
             worker = `$(Base.julia_cmd()) --startup-file=no --project=$project --threads=1,1 $(@__FILE__) --worker $scale $loops $mode $block $reps $raw`
-            # The worker waits for a quiet machine before each of its timed calls.
+            # The worker waits before timed calls only with GPR_BENCH_MAX_OTHER_LOAD set.
             run(setenv(worker, processor_environment()))
             return deserialize(raw)
         end
