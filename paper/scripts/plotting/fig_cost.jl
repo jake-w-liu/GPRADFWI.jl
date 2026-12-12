@@ -95,7 +95,8 @@ cost = styled() do
     sf
 end
 math_ticks!(cost)
-# Reserve the two rows of typeset legend entries before the renderer locates the axes.
-PlotlySupply.relayout!(cost; margin_t=80, margin_b=44)
+# Reserve the two rows of typeset legend entries before the renderer locates the axes; with
+# less than 84 px the legend pushes the axes after the curves are drawn, and they shift by a pixel.
+PlotlySupply.relayout!(cost; margin_t=88, margin_b=44)
 savefig(cost, joinpath(FIGS, "fig_cost.pdf"))
 println("record per step: 2D ", round(flat.record; sigdigits=3), " states, 3D ", round(solid.record; sigdigits=3), " states")
