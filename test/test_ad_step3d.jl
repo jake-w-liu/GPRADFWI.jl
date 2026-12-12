@@ -52,7 +52,8 @@ end
             for n in 1:nt
                 G._yee3_native_step!(reference, ctx.dc, ctx.profiles, ctx.g, src, current[n])
             end
-            G._ad3_window_block!(state, amp, pol, rows, fixed, ctx.profiles, ctx.g, src, points, current,
+            G._ad3_window_block!(state, amp, pol, rows, fixed, ctx.profiles, ctx.g, src,
+                                 G._ad3_receivers(ctx.g.n, points), current,
                                  Matrix(q.obs), window, record, Val(poles), 1, nt, zeros(2), nothing)
         end
         for group in (:E, :H, :Q, :psiE, :psiH)
@@ -84,9 +85,9 @@ end
 
     @testset "The 3D reverse sweep stores no field values" begin
         # As in 2D (test_ad_step.jl): a child process samples the resident memory during
-        # one gradient of 300 steps on 40 x 36 x 32 cells (17.5 MB, of which 4.7 MB are the
-        # record) and during the Enzyme sweep of the native step over 60 steps, which
-        # tapes about 28 field components per step (629 MB).
+        # one gradient of 300 steps on 40 x 36 x 32 cells (16 MB, of which 4.7 MB are the
+        # record), during one on a larger window and during the Enzyme sweep of the native
+        # step over 60 steps, which tapes about 28 field components per step (629 MB).
         child = joinpath(@__DIR__, "ad_tape3d_child.jl")
         output = read(`$(Base.julia_cmd()) --startup-file=no --threads=1,1 --project=$(Base.active_project()) $child`, String)
         value(name) = parse(Int, last(split(only(filter(startswith(name * " "), split(output, '\n'))))))
@@ -95,6 +96,34 @@ end
         @test value("native rise") > value("native field per step")
         # Per step, the window sweep holds less than a twentieth of the native sweep.
         @test 20 * value("rise") / 300 < value("native rise") / 60
+        # On a window of 18 x 18 x 18 voxels the sweep holds little beyond its record of 126 MB.
+        # Enzyme stored the constant coefficients of every window edge and step (another 105 MB)
+        # while `_ad3_e_active!` read each of them twice.
+        @test value("large rise") < value("large record") + 40_000_000
+    end
+
+    @testset "Allocations per receiver and step" begin
+        # A gradient allocates 8 bytes per receiver and step on Julia's heap, the copy of
+        # the observations; Enzyme keeps its one value per sample outside Julia's heap.
+        # Read as index tuples through `_yee3_read`, the receivers made Enzyme allocate
+        # 56 bytes in all. The differences between 60 and 30 steps and between 41
+        # receivers of all six components and one leave only these terms.
+        dims = (14, 12, 11)
+        grid = YeeGrid3D(dims...; spacing=(0.010, 0.012, 0.009), npml=(3, 3, 2))
+        model = DebyeModel3D(4.0, 0.005; strengths=1.5, relaxation_times=0.3e-9)
+        mask = falses(dims)
+        mask[6:8, 5:7, 5:7] .= true
+        source = YeePoint3D(4, 6, 6, :Ey)
+        points = [YeePoint3D(i, j, k, c) for k in 3:9 for j in 3:9 for i in 3:11 for c in (:Hz, :Ex, :Hy, :Ey, :Hx, :Ez)]
+        function bytes(nrx, nt)
+            t = collect(0:nt-1)
+            wave = 1e-6 .* exp.(-((t .- 8) ./ 3) .^ 2) .* cos.(0.45 .* (t .- 8))
+            args = (grid, model, source, points[1:nrx], wave, zeros(nt, nrx))
+            ad_gradient3d(args...; mask)
+            return minimum(@allocated(ad_gradient3d(args...; mask)) for _ in 1:3)
+        end
+        per_step(nrx) = (bytes(nrx, 60) - bytes(nrx, 30)) / 30
+        @test (per_step(41) - per_step(1)) / 40 < 24
     end
 end
 include("test_window_source.jl")

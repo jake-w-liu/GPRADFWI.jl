@@ -44,5 +44,13 @@ println("rise ", rise)
 println("record ", result.stats.record_bytes)
 println("field per step ", prod(dims) * 8 * 300)
 println("blocks ", result.stats.nblocks)
+# A window of 18 x 18 x 18 voxels, whose record of 300 steps takes 126 MB. It is measured
+# before the native sweep, whose freed tape the process could reuse.
+large = falses(dims)
+large[16:33, 10:27, 9:26] .= true
+ad_gradient3d(grid, model, source, rx, sw, so; mask=large)
+local wide
+println("large rise ", rise_during(() -> (global wide = ad_gradient3d(grid, model, source, rx, lw, lo; mask=large))))
+println("large record ", wide.stats.record_bytes)
 println("native rise ", rise_during(() -> native_sweep(mw, mo)))
 println("native field per step ", prod(dims) * 8 * 60)

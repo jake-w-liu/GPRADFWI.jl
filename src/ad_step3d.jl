@@ -4,12 +4,12 @@
 # Only the Ampère coefficients ca, cb and cp of the window, the bounding box of the
 # selected voxels, are differentiated, and with pole gradients also the pole
 # recurrences c1, c0 and c2 there. Every array that a block never writes is read with
-# `_ldc`; addresses enter the kernels once per block; a row buffer holds the x-shifted
-# neighbours of the x-differences. Each window edge writes its old field, its curl
-# term and its old polarizations (with pole gradients also its new field) to a record
-# that the caller owns, and its update is written in the first-order exact form of
-# `_ad_e_active!`. The fields are those of `_yee3_native_step!` bit for bit, up to the
-# sign of a zero field value in the window.
+# `_ldc`, each entry once per edge (`_ad3_e_active!`); addresses enter the kernels once
+# per block; a row buffer holds the x-shifted neighbours of the x-differences. Each
+# window edge writes its old field, its curl term and its old polarizations (with pole
+# gradients also its new field) to a record that the caller owns, and its update is
+# written in the first-order exact form of `_ad_e_active!`. The fields are those of
+# `_yee3_native_step!` bit for bit, up to the sign of a zero field value in the window.
 
 # Zero-based offsets of a cell and of its slot in the CPML memory along axis a, whose
 # arrays hold 2p values along a (`_yee3_state`).
@@ -121,14 +121,27 @@ end
     return nothing
 end
 
+# The constant pole coefficients fp_1, ..., fp_N of cell c, and the feedback of
+# `_ad3_feedback` with them.
+@generated function _ad3_pole_values(mfp, pfp, c, cells, ::Val{N}) where {N}
+    return Expr(:block, Expr(:meta, :inline), Expr(:tuple, (:(_ldc(mfp, pfp, c + $(q - 1) * cells)) for q in 1:N)...))
+end
+@generated function _ad3_feedback(new, fp::NTuple{N,Float64}, mQ, pQ, c, cells) where {N}
+    ex = :new
+    for q in 1:N
+        ex = :($ex + fp[$q] * _ld(mQ, pQ, c + $(q - 1) * cells))
+    end
+    return Expr(:block, Expr(:meta, :inline), ex)
+end
+
 # The bracket of the window update: (((ca - fa)*R1 + (cb - fb)*R2) + (cp_1 - fp_1)*RQ_1) + ...
-@generated function _ad3_bracket(mca, pca, mcb, pcb, mcp, pcp, mfa, pfa, mfb, pfb, mfp, pfp,
-                                 mR1, pR1, mR2, pR2, mRQ, pRQ, c, r, cells, rq, ::Val{N}) where {N}
-    ex = :((_ld(mca, pca, c) - _ldc(mfa, pfa, c)) * _ldc(mR1, pR1, r) +
-           (_ld(mcb, pcb, c) - _ldc(mfb, pfb, c)) * _ldc(mR2, pR2, r))
+# with the constant coefficients fa, fb and fp as values.
+@generated function _ad3_bracket(mca, pca, mcb, pcb, mcp, pcp, fa, fb, fp::NTuple{N,Float64},
+                                 mR1, pR1, mR2, pR2, mRQ, pRQ, c, r, cells, rq) where {N}
+    ex = :((_ld(mca, pca, c) - fa) * _ldc(mR1, pR1, r) + (_ld(mcb, pcb, c) - fb) * _ldc(mR2, pR2, r))
     for q in 1:N
         o, s = :(c + $(q - 1) * cells), :(r + $(q - 1) * rq)
-        ex = :($ex + (_ld(mcp, pcp, $o) - _ldc(mfp, pfp, $o)) * _ldc(mRQ, pRQ, $s))
+        ex = :($ex + (_ld(mcp, pcp, $o) - fp[$q]) * _ldc(mRQ, pRQ, $s))
     end
     return Expr(:block, Expr(:meta, :inline), ex)
 end
@@ -192,10 +205,12 @@ end
         for n in 0:len-1
             c = base + n
             old = _ld(mE, pE, c)
-            new = _ad3_feedback(_ldc(mfa, pfa, c) * old + _ldc(mfb, pfb, c) * _ld(mW, pW, n), mfp, pfp, mQ, pQ, c,
-                                cells, np)
-            new += _ad3_bracket(mAa, pAa, mAb, pAb, mAp, pAp, mfa, pfa, mfb, pfb, mfp, pfp,
-                                mR1, pR1, mR2, pR2, mRQ, pRQ, c, r + n, cells, rq, np)
+            # Each constant coefficient is read once: read a second time for the bracket,
+            # fa, fb and fp were stored by Enzyme at every window edge and step.
+            fa, fb, fp = _ldc(mfa, pfa, c), _ldc(mfb, pfb, c), _ad3_pole_values(mfp, pfp, c, cells, np)
+            new = _ad3_feedback(fa * old + fb * _ld(mW, pW, n), fp, mQ, pQ, c, cells)
+            new += _ad3_bracket(mAa, pAa, mAb, pAb, mAp, pAp, fa, fb, fp, mR1, pR1, mR2, pR2, mRQ, pRQ, c, r + n,
+                                cells, rq)
             _st(mE, pE, c, new)
             if POLES
                 _st(mV, pV, n, old)
@@ -375,8 +390,29 @@ _ad3_source_active(w, src) = !isnothing(w) && w.ilo <= src[1] <= w.ihi &&
     return nothing
 end
 
+# Zero-based cell offsets and components (1 to 6 for Ex, Ey, Ez, Hx, Hy, Hz) of the
+# receiver points of `_yee3_point` on a grid of `dims` cells.
+function _ad3_receivers(dims, points)
+    cell = LinearIndices(dims)
+    return (; offset=[cell[p[1], p[2], p[3]] - 1 for p in points], component=[p[4] for p in points])
+end
+
+# Component u of the fields at zero-based offset o; E and H hold (memory, pointer) pairs.
+# The array is chosen with `ifelse`: with six branches, Enzyme kept about 17 bytes per
+# receiver and step instead of 8.
+@inline function _ad3_sample(E, H, o, u)
+    m = ifelse(u == 1, E[1][1], ifelse(u == 2, E[2][1], ifelse(u == 3, E[3][1],
+        ifelse(u == 4, H[1][1], ifelse(u == 5, H[2][1], H[3][1])))))
+    p = ifelse(u == 1, E[1][2], ifelse(u == 2, E[2][2], ifelse(u == 3, E[3][2],
+        ifelse(u == 4, H[1][2], ifelse(u == 5, H[2][2], H[3][2])))))
+    return _ld(m, p, o)
+end
+
 # The block objective of `_ad3_block!` for the window step. `amp` (and with pole
 # gradients `pol`) are differentiated; `fixed` holds their constant copies.
+# `receivers` comes from `_ad3_receivers`. Its offsets and components are read with
+# `_ldci` and the samples with `_ld`, as in 2D (`_ad_block_loss!`), so that Enzyme
+# keeps one value (8 bytes) per receiver and step and reads the receivers again.
 function _ad3_window_block!(state, amp, pol, rows, fixed, profiles, g, source, receivers, current,
                             observations, window, record, poles, lo, hi, loss_parts, seeds,
                             source_activity=Val(_ad3_source_active(window,source)))
@@ -394,12 +430,13 @@ function _ad3_window_block!(state, amp, pol, rows, fixed, profiles, g, source, r
     w = window
     per = isnothing(w) ? 0 : 3 * w.cells
     source_active = source_activity === Val(true)
+    offsets, components = _parts(receivers.offset), _parts(receivers.component)
     ordinary = tiny = raw_tiny = 0.0
     @inbounds for n in lo:hi
         _ad3_window_step!(S, K, state, amp, pol, fixed, profiles, g, source, current[n],
                           source_active, w, (n - lo) * per, poles)
-        for r in eachindex(receivers)
-            sample = _yee3_read(state, receivers[r]...)
+        for r in eachindex(receivers.offset)
+            sample = _ad3_sample(S.E, S.H, _ldci(offsets..., r - 1), _ldci(components..., r - 1))
             if !isnothing(seeds)
                 ordinary += sample * seeds[n, r]
                 continue

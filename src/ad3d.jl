@@ -108,10 +108,12 @@ Only the coefficients of the window, the bounding box of the selected voxels,
 are differentiated. Enzyme differentiates a version of the time step whose
 fields equal those of the native step and whose reverse sweep stores no field
 values: each window edge writes its old field, its curl term and its old
-polarizations, with `pole_gradients` also its new field, to a record, and every
-other value is read again (`ad_step3d.jl`). The reverse sweep differentiates one
-block of `block_size` time steps at a time, from the last block to the first,
-and keeps the record of one block.
+polarizations, with `pole_gradients` also its new field, to a record, and
+Enzyme keeps one value per receiver and step, for the derivative of the misfit,
+and an amount per step that grows neither with the window nor with the
+receivers (`ad_step3d.jl`). The reverse sweep differentiates one block of
+`block_size` time steps at a time, from the last block to the first, and keeps
+the record of one block.
 
 With an explicit `block_size` and `segment_size=nothing`, the forward pass
 stops at the start of the last block. The reverse sweep computes the steps
@@ -130,7 +132,8 @@ so its last bits depend on `block_size`.
 
 By default all steps form one block, which saves the forward pass of the
 block boundaries, when their record fits in 256 MiB:
-`8*3*(2 + npoles + pole_gradients)` bytes per window voxel and step. Otherwise
+`8*3*(2 + npoles + pole_gradients)` bytes per window voxel and step (what Enzyme
+keeps per receiver and step is not counted). Otherwise
 the block length is `round(sqrt(nt*S/R))` for states of `S` bytes and a
 record of `R` bytes per step. This estimate minimizes the continuous
 one-level storage model before rounding.
@@ -155,7 +158,8 @@ end
 
 # Block and segment lengths of the reverse sweep. The reverse sweep keeps the
 # record of the window for one block, R bytes per step (`_ad3_record_step_bytes`),
-# and Enzyme stores nothing else (`ad_step3d.jl`). All steps form one block when
+# and Enzyme stores only one value per receiver and step and a little per step
+# (`ad_step3d.jl`), which these lengths leave out. All steps form one block when
 # their record fits in 256 MiB, which saves the forward pass of the block
 # boundaries; otherwise blocks of round(sqrt(nt*S/R)) steps, for states of S
 # bytes, minimize the continuous one-level model before rounding. A caller that names a block length
@@ -265,6 +269,7 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
     # are differentiated; the record of one block holds what their derivative needs.
     window = _ad3_window(grid,cells)
     source_activity = Val(_ad3_source_active(window,src))
+    rx = _ad3_receivers(ctx.g.n,points)
     copyto!(fixed.ca,amp.ca); copyto!(fixed.cb,amp.cb); copyto!(fixed.cp,amp.cp)
     pole_gradients && _copy_arrays!(fixed.pol,pol)
     span_record = isnothing(window) ? 0 : 3*window.cells*span
@@ -307,7 +312,7 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
                     Enzyme.Duplicated(start,state_bar), Enzyme.Duplicated(amp,amp_bar), pol_arg,
                     Enzyme.Duplicated(rows,rows_bar), Enzyme.Const(fixed),
                     Enzyme.Const(ctx.profiles), Enzyme.Const(ctx.g), Enzyme.Const(src),
-                    Enzyme.Const(points), Enzyme.Const(current), Enzyme.Const(observed),
+                    Enzyme.Const(rx), Enzyme.Const(current), Enzyme.Const(observed),
                     Enzyme.Const(window), Enzyme.Const(record), Enzyme.Const(poles),
                     Enzyme.Const((b-1)*span+1), Enzyme.Const(min(b*span,nt)), Enzyme.Const(loss_parts),
                     Enzyme.Const(seeds),Enzyme.Const(source_activity))
