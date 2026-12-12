@@ -680,9 +680,12 @@ end
 # The primary problem with a window over its whole subsurface (scripts/data_generation/exp_window_cost.jl):
 # both gradients, timed in turn with the forward solve as for Table 3.
 subsurface_window() = timed(row(table(joinpath(BENCH, "window_cost_primary.csv")), :window, "whole_subsurface"))
-from("numSubsurfaceShare", "numSubsurfaceBlock", "numSubsurfaceAdOverForward", "numSubsurfaceHandOverForward") do
+from("numSubsurfaceShare", "numSubsurfaceBlock", "numSubsurfaceAdOverHand") do
     t = table(joinpath(BENCH, "window_cost_primary.csv"))
     small, whole = timed(row(t, :window, "inversion_window")), subsurface_window()
+    # Section 2.5: the computing thread is bound to one processor, which the table records.
+    hasproperty(small, :processor) && small.processor >= 0 && whole.processor == small.processor ||
+        error("the window table does not record the processor of its bound thread; revise Section 2.5")
     # Ten CPML cells on each side. Soil begins at row 25 of the primary grid.
     nx, ny, nt, p = 200, 170, 1028, 10
     state = 8 * (4nx * ny + 4p * (nx + ny))
@@ -699,8 +702,11 @@ from("numSubsurfaceShare", "numSubsurfaceBlock", "numSubsurfaceAdOverForward", "
         whole.paired_hand_over_forward > small.paired_hand_over_forward > 0 ||
         error("both gradients must cost more over the whole subsurface; revise Section 3.1")
     define("numSubsurfaceShare", count_text(100 * whole.grid_share)); define("numSubsurfaceBlock", count_text(whole.block_size))
-    define("numSubsurfaceAdOverForward", sig(whole.paired_ad_over_forward, 2))
-    define("numSubsurfaceHandOverForward", sig(whole.paired_hand_over_forward, 2))
+    # The text quotes the ratio of the two gradients, which load changes less than their costs in
+    # forward solves (the memory-bound AD gradient slows more under load than the forward solve).
+    ratio = whole.paired_ad_over_forward / whole.paired_hand_over_forward
+    1.5 <= ratio <= 2.6 || error("the AD gradient over the whole subsurface is not about twice the hand adjoint; revise Section 3.1")
+    define("numSubsurfaceAdOverHand", sig(ratio, 2))
     # The text gives the two costs and no ratio; their ratio lies in the range of the Abstract (below).
 end
 from("numFdAgreement", "numHostMemoryGB") do

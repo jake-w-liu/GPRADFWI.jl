@@ -41,7 +41,8 @@ end
                 (window,"whole_subsurface,","grid_share",0.1,"window geometry"),
                 (window,"whole_subsurface,","block_size",17,"window geometry"),
                 (window,"whole_subsurface,","gradient_relative_difference",-1,"two gradients"),
-                (window,"whole_subsurface,","paired_hand_over_forward",2,"cost more"))
+                (window,"whole_subsurface,","paired_hand_over_forward",2,"cost more"),
+                (window,"whole_subsurface,","processor",-1,"processor of its bound thread"))
             original = read(file)
             change_column(file,prefix,column,value)
             @test_throws reason generate_controls(data)
@@ -54,10 +55,12 @@ end
             write(file,original)
         end
         change_column(window,"whole_subsurface,","other_load_processors",18.1)
+        # Both costs set, so that the expected ratio does not depend on the measured table.
         change_column(window,"whole_subsurface,","paired_ad_over_forward",8.0)
+        change_column(window,"whole_subsurface,","paired_hand_over_forward",3.2)
         macros = generate_controls(data)
         @test macros["numLoadHigh"] == "19"
-        @test macros["numRatioHigh"] == "2.4"
+        @test macros["numRatioHigh"] == "2.5"
         @test macros["numAdForwardHigh"] == "4.5"
         loops = joinpath(data,"bench","loops_primary.csv")
         change_column(loops,"primary,regions,ad,200,170,1028,2091,7,1028,","paired_over_forward",8.9)

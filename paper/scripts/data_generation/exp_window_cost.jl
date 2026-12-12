@@ -8,7 +8,7 @@
 include("common.jl")
 include(joinpath(PKG, "examples", "peak_memory.jl"))
 using Statistics
-bind_processor()
+processor = bind_processor()   # the logical processor of the computing thread, or nothing
 ctx = Primary.build_full_domain_context()
 host = Primary.build_initial_model(ctx)
 k = cld(length(ctx.configs), 2)
@@ -42,7 +42,7 @@ rows = map(windows) do (name, mask)
        paired_hand_over_forward=median(hand_over), hand_over_forward_low=minimum(hand_over),
        hand_over_forward_high=maximum(hand_over),
        gradient_relative_difference=maximum(abs.(g.gradient .- h.gradient)) / maximum(abs.(h.gradient)),
-       other_load_processors=maximum(loads))
+       other_load_processors=maximum(loads), processor=something(processor, -1))
 end
 write_rows(joinpath(DATA, "bench", "window_cost_primary.csv"), rows; comment=provenance())
 foreach(println, rows)
