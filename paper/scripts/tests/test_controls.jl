@@ -62,6 +62,11 @@ end
         @test macros["numLoadHigh"] == "19"
         @test macros["numRatioHigh"] == "2.5"
         @test macros["numAdForwardHigh"] == "4.5"
+        ad3d = joinpath(data,"bench","ad3d.csv")
+        original = read(ad3d)
+        change_column(ad3d,"cylinder,hand_adjoint,","paired_over_forward",2.3)
+        @test_throws "no longer coincide" generate_controls(data)
+        write(ad3d,original)
         loops = joinpath(data,"bench","loops_primary.csv")
         change_column(loops,"primary,regions,ad,200,170,1028,2091,7,1028,","paired_over_forward",8.9)
         @test_throws "speed-up does not follow" generate_controls(data)

@@ -742,6 +742,12 @@ from("numBlockModel", "numBlockBest", "numBlockBestMB", "numBlockBestOverForward
     difference = max(spread([over_forward(r) for r in (sweep, reference.window...)]),
                      spread([over_forward(hand_line), over_forward(reference.hand)]))
     define("numRunDifference", pct_up(100 * difference))
+    # Panel (a): the caption says that the hand adjoints of the 2D and 3D grids coincide. The 3D row
+    # enters the largest load through the 3D table below.
+    t3 = table(joinpath(BENCH, "ad3d.csv"))
+    hand3 = at(t3, only(findall(k -> t3.scale[k] == "cylinder" && t3.method[k] == "hand_adjoint", eachindex(t3.scale))))
+    abs(over_forward(hand_line) / over_forward(hand3) - 1) < 0.02 ||
+        error("the hand adjoints of the 2D and 3D grids no longer coincide; revise the caption of the cost figure")
 end
 # The two passes of each gradient (examples/benchmark_split.jl).
 from("numSplitAdForward", "numSplitAdReverse", "numSplitHandForward", "numSplitHandReverse") do
