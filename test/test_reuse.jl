@@ -251,6 +251,10 @@ end
         config = FDTDConfig(c.nx,c.ny,c.dx,c.dy,c.dt,c.nt,cp,src,c.rx_ix,c.rx_iy)
         fit(b) = run_fwi(config,zeros(2,1),wave,e,z,z,z,mask;max_iter=0,verbose=false,keep_forward_bytes=b)
         @test fit(0).loss_history == fit(4096).loss_history
+        data = run_forward!(config,e,z,z,z,wave)
+        @test first(run_forward_snapshots(config,e,z,z,z,wave,[2])) == data
+        hand = hand_adjoint_gradient(e[mask],config,zero(data),wave,e,z,z,z,mask;return_value=true)
+        @test hand.misfit == compute_misfit(data,zero(data))
     end
     # In the time loop a subnormal dt is zero. No magnetic update can
     # propagate the source to its neighbour, including inside a CPML strip.

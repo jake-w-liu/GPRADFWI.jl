@@ -227,9 +227,10 @@ function _hand_cell_runs(mask::AbstractMatrix{Bool})
     return reshape(runs, 3, :), ncells
 end
 
-@_flushing function _hand_forward_traces(config, dc, source, runs, ncells;
+# The workspace argument is evaluated in the caller's mode, as in run_forward!.
+@_flushing function _hand_forward_traces(config, dc, source, runs, ncells, workspace=_wave_workspace(config);
                               traces=Matrix{Float64}(undef, ncells, config.nt + 1))
-    state, profiles = _wave_workspace(config)
+    state, profiles = workspace
     fill!(view(traces, :, 1), 0.0)
     synthetic = Matrix{Float64}(undef, config.nt, length(config.rx_ix))
     Ez = state.Ez

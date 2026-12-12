@@ -399,11 +399,11 @@ function run_forward_snapshots(config::FDTDConfig,
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
     _validate_snapshot_steps(snap_steps, config.nt)
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
-    return _snapshot_traces(config, dc, src_waveform, snap_steps)
+    return _snapshot_traces(config, dc, src_waveform, snap_steps, _wave_workspace(config))
 end
 
-@_flushing function _snapshot_traces(config::FDTDConfig, dc, src_waveform, snap_steps)
-    state, profiles = _wave_workspace(config)
+@_flushing function _snapshot_traces(config::FDTDConfig, dc, src_waveform, snap_steps, workspace)
+    state, profiles = workspace
     rec_data = Matrix{Float64}(undef, config.nt, length(config.rx_ix))
     snapshots = Vector{Matrix{Float64}}(undef, length(snap_steps))
     snap_order = Dict(s => k for (k, s) in enumerate(snap_steps))
