@@ -60,6 +60,30 @@ function test_device_survey(backend; precisions=(Float64, Float32))
             @test size(buf.reverse.gs) == (kind === :eps_inf ? 0 : count(mask), 2)
         end
 
+        @testset "A short batch reuses only its own source and receiver slots" begin
+            buf = GPRADFWI._device_workspace(backend, c1, 1, 0, 2, 7, :eps_inf, default_type)
+            load(ids) = GPRADFWI._load_device_shots!(buf, configs, waves, ids, default_type)
+            wide, short = [1,4], [3]
+            @test load(wide) == 7
+            @test Array(buf.next_rx) == [0,3,0,0,6,0,0]
+            @test Array(buf.first_rx)[9,6,1] == 2
+            host = isnothing(buf.staging) ? buf : buf.staging
+            host.density[1,2] = NaN
+            @test load(short) == 1
+            @test iszero(Array(buf.first_rx)[9,6,1])
+            @test Array(buf.first_rx)[11,6,1] == 1
+            @test iszero(first(Array(buf.next_rx)))
+            @test Array(buf.density)[:,1] == default_type.(waves[3] ./ (c1.dx*c1.dy))
+            @test load(wide) == 7
+            @test Array(buf.next_rx) == [0,3,0,0,6,0,0]
+            if backend isa KA.CPU
+                # A repeat must not allocate another grid of receiver indices.
+                bytes() = @allocated load(wide)
+                bytes()
+                @test bytes() < sizeof(buf.first_rx)
+            end
+        end
+
         for physics in ((deps,tau), (medium,))
             raw = [length(physics)==1 ?
                    run_forward_multipole!(configs[k],eps_bg,medium,sigma,waves[k]) :

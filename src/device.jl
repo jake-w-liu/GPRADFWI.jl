@@ -206,7 +206,12 @@ function _device_workspace(backend, config, np, nc, width, channels, kind, ::Typ
     # Each masked cell writes its own zero initial sample in the first
     # forward step. The reverse sweep reads only lanes of the current batch.
     tape = alloc(nc, nc == 0 ? 0 : nt+1, width)
-    return (; state, reverse, tape, rec=alloc(nt,channels), density=alloc(nt,width),
+    # Pack shots in the kernel buffers on the CPU. Other devices need one
+    # host copy per workspace, reusable after the synchronized forward run.
+    staging = backend isa KA.CPU ? nothing :
+        (; first_rx=Array{Int32}(undef,nx,ny,width), next_rx=Vector{Int32}(undef,channels),
+           nodes=Vector{Int}(undef,width), density=Matrix{T}(undef,nt,width))
+    return (; state, reverse, tape, staging, rec=alloc(nt,channels), density=alloc(nt,width),
               nodes=KA.allocate(backend, Int, (width,)),
               first_rx=KA.allocate(backend, Int32, (nx,ny,width)),
               next_rx=KA.allocate(backend, Int32, (channels,)))
@@ -215,10 +220,9 @@ end
 function _load_device_shots!(buf, configs, waveforms, ids, ::Type{T}) where T
     c = configs[first(ids)]
     channels = sum(s -> length(configs[s].rx_ix), ids)
-    first_rx = zeros(Int32, c.nx, c.ny, length(ids))
-    next_rx = Vector{Int32}(undef, channels)
-    nodes = Vector{Int}(undef, length(ids))
-    density = Matrix{T}(undef, c.nt, length(ids))
+    width = length(ids)
+    (; first_rx, next_rx, nodes, density) = isnothing(buf.staging) ? buf : buf.staging
+    fill!(@view(first_rx[:,:,1:width]), 0)
     offset = 0
     for (lane, s) in enumerate(ids)
         shot = configs[s]
@@ -233,11 +237,13 @@ function _load_device_shots!(buf, configs, waveforms, ids, ::Type{T}) where T
         end
         offset += length(shot.rx_ix)
     end
-    all(isfinite,density) || throw(ArgumentError("source current density exceeds the field precision"))
-    # Packed shot and channel dimensions are trailing, including a short last batch.
-    for (dest, src) in ((buf.first_rx,first_rx), (buf.next_rx,next_rx),
-                        (buf.nodes,nodes), (buf.density,density))
-        copyto!(dest, 1, src, 1, length(src))
+    all(isfinite,@view(density[:,1:width])) || throw(ArgumentError("source current density exceeds the field precision"))
+    # Transfer only the active lanes and channels of a short final batch.
+    if !isnothing(buf.staging)
+        copyto!(buf.first_rx, 1, first_rx, 1, c.nx*c.ny*width)
+        copyto!(buf.next_rx, 1, next_rx, 1, channels)
+        copyto!(buf.nodes, 1, nodes, 1, width)
+        copyto!(buf.density, 1, density, 1, c.nt*width)
     end
     return channels
 end
