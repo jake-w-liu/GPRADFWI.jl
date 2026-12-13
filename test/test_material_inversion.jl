@@ -58,6 +58,19 @@ import KernelAbstractions
     end
 end
 
+@testset "Inclusion residual fitting avoids full zero targets" begin
+    # The signal sets the stopping scale. The response already holds residuals.
+    signal = ones(2048)
+    buffer = fill(eps(),length(signal))
+    fit() = GPRADFWI._fit_subset(_ -> buffer,signal,[1.],[1],[1.],[0.],[2.],1,1e-4,2e-4)
+    p, history = fit()
+    @test p == [1.]
+    @test only(history) ≈ length(signal)*eps()^2/2
+    # Allow the residual, a scaled signal and fixed overhead below one trace.
+    @test (@allocated fit()) < 3sizeof(signal)
+    @test all(isone,signal) && all(==(eps()),buffer)
+end
+
 @testset "Inclusion residuals are formed before host subtraction or weighting" begin
     c = create_config(nx=8,ny=8,dx=.01,fc=400e6,npml=1,nt=1,src_ix=4,src_iy=4,
                       rx_iy=4,rx_ix_list=[4])

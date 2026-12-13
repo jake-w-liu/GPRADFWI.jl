@@ -61,25 +61,31 @@ function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, rid
     isfinite(ridge) && ridge > 0 || throw(ArgumentError("ridge must be finite and positive"))
     x = collect(Float64,x0)
     _check_domain(x, scales, lower, upper)
-    # Keep integer counts until subtraction. Adjacent counts above 2^53
-    # need not have distinct Float64 representations.
-    data = collect(_check_trace(observed))
-    first_trace = _check_trace(predict(x),length(data))
+    data, signal = if isnothing(observed)
+        # Inclusion predictions already contain residuals. Broadcast a scalar
+        # zero and keep the original signal for the relative stopping test.
+        isnothing(reference) && throw(ArgumentError("residual fitting requires a reference trace"))
+        0.0, _check_trace(reference)
+    else
+        # Preserve integer counts and snapshot observations before predict
+        # can reuse their storage.
+        samples = collect(_check_trace(observed))
+        samples, isnothing(reference) ? samples : _check_trace(reference,length(samples))
+    end
+    n = length(signal)
+    first_trace = _check_trace(predict(x),n)
     peak(y) = maximum(v -> abs(Float64(v)),y)
-    amplitude = max(peak(data),peak(first_trace))
+    amplitude = isnothing(observed) ? peak(first_trace) : max(peak(data),peak(first_trace))
     # Extreme trace units are scaled before forming normal-equation products.
     # Retain physical half-squared residuals in the reported history.
     unit = (amplitude==0 || 0x1p-200<=amplitude<=0x1p200) ? 1.0 : amplitude
-    residual(z) = _receiver_residual.(_check_trace(predict(z),length(data)),data) ./ unit
+    residual(z) = _receiver_residual.(_check_trace(predict(z),n),data) ./ unit
     # The residuals at x: those of the start, then those of each accepted trial.
     differences = _receiver_residual.(first_trace,data) ./ unit
     residual_norm = norm(differences)
     halfsquare(n) = (0.5*n)*n
     history = [halfsquare(residual_norm*unit)]
     isfinite(first(history)) || throw(DomainError(first(history),"initial trace loss exceeds Float64 range"))
-    # A caller fitting residuals to zero can retain the original data scale
-    # for the relative stopping criterion.
-    signal = isnothing(reference) ? data : _check_trace(reference,length(data))
     exact_fit = (sqrt(2.)*16eps(Float64))*norm(signal ./ unit)
     for _ in 1:max_iter
         residual_norm <= exact_fit && break

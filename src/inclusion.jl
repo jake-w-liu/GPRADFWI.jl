@@ -115,7 +115,7 @@ function _fit_subset(response, reference, x, active, scales, lower, upper, iters
         return params
     end
     reduced = z -> response(expand(z))
-    z, history = TraceFit.fit_traces(reduced, zero(reference), x[active], scales[active],
+    z, history = TraceFit.fit_traces(reduced, nothing, x[active], scales[active],
                                      lower[active], upper[active]; max_iter=iters, ridge, h, reference)
     return expand(z), history
 end
