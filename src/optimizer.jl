@@ -84,6 +84,16 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
     next_active = similar(active)
     scaled_g = g .* scale
     initial_norm = _projected_gradient_norm(x, scaled_g, lower, upper, active)
+    # A common factor cancels from the Polyak displacement and the two-loop
+    # update. If extreme coordinate units put the initial step outside the
+    # normal range, remove that factor before forming either product.
+    if f.total > 0 && !isempty(scale) &&
+       !(floatmin(Float64) <= (f.total / initial_norm) / initial_norm < Inf) &&
+       (maximum(scale) < sqrt(floatmin(Float64)) || minimum(scale) > sqrt(floatmax(Float64)))
+        scale = scale ./ maximum(scale)
+        scaled_g .= g .* scale
+        initial_norm = _projected_gradient_norm(x, scaled_g, lower, upper, active)
+    end
     isfinite(initial_norm) || throw(DomainError(initial_norm, "projected gradient exceeds the coordinate scale"))
     projected_norm = initial_norm
     @. scaled_g = ifelse(active, 0.0, scaled_g)

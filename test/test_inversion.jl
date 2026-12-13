@@ -783,4 +783,26 @@ end
     @test scaled3.loss_history == reference3.loss_history .* 2.0^40
 end
 
+@testset "Uniform coordinate units cannot erase a representable descent step" begin
+    # The sole sample is proportional to 1/eps_inf. The target is 6 and
+    # the linear prediction of zero loss moves 4 to 4 + 2/3.
+    c = create_config(nx=7, ny=7, nt=1, dx=.01, npml=1, fc=500e6, src_ix=3,
+                      src_iy=3, rx_ix_list=[3], rx_iy=3)
+    m = falses(7,7)
+    m[3,3] = true
+    e = fill(4.,7,7)
+    z = zero(e)
+    w = [.001]
+    data = run_forward!(c,1.5e,z,z,z,w)
+    solve(s) = run_fwi(c,data,w,e,z,z,z,m;gradient_backend=:adjoint,
+                       max_iter=6,verbose=false,lower_bound=1.,upper_bound=25.,eps_scale=s)
+    control = solve(1.)
+    @test control.n_iter == 6
+    for s in (1e-175,1e175)
+        trial = solve(s)
+        @test trial.loss_history == control.loss_history
+        @test trial.eps_inf_est == control.eps_inf_est
+    end
+end
+
 include("test_regularizer_range.jl")
