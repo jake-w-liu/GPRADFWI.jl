@@ -784,7 +784,7 @@ end
 # when `polarization` is `nothing` (kind :poles). An `nt x nreceiver` matrix `traces`
 # receives the receiver traces of the forward parts; every step lies in one block.
 function _ad_sweep(state, material, polarization, profiles, config, waveform, obs, mask,
-                   schedule, scratch=nothing; kind=Val(:single), step=_wave_step!, traces=nothing)
+                   schedule, scratch=nothing; kind=Val(:single), step=_wave_step!, traces=nothing, high_seed=false)
     window = _ad_window(config, mask)
     cells = _ad_window_cells(window)
     # These scales belong to the time step. The native step evaluates them
@@ -809,7 +809,9 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     # residuals against the fields and sources up to their own step.
     peak = maximum(abs, waveform)
     tiny = any(x -> 0 < abs(x) < 0x1p-450, waveform)
-    shift, replayed_steps = if peak > 0x1p450 || (tiny && peak > 0x1p256)
+    shift, replayed_steps = if high_seed
+        (128, 0)
+    elseif peak > 0x1p450 || (tiny && peak > 0x1p256)
         choice = _flush_subnormals() do
             amplitude = 0.0
             for n in eachindex(waveform)
@@ -881,4 +883,28 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     stats = (; checkpoints=length(checkpoints), checkpoint_bytes, replayed_steps,
                record_bytes=sum(sizeof, record))
     return (; misfit=_checked_waveform_loss(_receiver_loss(loss_parts)), dmaterial, stats, shift)
+end
+
+_ad_components(g::AbstractVector) = (g,)
+_ad_components(g::NamedTuple) = values(g)
+
+# The same shot can contain a large derivative at the transmitter and a
+# tiny derivative at a receiver reached only by an earlier pulse. One
+# common scale need not suffice for both. In that case reuse the scratch
+# arrays for a second sweep. Combine only the final material gradients,
+# since the material pullback itself can overflow with the larger seed.
+function _scaled_ad_gradient(evaluate::F, waveform, schedule) where F
+    gradient, blocks = evaluate(false)
+    stats = blocks.stats
+    # Scaling a quadratic by 2^-128 moves its drive threshold up 64 bits.
+    if blocks.shift < 0 && any(x -> 0 < abs(x) < 0x1p-386, waveform)
+        sensitive, extra = evaluate(true)
+        for (dst, src) in zip(_ad_components(gradient), _ad_components(sensitive))
+            @. dst = ifelse(isfinite(src), src, dst)
+        end
+        repeated = stats.replayed_steps + length(waveform) + extra.stats.replayed_steps
+        stats = (; stats..., replayed_steps=repeated)
+    end
+    foreach(_checked_material_gradient, _ad_components(gradient))
+    return (; blocks.misfit, gradient, schedule, stats)
 end

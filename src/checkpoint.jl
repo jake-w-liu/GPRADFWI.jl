@@ -132,7 +132,9 @@ Return `(; misfit, gradient, schedule, stats)`. The `stats` counters record
 the payload of the allocated restart arrays and of the window record, and the
 number of repeated forward steps. A source above `2^450`, or one with nonzero
 magnitudes below `2^-450` and above `2^256`, can incur up to one extra
-sweep to choose the reverse seed scale.
+sweep to choose the reverse seed scale. If this scale risks losing a much
+weaker pulse, the solver evaluates the gradient again with a larger seed.
+The repeated steps include this second evaluation and its block replays.
 
 Only the coefficients of the window, the bounding box of the selected cells, are
 differentiated. Enzyme differentiates a version of the time step whose fields
@@ -168,18 +170,20 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
         dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
         material = (; dc.ca, dc.cb, dc.cp)
         polarization = (; dc.c1, dc.c2)
-        state, profiles = _ad_workspace(config, scratch)
-        reverse_result = _ad_sweep(state, material, polarization, profiles, config, waveform, obs,
-                                   mask, schedule, scratch; traces)
-        (e,d,t,s),active,bars = _pullback_inputs(mask,(eps_bg,deps,tau,sigma_bg),reverse_result.dmaterial)
-        gradient = zeros(length(params_flat))
-        Enzyme.autodiff(Enzyme.Reverse, _material_pairing, Enzyme.Active,
-                        Enzyme.Duplicated(params_flat, gradient), Enzyme.Const(e),
-                        Enzyme.Const(d), Enzyme.Const(t), Enzyme.Const(s),
-                        Enzyme.Const(active), Enzyme.Const(param_type), Enzyme.Const(config.dt),
-                        Enzyme.Const(bars))
-        reverse_result.shift == 0 || (gradient .*= ldexp(1.0, -reverse_result.shift))
-        return (; reverse_result.misfit, gradient=_checked_material_gradient(gradient), schedule, reverse_result.stats)
+        return _scaled_ad_gradient(waveform, schedule) do high_seed
+            state, profiles = _ad_workspace(config, scratch)
+            blocks = _ad_sweep(state, material, polarization, profiles, config, waveform, obs,
+                               mask, schedule, scratch; traces, high_seed)
+            (e,d,t,s),active,bars = _pullback_inputs(mask,(eps_bg,deps,tau,sigma_bg),blocks.dmaterial)
+            gradient = zeros(length(params_flat))
+            Enzyme.autodiff(Enzyme.Reverse, _material_pairing, Enzyme.Active,
+                            Enzyme.Duplicated(params_flat, gradient), Enzyme.Const(e),
+                            Enzyme.Const(d), Enzyme.Const(t), Enzyme.Const(s),
+                            Enzyme.Const(active), Enzyme.Const(param_type), Enzyme.Const(config.dt),
+                            Enzyme.Const(bars))
+            blocks.shift == 0 || (gradient .*= ldexp(1.0, -blocks.shift))
+            return gradient, blocks
+        end
     finally
         _release_scratch(scratch)
     end

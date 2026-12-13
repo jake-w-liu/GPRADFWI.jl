@@ -165,6 +165,48 @@ end
     end
 end
 
+@testset "A late pulse cannot erase an unrelated 2D derivative" begin
+    b = create_config(nx=7,ny=7,dx=1.,fc=1e6,npml=0,nt=2,
+                      src_ix=3,src_iy=3,rx_iy=3,rx_ix_list=[3,4,5])
+    c = FDTDConfig(7,7,1.,1.,4eps0,2,b.cpml,b.source,b.rx_ix,b.rx_iy)
+    e = fill(4.,7,7)
+    z = zero(e)
+    medium = MultiPoleDebyeMedium(cat(z,z;dims=3),cat(z,z;dims=3))
+    mask = falses(size(e))
+    scratch = Any[]
+    for physics in ((z,z),(medium,)), block_size in (1,2),
+            (a,peak) in ((0x1p-460,0x1p320),(0x1p-460,0x1p482),(0x1p-490,0x1p500),(0x1p-500,0x1p500),(0x1p-460,1.))
+        w = [a,peak]
+        # cb = 1. The first pulse reaches the neighbor in two steps.
+        # A change there cannot affect the source receiver until step three.
+        mask[3,3], mask[4,3] = false, true
+        out = checkpointed_gradient([4.,0.],c,zeros(2,3),w,e,physics...,z,mask,:both;
+                                    block_size,scratch)
+        E = a*c.dt/mu0
+        @test all(isapprox.(out.gradient,-E^2 .* [.25,.5];rtol=2e-14))
+        if peak > 1.
+            # At a drive of 2^500 the two cells can require different seeds.
+            mask[3,3] = true
+            pair = checkpointed_gradient([4.,4.],c,zeros(2,3),w,e,physics...,z,mask,:eps_inf;
+                                         block_size,scratch)
+            @test first(pair.gradient) ≈ -peak^2/4 rtol=2e-14
+            @test last(pair.gradient) ≈ -E^2/4 rtol=2e-14
+            if peak >= 0x1p450
+                @test pair.stats.replayed_steps == 2 * (c.nt + pair.schedule.replayed_steps)
+            end
+        end
+
+        # Match the late source. The far receiver still sees no field.
+        # Its residual contributes to the loss but has zero derivative.
+        mask[3,3], mask[4,3] = true, false
+        obs = run_forward!(c,e,z,z,z,w)
+        obs[1,1], obs[2,3] = 0., 0x1p500
+        far = checkpointed_gradient([4.],c,obs,w,e,physics...,z,mask;block_size,scratch)
+        @test far.misfit == 0x1p999
+        @test only(far.gradient) ≈ -a^2/4 rtol=2e-14
+    end
+end
+
 @testset "The 2D reverse sweep preserves extreme finite derivatives" begin
     c = create_config(nx=7, ny=7, dx=0.01, fc=500e6, npml=2, nt=1,
                       src_ix=3, src_iy=3, rx_iy=3, rx_ix_list=[3])

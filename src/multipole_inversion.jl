@@ -53,19 +53,21 @@ function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matr
         # Validate the material values (in the coefficients) before the stability check.
         dc = init_multipole_coeffs(eps_inf, medium, sigma, config.dt, nx, ny)
         _validate_material_cfl(config, minimum(@view eps_inf[2:nx-1, 2:ny-1]))
-        state, profiles = _ad_workspace(config, scratch, (nx, ny, npoles))
-        material = (; dc.ca, dc.cb, dc.cp)
-        polarization = _multipole_polarization(dc)
-        blocks = _ad_sweep(state, material, polarization, profiles, config, waveform, obs, mask,
-                           schedule, scratch; kind=Val(npoles), step=_multipole_step!, traces)
-        (e,m,s),active,bars = _pullback_inputs(mask,(eps_bg,medium,sigma_bg),blocks.dmaterial)
-        gradient = zeros(length(x))
-        Enzyme.autodiff(Enzyme.Reverse, _multipole_material_pairing, Enzyme.Active,
-                        Enzyme.Duplicated(x, gradient), Enzyme.Const(e), Enzyme.Const(m),
-                        Enzyme.Const(s), Enzyme.Const(active), Enzyme.Const(kind),
-                        Enzyme.Const(config.dt), Enzyme.Const(bars))
-        blocks.shift == 0 || (gradient .*= ldexp(1.0, -blocks.shift))
-        return (; blocks.misfit, gradient=_checked_material_gradient(gradient), schedule, blocks.stats)
+        return _scaled_ad_gradient(waveform, schedule) do high_seed
+            state, profiles = _ad_workspace(config, scratch, (nx, ny, npoles))
+            material = (; dc.ca, dc.cb, dc.cp)
+            polarization = _multipole_polarization(dc)
+            blocks = _ad_sweep(state, material, polarization, profiles, config, waveform, obs, mask,
+                               schedule, scratch; kind=Val(npoles), step=_multipole_step!, traces, high_seed)
+            (e,m,s),active,bars = _pullback_inputs(mask,(eps_bg,medium,sigma_bg),blocks.dmaterial)
+            gradient = zeros(length(x))
+            Enzyme.autodiff(Enzyme.Reverse, _multipole_material_pairing, Enzyme.Active,
+                            Enzyme.Duplicated(x, gradient), Enzyme.Const(e), Enzyme.Const(m),
+                            Enzyme.Const(s), Enzyme.Const(active), Enzyme.Const(kind),
+                            Enzyme.Const(config.dt), Enzyme.Const(bars))
+            blocks.shift == 0 || (gradient .*= ldexp(1.0, -blocks.shift))
+            return gradient, blocks
+        end
     finally
         _release_scratch(scratch)
     end

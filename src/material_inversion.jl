@@ -66,24 +66,25 @@ function debye_gradient(config::FDTDConfig, observed::Union{Matrix{Float64},Matr
         dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
         # All five coefficients are differentiated in the window (kind :poles).
         coefficients = (; dc.ca, dc.cb, dc.cp, dc.c1, dc.c2)
-        state, profiles = _ad_workspace(config, scratch)
-        blocks = _ad_sweep(state, coefficients, nothing, profiles, config, waveform, observed, mask,
-                           schedule, scratch; kind=Val(:poles))
-        (e,d,t,s),active,bars = _pullback_inputs(mask,(eps_inf,deps,tau,sigma),blocks.dmaterial)
-        ge, gd, gt, gs = zero(e), zero(d), zero(t), zero(s)
-        Enzyme.autodiff(Enzyme.Reverse, _debye_pullback, Enzyme.Active,
-                        Enzyme.Duplicated(e,ge), Enzyme.Duplicated(d,gd),
-                        Enzyme.Duplicated(t,gt), Enzyme.Duplicated(s,gs),
-                        Enzyme.Const(config.dt), Enzyme.Const(bars))
-        selected(a) = active === mask ? a[mask] : vec(a)
-        gradient = (eps_inf=selected(ge), deps=selected(gd), tau=selected(gt), sigma=selected(gs))
-        if blocks.shift != 0
-            for g in gradient
-                g .*= ldexp(1.0, -blocks.shift)
+        return _scaled_ad_gradient(waveform, schedule) do high_seed
+            state, profiles = _ad_workspace(config, scratch)
+            blocks = _ad_sweep(state, coefficients, nothing, profiles, config, waveform, observed, mask,
+                               schedule, scratch; kind=Val(:poles), high_seed)
+            (e,d,t,s),active,bars = _pullback_inputs(mask,(eps_inf,deps,tau,sigma),blocks.dmaterial)
+            ge, gd, gt, gs = zero(e), zero(d), zero(t), zero(s)
+            Enzyme.autodiff(Enzyme.Reverse, _debye_pullback, Enzyme.Active,
+                            Enzyme.Duplicated(e,ge), Enzyme.Duplicated(d,gd),
+                            Enzyme.Duplicated(t,gt), Enzyme.Duplicated(s,gs),
+                            Enzyme.Const(config.dt), Enzyme.Const(bars))
+            selected(a) = active === mask ? a[mask] : vec(a)
+            gradient = (eps_inf=selected(ge), deps=selected(gd), tau=selected(gt), sigma=selected(gs))
+            if blocks.shift != 0
+                for g in gradient
+                    g .*= ldexp(1.0, -blocks.shift)
+                end
             end
+            return gradient, blocks
         end
-        foreach(_checked_material_gradient,gradient)
-        return (; blocks.misfit, gradient, schedule, blocks.stats)
     finally
         _release_scratch(scratch)
     end
