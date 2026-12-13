@@ -100,6 +100,20 @@ function _inclusion_observations(a)
     end
 end
 
+# Pack ragged gathers directly in shot, receiver and time order. Apply
+# the weight after subtracting each observation, including its correction.
+function _weighted_traces(gathers, target, weights)
+    T = promote_type(Float64, mapreduce(typeof, promote_type, weights))
+    result = Vector{T}(undef, sum(length, gathers))
+    offset = 0
+    for k in eachindex(gathers)
+        rows = offset+1:offset+length(gathers[k])
+        result[rows] .= weights[k] .* (vec(gathers[k]) .- vec(target[k]))
+        offset = last(rows)
+    end
+    return result
+end
+
 function _inclusion_hand_gradient(c,obs,w,m,mask)
     obs isa Matrix{Float64} && return hand_adjoint_gradient(c,obs,w,m...,mask,:both)
     # The staged interface subtracts each observation before storing the seed.
@@ -244,7 +258,7 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     base = forward(bg)
     # Differencing two large scattered fields can erase a small mismatch.
     # Use the background only for stopping scales and the material Jacobian.
-    weighted(gathers,target) = reduce(vcat,[shot_weights[k] .* vec(gathers[k] .- target[k]) for k in 1:n])
+    weighted(gathers,target) = _weighted_traces(gathers,target,shot_weights)
     observed = weighted(base,data)
     traces(m) = weighted(forward(m),data)
     function loss(m)

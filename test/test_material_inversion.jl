@@ -285,3 +285,15 @@ end
     @test only(r.tau_est[target]) == r.material[3] == 2e-9
     @test r.tau_est == truth[3]
 end
+
+@testset "A single output buffer for ragged weighted residuals" begin
+    x = 2.0^54
+    gathers = [fill(x,257,9),fill(3.,133,11)]
+    target = [GPRADFWI._inclusion_observations(fill(Int64(x)+1,257,9)),ones(133,11)]
+    residuals() = GPRADFWI._weighted_traces(gathers,target,(.75,2.))
+    expected = vcat(fill(-.75,257*9),fill(4.,133*11))
+    @test residuals() == expected
+    # Allow the result and array headers, excluding a second trace payload.
+    @test (@allocated residuals()) < 2sizeof(expected)
+    @test all(==(x),gathers[1]) && all(isone,target[2])
+end
