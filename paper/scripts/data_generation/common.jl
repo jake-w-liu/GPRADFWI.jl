@@ -18,11 +18,19 @@ include(joinpath(Main.PKG, "examples", "full_domain_problem.jl"))
 end
 
 function write_rows(path, rows; comment=nothing)
-    mkpath(dirname(path))
-    open(path, "w") do io
+    header = keys(first(rows))
+    dir = mkpath(dirname(abspath(path)))
+    # Write beside the destination so the rename publishes a complete table
+    # on the same filesystem. A failed write leaves the previous table intact.
+    mktemp(dir) do temporary, io
         isnothing(comment) || println(io, "# ", comment)
-        println(io, join(keys(first(rows)), ','))
-        foreach(r -> println(io, join(values(r), ',')), rows)
+        println(io, join(header, ','))
+        for row in rows
+            keys(row) == header || throw(ArgumentError("inconsistent columns for $path"))
+            println(io, join(values(row), ','))
+        end
+        close(io)
+        Base.Filesystem.rename(temporary, path)
     end
     return path
 end
