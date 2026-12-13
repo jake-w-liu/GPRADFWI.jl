@@ -64,6 +64,7 @@ function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matr
                         Enzyme.Duplicated(x, gradient), Enzyme.Const(e), Enzyme.Const(m),
                         Enzyme.Const(s), Enzyme.Const(active), Enzyme.Const(kind),
                         Enzyme.Const(config.dt), Enzyme.Const(bars))
+        blocks.shift == 0 || (gradient .*= ldexp(1.0, -blocks.shift))
         return (; blocks.misfit, gradient=_checked_material_gradient(gradient), schedule, blocks.stats)
     finally
         _release_scratch(scratch)

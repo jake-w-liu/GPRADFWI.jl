@@ -174,6 +174,7 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
                         Enzyme.Const(d), Enzyme.Const(t), Enzyme.Const(s),
                         Enzyme.Const(active), Enzyme.Const(param_type), Enzyme.Const(config.dt),
                         Enzyme.Const(bars))
+        reverse_result.shift == 0 || (gradient .*= ldexp(1.0, -reverse_result.shift))
         return (; reverse_result.misfit, gradient=_checked_material_gradient(gradient), schedule, reverse_result.stats)
     finally
         _release_scratch(scratch)

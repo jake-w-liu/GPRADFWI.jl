@@ -140,3 +140,42 @@ using Test, LinearAlgebra, GPRADFWI
         end
     end
 end
+
+@testset "The 2D reverse sweep preserves extreme finite derivatives" begin
+    c = create_config(nx=7, ny=7, dx=0.01, fc=500e6, npml=2, nt=1,
+                      src_ix=3, src_iy=3, rx_iy=3, rx_ix_list=[3])
+    e,d,t,s = map(v -> fill(v,7,7), (4.0,0.7,3c.dt,0.005))
+    medium = MultiPoleDebyeMedium(cat(d,0.4d;dims=3),cat(t,2t;dims=3))
+    mask = falses(7,7)
+    mask[3,3] = true
+    obs = zeros(1,1)
+    for a in (1e-157,5e145,1e146), physics in ((d,t),(medium,))
+        # Collocated first sample. Compute the electric denominator and
+        # differentiate its reciprocal before rounding any product.
+        h = big(c.dt)
+        b = big(d[1])*h/(big(t[1])+h/2)
+        if length(physics) == 1
+            b += big(medium.deps[1,1,2])*h/(big(medium.tau[1,1,2])+h/2)
+        end
+        D = big(eps0)*(big(e[1])+b) + big(s[1])*h/2
+        E = h*big(a)/(big(c.dx)*big(c.dy)*D)
+        scale = -E^2/D
+        expected = Float64.(scale .* [big(eps0), h/2])
+        r = checkpointed_gradient([4.0,0.005], c, obs, [a], e, physics..., s, mask, :both)
+        # Separate relative tests for the two physical units.
+        @test all(isapprox.(r.gradient,expected;rtol=2e-14))
+        @test r.misfit ≈ Float64(E^2/2) rtol=2e-14
+        if length(physics) == 2
+            time_grad = Float64(-scale*eps0*b/(big(t[1])+h/2))
+            if isinf(time_grad)
+                @test_throws DomainError debye_gradient(c,obs,[a],e,d,t,s,mask)
+                continue
+            end
+            g = debye_gradient(c,obs,[a],e,d,t,s,mask).gradient
+            @test only(g.eps_inf) ≈ expected[1] rtol=2e-14
+            @test only(g.sigma) ≈ expected[2] rtol=2e-14
+            @test only(g.deps) ≈ Float64(scale*eps0*h/(big(t[1])+h/2)) rtol=2e-14
+            @test only(g.tau) ≈ time_grad rtol=2e-14
+        end
+    end
+end

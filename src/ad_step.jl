@@ -707,7 +707,7 @@ end
 # from slot 0 on. `receivers` holds the zero-based offsets of the receiver cells.
 function _ad_block_loss!(state, material, rows, fixed, polarization, prof, config, waveform,
                          observed, window, record, receivers, lo, hi, loss_parts, kind=Val(:single),
-                         traces=nothing)
+                         traces=nothing, seed_scale=1.0)
     A, C = _ad_arrays(state, material, rows), _ad_constants(fixed, polarization, prof, record)
     g = _ad_geometry(config, state, kind, window)
     w = window
@@ -732,7 +732,8 @@ function _ad_block_loss!(state, material, rows, fixed, polarization, prof, confi
     end
     loss_parts[1] = normal
     loss_parts[2] = tiny
-    return normal + raw_tiny
+    # Only the derivative uses this scale. The reported loss comes from loss_parts.
+    return (normal + raw_tiny) * seed_scale
 end
 
 # ---- reverse sweep -----------------------------------------------------------------------
@@ -822,6 +823,13 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     replayed_steps = 0
     loss_parts = (0.0, 0.0)
     block_parts = zeros(2)
+    # The coefficient cotangents multiply a field by a residual. At extreme
+    # amplitudes this product can flush to zero, or its division by the
+    # material denominator can overflow. Keep one binary scale across all
+    # blocks, including their terminal cotangents, through the material VJP.
+    peak = maximum(abs, waveform)
+    shift = 0 < peak < 0x1p-450 ? 128 : peak > 0x1p450 ? -128 : 0
+    seed_scale = ldexp(1.0, shift)
     for b in schedule.nblocks:-1:1
         start = if b == 1
             foreach(a -> fill!(a, 0.0), state)
@@ -839,7 +847,8 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
                 Enzyme.Const(prof), Enzyme.Const(config), Enzyme.Const(waveform), Enzyme.Const(obs),
                 Enzyme.Const(window), Enzyme.Const(record), Enzyme.Const(receivers),
                 Enzyme.Const(lo), Enzyme.Const(hi),
-                Enzyme.Const(block_parts), Enzyme.Const(kind), Enzyme.Const(traces))
+                Enzyme.Const(block_parts), Enzyme.Const(kind), Enzyme.Const(traces),
+                Enzyme.Const(seed_scale))
         end
         loss_parts = (loss_parts[1] + block_parts[1], loss_parts[2] + block_parts[2])
         if b < schedule.nblocks
@@ -848,5 +857,5 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     end
     stats = (; checkpoints=length(checkpoints), checkpoint_bytes, replayed_steps,
                record_bytes=sum(sizeof, record))
-    return (; misfit=_checked_waveform_loss(_receiver_loss(loss_parts)), dmaterial, stats)
+    return (; misfit=_checked_waveform_loss(_receiver_loss(loss_parts)), dmaterial, stats, shift)
 end

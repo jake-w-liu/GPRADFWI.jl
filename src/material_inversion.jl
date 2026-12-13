@@ -66,6 +66,11 @@ function debye_gradient(config::FDTDConfig, observed::Matrix{Float64}, waveform:
                         Enzyme.Const(config.dt), Enzyme.Const(bars))
         selected(a) = active === mask ? a[mask] : vec(a)
         gradient = (eps_inf=selected(ge), deps=selected(gd), tau=selected(gt), sigma=selected(gs))
+        if blocks.shift != 0
+            for g in gradient
+                g .*= ldexp(1.0, -blocks.shift)
+            end
+        end
         foreach(_checked_material_gradient,gradient)
         return (; blocks.misfit, gradient, schedule, blocks.stats)
     finally
