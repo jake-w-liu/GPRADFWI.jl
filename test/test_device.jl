@@ -1,5 +1,24 @@
 import KernelAbstractions as KA
 
+@testset "Host kernels reuse read-only 2D coefficients" begin
+    c = create_config(nx=64,ny=48,dx=.01,nt=3,npml=2,fc=6e8,src_ix=3,src_iy=4,
+                      rx_iy=4,rx_ix_list=[3,4])
+    e,d,t,s = (fill(x,c.nx,c.ny) for x in (3.,.7,2e-10,.004))
+    dc = GPRADFWI._device_coefficients(c,e,d,t,s,[1e-5,0.,0.])
+    build(T) = GPRADFWI._device_model(KA.CPU(),c,dc,nothing,T)
+    for T in (Float32,Float64)
+        model = build(T)
+        @test model.dc.ca == T.(dc.ca) && model.dc.cb == T.(dc.cb)
+        @test model.dc.c1[:,:,1] == T.(dc.c1)
+        @test model.dc.c2[:,:,1] == T.(dc.c2 ./ eps0)
+        @test model.dc.cp[:,:,1] == T.(dc.cp .* eps0)
+        if T === Float64
+            @test model.dc.ca === dc.ca && model.dc.cb === dc.cb
+            @test Base.mightalias(model.dc.c1,dc.c1)
+        end
+    end
+end
+
 function test_device_backend(backend; precisions=(Float64,Float32))
     @testset "Parallel Yee propagator and transpose on $(typeof(backend))" begin
         for pml in (0, 4)

@@ -157,6 +157,10 @@ end
     end
 end
 
+# These coefficient and index arrays are read-only throughout the kernels.
+# The CPU can use matching arrays directly and convert other types once.
+_upload(::KA.CPU, ::Type{T}, x::Array) where T = convert(Array{T}, x)
+
 function _upload(backend, T, x)
     a = KA.allocate(backend, T, size(x))
     copyto!(a, x isa Array{T} ? x : Array{T}(x))
@@ -181,8 +185,8 @@ function _device_model(backend, config, dc_host, mask, ::Type{T}) where T
     # Polarizations are scaled by eps0 so Float32 couplings remain well scaled.
     poles(a) = reshape(a, nx, ny, np)
     dc = (ca=upload(dc_host.ca), cb=upload(dc_host.cb),
-          c1=upload(poles(dc_host.c1)), c2=upload(poles(dc_host.c2) ./ eps0),
-          cp=upload(poles(dc_host.cp) .* eps0))
+          c1=upload(poles(dc_host.c1)), c2=upload(T.(poles(dc_host.c2) ./ eps0)),
+          cp=upload(T.(poles(dc_host.cp) .* eps0)))
     grid = (nx=nx, ny=ny, p=config.cpml.npml, idx=T(inv(config.dx)),
             idy=T(inv(config.dy)), eps_over_dt=T(eps0/config.dt),
             hdx=T(config.dt/(mu0*config.dx)), hdy=T(config.dt/(mu0*config.dy)))
