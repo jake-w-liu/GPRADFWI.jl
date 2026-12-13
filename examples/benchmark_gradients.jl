@@ -100,8 +100,8 @@ end
 function solver_fingerprint()
     srcdir = dirname(pathof(GPRADFWI))
     # Include the filenames and normalize line endings across checkouts.
-    files = ("types.jl", "sources.jl", "debye.jl", "cpml.jl", "fdtd.jl",
-             "hand_adjoint.jl", "checkpoint.jl")
+    files = ("GPRADFWI.jl", "types.jl", "sources.jl", "debye.jl", "cpml.jl", "fdtd.jl",
+             "hand_adjoint.jl", "checkpoint.jl", "ad_step.jl")
     return bytes2hex(sha256(join(name * "\n" *
         replace(read(joinpath(srcdir, name), String), "\r\n" => "\n")
         for name in files if isfile(joinpath(srcdir, name)))))
