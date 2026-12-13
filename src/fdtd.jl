@@ -628,8 +628,8 @@ function _native_survey_misfit(forward, x, configs, observations, waves, eps_bg,
                               sigma_bg, mask, kind)
     eps_inf, sigma = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind; borrow_fixed=true)
     n = length(configs)
-    key = _device_grid_key(first(configs))
-    losses = if n > 1 && all(c -> _device_grid_key(c) == key, configs)
+    key = _native_grid_key(first(configs))
+    losses = if n > 1 && all(c -> _native_grid_key(c) == key, configs)
         # Coefficients are read-only. Each worker owns its fields and consumes
         # each gather before the next shot. Reduce in the original shot order.
         dc = _device_coefficients(first(configs), eps_inf, physics..., sigma, first(waves))

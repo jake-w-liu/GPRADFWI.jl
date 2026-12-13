@@ -484,12 +484,16 @@ end
 
 _device_grid_key(c) = (c.nx,c.ny,c.dx,c.dy,c.dt,c.nt,c.cpml)
 
-function _device_shot_groups(configs)
+# Native workspaces hold fields and CPML strips. Only a device batch
+# stores time samples in shared arrays and requires matching durations.
+_native_grid_key(c) = (c.nx,c.ny,c.dx,c.dy,c.dt,c.cpml)
+
+function _device_shot_groups(configs,key=_device_grid_key)
     groups = Vector{Vector{Int}}()
-    group_index = Dict{typeof(_device_grid_key(first(configs))),Int}()
+    group_index = Dict{typeof(key(first(configs))),Int}()
     # Views can have Cartesian indices. Group IDs and output slots are linear.
     for s in 1:length(configs)
-        slot = get!(group_index, _device_grid_key(configs[s])) do
+        slot = get!(group_index, key(configs[s])) do
             push!(groups, Int[])
             length(groups)
         end
@@ -538,7 +542,8 @@ function _forward_survey(configs, waves, eps_inf, physics, sigma, forward, deps,
         _validate_forward_inputs(configs[k],eps_inf,deps,tau,sigma,waves[k])
     end
     gathers = Vector{Matrix{Float64}}(undef,length(configs))
-    for ids in _device_shot_groups(configs)
+    key = isnothing(backend) ? _native_grid_key : _device_grid_key
+    for ids in _device_shot_groups(configs,key)
         k = first(ids)
         dc = _device_coefficients(configs[k], eps_inf, physics..., sigma, waves[k])
         if isnothing(backend)

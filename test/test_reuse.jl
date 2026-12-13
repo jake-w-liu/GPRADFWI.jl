@@ -762,3 +762,41 @@ end
         @test kept - warmed_bytes(() -> fit(kind)) >= sizeof(e) ÷ 2
     end
 end
+
+@testset "Native fields and coefficients survive changes of shot length" begin
+    nx,ny = 80,64
+    config(k,nt) = create_config(;nx,ny,dx=.01,fc=500e6,npml=4,nt,src_ix=5+k,
+                                 src_iy=6,rx_iy=6,rx_ix_list=[6,8,8])
+    cs = [config(k,nt) for (k,nt) in enumerate((12,9,13,8,11))]
+    waves = [[.001k;zeros(c.nt-1)] for (k,c) in pairs(cs)]
+    fill!(waves[end],0.)
+    obs = [fill(.02k,c.nt,3) for (k,c) in pairs(cs)]
+    e,d,t,s = map(v -> fill(v,nx,ny),(4.,1.5,.3e-9,.004))
+    medium = MultiPoleDebyeMedium(cat(d,d;dims=3),cat(t,2t;dims=3))
+    mask = falses(nx,ny)
+    mask[6,6] = true
+    x = e[mask]
+    for (forward,physics) in ((run_forward!,(d,t)),(run_forward_multipole!,(medium,)))
+        direct() = [forward(c,e,physics...,s,w) for (c,w) in zip(cs,waves)]
+        survey() = run_forward_survey(cs,waves,e,physics...,s)
+        loss() = GPRADFWI._native_survey_misfit(forward,x,cs,obs,waves,e,physics,s,mask,:eps_inf)
+        expected = direct()
+        @test isequal(survey(),expected)
+        @test iszero(expected[end])
+        @test loss() == foldl(+,map(compute_misfit,expected,obs)) > 0
+        # The five shots can share at least five read-only coefficient maps.
+        # Leave room for tasks, receiver arrays and one workspace per worker.
+        separate = warmed_bytes(direct)
+        @test separate - warmed_bytes(survey) > 10sizeof(e)
+        @test separate - warmed_bytes(loss) > 10sizeof(e)
+        waves[2][1] = Inf
+        @test_throws ArgumentError loss()
+        @test_throws ArgumentError survey()
+        waves[2][1] = .002
+        c = cs[3]
+        cs[3] = FDTDConfig(nx,ny,c.dx,c.dy,.7c.dt,c.nt,c.cpml,c.source,c.rx_ix,c.rx_iy)
+        @test survey() == direct()
+        @test loss() == foldl(+,map(compute_misfit,direct(),obs))
+        cs[3] = c
+    end
+end
