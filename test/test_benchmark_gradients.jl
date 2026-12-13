@@ -3,6 +3,16 @@ module TestBenchmarkGradients
 using Test
 include(joinpath(@__DIR__, "..", "examples", "benchmark_gradients.jl"))
 
+@testset "Survey memory records use one baseline" begin
+    if Threads.nthreads(:interactive) > 0 && Threads.nthreads(:default) > 0
+        for (pages, expected) in (((120, 125, 175), 175), ((120, 110, 105), 120))
+            reads = Threads.Atomic{Int}(0)
+            rss() = 4096 * pages[min(3, 1 + Threads.atomic_add!(reads, 1))]
+            @test sample_memory(() -> 42; read_rss=rss) == (42, 120*4096, expected*4096)
+        end
+    end
+end
+
 # Exercise the worker on its small survey without requiring a sampler thread.
 benchmark_context(::Val{:tiny}) = compilation_context()
 sample_memory(f::Function) = (f(), 0, 0)

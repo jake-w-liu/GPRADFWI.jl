@@ -17,21 +17,27 @@ end
 
 "Run `f` once and return its value with the rise of the resident memory, sampled every `interval` seconds."
 function with_peak_memory(f; interval=0.001)
+    value, start, peak = sampled_memory(f; interval)
+    return value, peak - start
+end
+
+"Return the value, initial RSS and largest observed RSS in bytes from the same sampling interval."
+function sampled_memory(f; interval=0.001, read_rss=resident_bytes)
     here = Threads.threadpool()
     other = here === :interactive ? :default : :interactive
     Threads.nthreads(other) > 0 || error("start Julia with --threads=1,1 to sample memory")
     done = Threads.Atomic{Bool}(false)
     samples = Threads.Atomic{Int}(0)
-    start = resident_bytes()
+    start = read_rss()
     function sample()
-        peak = resident_bytes()
+        peak = read_rss()
         while !done[]
-            peak = max(peak, resident_bytes())
+            peak = max(peak, read_rss())
             Threads.atomic_add!(samples, 1)
             Libc.systemsleep(interval)
             GC.safepoint()   # let a collection started by the measured call proceed
         end
-        return max(peak, resident_bytes())
+        return max(peak, read_rss())
     end
     monitor = here === :interactive ? (Threads.@spawn :default sample()) : (Threads.@spawn :interactive sample())
     value = try
@@ -46,7 +52,7 @@ function with_peak_memory(f; interval=0.001)
     finally
         done[] = true
     end
-    return value, max(fetch(monitor) - start, 0)
+    return value, start, max(start, fetch(monitor))
 end
 
 # Timings of a process that moves between processors of different speed are

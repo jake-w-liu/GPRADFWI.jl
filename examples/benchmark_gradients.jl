@@ -93,11 +93,7 @@ end
 include(joinpath(@__DIR__, "peak_memory.jl"))
 
 # Resident memory before the call and its sampled peak during the call.
-function sample_memory(f)
-    baseline = resident_bytes()
-    result, rise = with_peak_memory(f; interval=0.005)
-    return result, baseline, baseline + rise
-end
+sample_memory(f; read_rss=resident_bytes) = sampled_memory(f; interval=0.005, read_rss)
 
 function solver_fingerprint()
     srcdir = dirname(pathof(GPRADFWI))
