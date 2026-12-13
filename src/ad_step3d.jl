@@ -441,7 +441,7 @@ function _ad3_window_block!(state, amp, pol, rows, fixed, profiles, g, source, r
                 ordinary += sample * seeds[n, r]
                 continue
             end
-            residual = sample - observations[n, r]
+            residual = _r3_residual(sample,observations[n, r])
             half = _half_square(residual)
             if _tiny_residual(residual)
                 tiny += _half_square(residual * 0x1p64)

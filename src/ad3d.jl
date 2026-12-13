@@ -12,7 +12,7 @@ function _ad3_block!(state, amp, pol, profiles, g, source, receivers, current, o
                 ordinary += sample*seeds[n,r]
                 continue
             end
-            residual = sample - observations[n,r]
+            residual = _r3_residual(sample,observations[n,r])
             half = _half_square(residual)
             if _tiny_residual(residual)
                 # Recover the sum of terms smaller than Float64's subnormal spacing.
@@ -226,7 +226,7 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
     src, points = _r3_inputs(grid,source,receivers,waveform,observations)
     ctx = isnothing(prepared) ? _yee3_prepare(grid,model,nothing,Float64) : prepared
     current = _yee3_density(waveform,prod(grid.spacing),Float64)
-    observed = convert(Matrix{Float64},observations)
+    observed = _r3_observations(observations,true)
     rx = _ad3_receivers(ctx.g.n,points)
     return _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gradients,
                       block_size,seeds,weight,survey_loss;segment_size,workspace)

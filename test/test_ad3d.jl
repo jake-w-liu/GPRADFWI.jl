@@ -221,3 +221,36 @@ end
         end
     end
 end
+
+@testset "3D residuals retain differences below the observation rounding error" begin
+    g = YeeGrid3D(5,5,5; spacing=1.,dt=4eps0)
+    p = YeePoint3D(3,3,3,:Ex)
+    m = DebyeModel3D(4.,0.)
+    mask = falses(size(g))
+    mask[3,3,3] = true
+    # At this step and volume the first field is -wave[1]. Its derivatives
+    # are -E/4 and -E/2 with respect to permittivity and conductivity.
+    for (field,datum,r) in ((2.0^54,2^54+1,-1.), (1.,big(1.)-big(2.)^(-60),2.0^-60))
+        data = fill(datum,1,1)
+        args = (g,m,p,[p],[-field],data)
+        for T in (Float32,Float64), backend in (nothing,GPRADFWI.KA.CPU())
+            shot = gradient3d(args...;mask,backend,precision=T)
+            @test shot.misfit == r^2/2
+            @test only(shot.gradient.eps_inf) == -r*field/4
+            @test only(shot.gradient.sigma) == -r*field/2
+        end
+        ad = ad_gradient3d(args...;mask)
+        @test ad.misfit == r^2/2
+        @test only(ad.gradient.eps_inf) == -r*field/4
+        @test only(ad.gradient.sigma) ≈ -r*field/2 rtol=4eps()
+    end
+    # Unit and nonunit weights use different receiver seeds in the AD sweep.
+    w = [-2.0^54]
+    obs = [fill(2^54+1,1,1),fill(2^54-1,1,1)]
+    for gradient_backend in (:adjoint,:enzyme)
+        fit = run_fwi3d(g,m,[p,p],[p],[w,w],obs,mask;gradient_backend,
+                         shot_weights=[1.,4.],param_type=:material,max_iter=0,verbose=false)
+        @test only(fit.loss_history) == 2.5
+        @test fit.gradient ≈ [-3*2.0^52,-3*2.0^53] rtol=4eps()
+    end
+end

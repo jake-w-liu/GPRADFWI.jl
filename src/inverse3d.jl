@@ -506,6 +506,22 @@ function _r3_inputs(grid,source,rx,waveform,observed)
     return _yee3_point(grid,source;source=true),map(r->_yee3_point(grid,r),rx)
 end
 
+# Round only after subtraction when a count or a higher-precision sample
+# falls between Float64 values. Store its rounding error alongside the high
+# part so the differentiated loop still uses only Float64 arithmetic.
+function _r3_observations(observed,borrow)
+    if eltype(observed) <: _ReceiverSample
+        return borrow ? convert(Matrix{Float64},observed) : Matrix{Float64}(observed)
+    end
+    host = observed isa Matrix ? observed : Matrix(observed)
+    high = Matrix{Float64}(host)
+    all(i -> high[i] == host[i],eachindex(high)) && return high
+    return map((h,x) -> (h,_receiver_residual(h,x)),high,host)
+end
+
+@inline _r3_residual(x,y::Real) = Float64(x)-y
+@inline _r3_residual(x,y::NTuple{2,Float64}) = (Float64(x)-y[1])+y[2]
+
 function _r3_plan(grid,source,rx,waveform,observed,backend,T;borrow=false)
     src,specs=_r3_inputs(grid,source,rx,waveform,observed)
     lin=LinearIndices((grid.nx,grid.ny,grid.nz))
@@ -523,7 +539,7 @@ function _r3_plan(grid,source,rx,waveform,observed,backend,T;borrow=false)
     upload(x)=_yee3_upload(backend,x)
     density=_yee3_density(waveform,prod(grid.spacing),T)
     # Only a standalone gradient finishes reading the data before any user callback.
-    data=borrow && observed isa Matrix{Float64} ? observed : Matrix{Float64}(observed)
+    data=_r3_observations(observed,borrow)
     return (;src,density,points=specs,observed=data,nodes=upload(nodes),
              components=upload(components),order=upload(indices),group_start=upload(starts))
 end
@@ -664,11 +680,11 @@ end
 # Split a survey weight around each waveform residual using an exact binary
 # scale. This keeps a weighted loss representable even when r² alone is not.
 @inline function _r3_scaled_residual(predicted,observed,shift)
-    r=Float64(predicted)-observed
+    r=_r3_residual(predicted,observed)
     if isfinite(r) || shift>=0
         return ldexp(r,shift)
     end
-    return ldexp(Float64(predicted),shift)-ldexp(observed,shift)
+    return ldexp(Float64(predicted),shift)+ldexp(_r3_residual(0.,observed),shift)
 end
 
 function _r3_rescale_gradient!(gradient,weight,seed_shift)
@@ -722,7 +738,7 @@ function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,rev
     residual=T===Float64 ? recorded : reshape(view(buffers.residual,1:samples),nt,nr)
     shift=fld(exponent(weight),2)
     if iszero(shift)
-        residual .= Float64.(recorded) .- plan.observed
+        residual .= _r3_residual.(recorded,plan.observed)
     else
         residual .= _r3_scaled_residual.(recorded,plan.observed,shift)
     end
@@ -1075,7 +1091,7 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     # The line search evaluates the accepted objective before its gradient.
     # A weighted Enzyme shot reuses this residual as the linear receiver seed.
     seed_cache=[gradient_backend===:enzyme && weights[k]>0 && weights[k]!=1 ?
-                similar(plans[k].observed) : nothing for k in 1:ns]
+                similar(plans[k].observed,Float64) : nothing for k in 1:ns]
     shot_norms=zeros(ns)
     fixed_sens=_r3_pole_sens(grid,initial,cells,bk,precision,false)
     fit_poles = !isempty(strengths)
@@ -1187,7 +1203,8 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
             @lock ad_lock push!(ad_free,first_workspace)
         end
         # Enzyme also specializes the source update on its coefficient activity.
-        shot_variant(k) = (isnothing(seed_cache[k]),_ad3_source_active(ad_window,plans[k].src))
+        shot_variant(k) = (isnothing(seed_cache[k]),_ad3_source_active(ad_window,plans[k].src),
+                           eltype(plans[k].observed))
         function shot_memory(k)
             nt=length(plans[k].density)
             block,segment=_ad3_schedule(nt,block_size,segment_size,ad_state_bytes[],ad_record_bytes)
