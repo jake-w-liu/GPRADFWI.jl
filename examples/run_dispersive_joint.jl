@@ -76,17 +76,31 @@ function noise_data(clean, bg, rng, snr)
     end
 end
 
+# Keep the dense reduction order of sum(abs2, a-b) and reuse the
+# difference buffer across shots and across bands of different lengths.
+function difference_energy!(work,a,b)
+    axes(a)==axes(b) || throw(DimensionMismatch("the two gathers have different dimensions"))
+    resize!(work,length(a))
+    for i in eachindex(a,b)
+        work[i]=a[i]-b[i]
+    end
+    return sum(abs2,work)
+end
+
 function weights(obs,bg,bands)
     w=ones(length(obs))
+    work=Vector{promote_type(eltype(first(obs)),eltype(first(bg)))}(undef,0)
     for b in bands
-        w[b] .= inv(sqrt(sum(i->sum(abs2,obs[i]-bg[i]),b)))
+        w[b] .= inv(sqrt(sum(i->difference_energy!(work,obs[i],bg[i]),b)))
     end
     return w
 end
 
 function relative_scatter(pred, reference, host, bands)
-    return sqrt(mean(b -> sum(i->sum(abs2,pred[i]-reference[i]),b) /
-                           sum(i->sum(abs2,reference[i]-host[i]),b),bands))
+    T=promote_type(eltype(first(pred)),eltype(first(reference)),eltype(first(host)))
+    work=Vector{T}(undef,0)
+    return sqrt(mean(b -> sum(i->difference_energy!(work,pred[i],reference[i]),b) /
+                           sum(i->difference_energy!(work,reference[i],host[i]),b),bands))
 end
 
 function csv(file,rows)
