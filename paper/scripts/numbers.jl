@@ -40,6 +40,66 @@ at(t, k) = NamedTuple{keys(t)}(Tuple(c[k] for c in t))
 row(t, key, value) = at(t, only(findall(==(value), getproperty(t, key))))
 only_row(t) = at(t, only(eachindex(first(t))))
 
+# A wholly absent study can be unavailable in a partial export. Once a
+# result is supplied, its supporting records must also be present.
+function required_table(path)
+    isfile(path) || error("missing supporting table $path")
+    return table(path)
+end
+
+function keyed_rows(t, key, name)
+    rows = Dict(key(r) => r for r in (at(t, k) for k in eachindex(first(t))))
+    length(rows) == length(first(t)) || error("duplicate key in $name")
+    return rows
+end
+
+# Only recomputed quantities need a tolerance. Summing 35,972 positive
+# terms in a different voxel order can accumulate n * eps(Float64) error.
+agrees(x, y) = isfinite(x) && isfinite(y) && isapprox(x, y; rtol=1e-11)
+
+function check_cap(r, expected, label)
+    !hasproperty(r, :iteration_cap) || r.iteration_cap == expected ||
+        error("$label requires iteration_cap=$expected")
+    isinteger(r.iterations) && 0 < r.iterations <= expected ||
+        error("invalid completed iteration count for $label")
+end
+
+function check_history(s, h, label)
+    h.iteration == 0:s.iterations || error("incomplete or repeated iteration sequence for $label")
+    all(x -> isfinite(x) && x >= 0, h.gradient_norm) &&
+        all(k -> agrees(h.total[k], h.data[k] + h.reg_eps[k] + h.reg_sigma[k]), eachindex(h.iteration)) &&
+        all(<(0), diff(h.total)) || error("invalid objective history for $label")
+    (first(h.data), last(h.data)) == (s.data_initial, s.data_final) &&
+        agrees(s.data_reduction_pct, 100 * (1 - last(h.data) / first(h.data))) ||
+        error("summary and data history disagree for $label")
+end
+
+function check_primary(ad, hand, h, m)
+    check_cap(ad, 300, "primary AD")
+    check_cap(hand, 300, "primary hand adjoint")
+    ad.iterations < 300 || error("the primary AD run did not stop on a failed line search")
+    check_history(ad, h, "primary AD")
+    (first(h.total), last(h.total)) == (ad.loss_initial, ad.loss_final) &&
+        agrees(ad.loss_reduction_pct, 100 * (1 - last(h.total) / first(h.total))) ||
+        error("primary loss history and summary disagree")
+    all(r -> hasproperty(r, :iteration_cap) && hasproperty(r, :stop_reason), (ad, hand)) ||
+        error("new primary summaries require iteration_cap and stop_reason on both rows")
+    ad.stop_reason == "line_search" || error("primary AD stop_reason must be line_search")
+    hand.stop_reason in ("iteration_limit", "projected_gradient", "line_search") &&
+        (hand.stop_reason == "iteration_limit") == (hand.iterations == hand.iteration_cap) ||
+        error("primary hand adjoint has an inconsistent stop_reason")
+    # The stored gradient is unprojected. Unit scaling and interior
+    # endpoints make its norm equal to the optimizer's stopping norm.
+    window = m.in_window .== 1
+    count(window) == ad.parameters == hand.parameters || error("primary window size disagrees with summary")
+    for field in (m.eps_host, m.eps_ad, m.eps_hand)
+        all(x -> 1 < x < 25, field[window]) || error("primary endpoint at or outside the bounds")
+    end
+    last(h.gradient_norm) > 1e-10 * first(h.gradient_norm) > 0 ||
+        error("primary AD reached the projected gradient tolerance")
+    return window
+end
+
 # ---------------------------------------------------------------- formats
 "`x` with `n` significant figures and thousands separators."
 function sig(x, n=3)
@@ -230,6 +290,7 @@ from("numPrimaryIterations", "numPrimaryHandIterations", "numPrimaryAdHandDiff",
      "numEdgeShare", "numEdgeCellShare", "numPrimaryTroughAbove", "numPrimaryTroughBelow", "numPrimaryPeakBelowCm",
      "numHostRmse") do
     t = table(joinpath(DATA, "primary_summary.csv"))
+    length(t.gradient) == 2 || error("expected one primary row per gradient")
     ad, hand = row(t, :gradient, "checkpointed_ad"), row(t, :gradient, "hand_adjoint")
     primary_final[] = ad.data_final
     define("numPrimaryIterations", count_text(ad.iterations)); define("numPrimaryHandIterations", count_text(hand.iterations))
@@ -237,16 +298,14 @@ from("numPrimaryIterations", "numPrimaryHandIterations", "numPrimaryAdHandDiff",
     # Section 3.2: the two images agree far below any visible difference, and the AD run stops when the
     # line search finds no decrease, below the cap of 300 iterations and above the gradient tolerance.
     hand.max_abs_difference_from_ad <= 1e-4 || error("the images of the two gradients differ visibly; revise Section 3.2")
-    history = table(joinpath(DATA, "primary_history.csv"))
-    ad.iterations < 300 && last(history.gradient_norm) > 1e-10 * first(history.gradient_norm) ||
-        error("the primary AD run did not stop on a failed line search; revise Section 3.2")
+    history = required_table(joinpath(DATA, "primary_history.csv"))
+    m = required_table(joinpath(DATA, "primary_maps.csv"))
+    window = check_primary(ad, hand, history, m)
     define("numPrimaryReduction", fixed(ad.data_reduction_pct, 1))
     define("numPrimaryPeak", fixed(ad.target_extreme, 1))
     define("numPrimaryRecovery", pct(ad.contrast_recovery_pct))
     define("numPrimaryRmse", fixed(ad.rmse, 2))
     define("numPrimaryDataFinal", sig(ad.data_final, 3))
-    m = table(joinpath(DATA, "primary_maps.csv"))
-    window = m.in_window .== 1
     inside = window .& (m.eps_true .!= m.eps_host)
     rows = sort(unique(m.j[inside]))
     mean_row(j) = mean(m.eps_ad[inside .& (m.j .== j)])
@@ -269,7 +328,10 @@ from("numPrimaryIterations", "numPrimaryHandIterations", "numPrimaryAdHandDiff",
     define("numPrimaryPeakBelowCm", fixed(100 * (m.depth_m[window][argmax(m.eps_ad[window])] - mean(m.depth_m[inside])), 1))
     host_rmse[] = sqrt(mean(abs2, (m.eps_host .- m.eps_true)[window]))
     define("numHostRmse", fixed(host_rmse[], 2))
-    abs(ad.rmse - sqrt(mean(square[window]))) < 1e-9 || error("summary and maps of the primary inversion disagree")
+    agrees(ad.rmse, sqrt(mean(square[window]))) &&
+        agrees(hand.rmse, sqrt(mean(abs2, (m.eps_hand .- m.eps_true)[window]))) &&
+        hand.max_abs_difference_from_ad == maximum(abs, m.eps_ad .- m.eps_hand) ||
+        error("summary and maps of the primary inversion disagree")
     inversion_row("primary", "Primary problem", ad.parameters, ad.iterations, ad.data_reduction_pct,
                   pct(ad.contrast_recovery_pct), host_rmse[], ad.rmse)
 end
@@ -373,13 +435,35 @@ from("numOnePoleLossReduction", "numOnePoleLossRecovery") do
 end
 
 # ---------------------------------------------------------------- noise
+function noise_runs(root=DATA)
+    folder = joinpath(root, "noise_runs")
+    path = joinpath(root, "noise_summary.csv")
+    isfile(path) && !isdir(folder) && error("noise summary has no seed files")
+    files = filter(endswith(".csv"), readdir(folder; join=true))
+    runs = [only_row(table(f)) for f in files]
+    key(r) = (r.snr_db, r.seed)
+    allunique(key, runs) || error("repeated noise seed at the same level")
+    Set(key.(runs)) == Set(Iterators.product(10:10:60, 1:10)) ||
+        error("noise study requires seeds 1 to 10 at each of the six levels")
+    collected = keyed_rows(required_table(path), key, "noise summary")
+    length(collected) == length(runs) && all(r -> isequal(get(collected, key(r), nothing), r), runs) ||
+        error("noise summary disagrees with the individual runs")
+    foreach(r -> check_cap(r, 300, "noise $(key(r))"), runs)
+    # The old collector copied each seed row verbatim. For these files the
+    # common provenance and a run reaching the budget are the available
+    # evidence against a mixed or shortened campaign.
+    if !hasproperty(first(runs), :iteration_cap)
+        allequal(comment.(files)) && maximum(r.iterations for r in runs) == 300 ||
+            error("inconsistent legacy noise provenance or no evidence of the 300-iteration cap")
+    end
+    return runs
+end
+
 "Means over the noise realizations of each level, in the order of decreasing signal-to-noise ratio."
 function noise_levels()
-    folder = joinpath(DATA, "noise_runs")
-    runs = [only_row(table(joinpath(folder, f))) for f in readdir(folder) if endswith(f, ".csv")]
-    return map(sort(unique(r.snr_db for r in runs); rev=true)) do db
+    runs = noise_runs()
+    return map(60:-10:10) do db
         level = filter(r -> r.snr_db == db, runs)
-        allunique(r.seed for r in level) || error("repeated noise seed at $db dB")
         average(key) = mean(getproperty(r, key) for r in level)
         (; db=round(Int, db), seeds=length(level), recovery=average(:contrast_recovery_pct), rmse=average(:rmse),
            reduction=average(:data_reduction_pct), iterations=average(:iterations), scattered_db=average(:scattered_snr_db),
@@ -388,10 +472,7 @@ function noise_levels()
 end
 from("numNoiseSeeds", "numNoiseFloorPct", "numNoiseQuietRecovery", "numNoiseQuietRmseLow", "numNoiseQuietRmseHigh") do
     levels = noise_levels()
-    allequal(l.seeds for l in levels) || error("the noise levels have different numbers of realizations")
     define("numNoiseSeeds", string(first(levels).seeds))
-    # Section 3.3 and the response: ten realizations at each of six levels, sixty inversions.
-    first(levels).seeds == 10 && length(levels) == 6 || error("the noise study is not ten realizations at six levels")
     all(l -> l.gradients == ["hand_adjoint"], levels) || error("the noise study must use the hand adjoint")
     # Final data misfit against the energy of the added noise, in every run from 50 dB down.
     ratios = reduce(vcat, [l.floor_ratios for l in levels if l.db <= 50])
@@ -460,6 +541,25 @@ from("numWrongHostMisfitRatio", "numWrongHostReduction", "numWrongHostPeak", "nu
                       window_rmse(maps, :eps_start), r.rmse)
     end
 end
+
+function check_arrivals(t, geometry)
+    sources = geometry.x_m[geometry.item .== "source"]
+    receivers = geometry.x_m[geometry.item .== "receiver"]
+    length(sources) == 5 && length(receivers) == 44 && allunique(sources) && allunique(receivers) &&
+        length(t.shot) == length(sources) * length(receivers) && allunique(zip(t.shot, t.receiver_x_m)) ||
+        error("incomplete or repeated interface acquisition")
+    for (shot, x) in enumerate(sources)
+        rows = findall(==(shot), t.shot)
+        Set(t.receiver_x_m[rows]) == Set(receivers) || error("incomplete interface receiver set for shot $shot")
+        closest = minimum(abs, t.offset_m[rows])
+        # Coordinates and offsets are computed on the same grid, with one
+        # rounding of each position before subtraction.
+        all(k -> t.source_x_m[k] == x &&
+                 isapprox(t.receiver_x_m[k] - x, t.offset_m[k]; atol=2eps(Float64), rtol=0) &&
+                 t.nearest[k] == string(abs(t.offset_m[k]) == closest), rows) ||
+            error("interface source, offset or nearest receiver disagrees with the acquisition")
+    end
+end
 # Section 3.4: the 12 ns record holds only the onset of the reflection from the interface
 # (data_generation/exp_interface_arrival.jl, the host with and without its interface on a record of
 # 36 ns). At the receiver of zero offset the largest value of the reflection arrives after the end of
@@ -472,7 +572,7 @@ from("numInterfacePeakNs", "numInterfaceShareInRecord") do
     isnothing(m) && error("the interface table does not state the record of the inversions")
     record_ns = 1e9 * parse(Int, m[1]) * parse(Float64, m[2])
     t = table(path)
-    length(unique(t.shot)) == 5 || error("the interface table does not hold the five shots of the primary acquisition")
+    check_arrivals(t, required_table(joinpath(DATA, "primary_geometry.csv")))
     nearest = t.nearest .== "true"
     origin = only(findall(iszero, t.offset_m))
     nearest[origin] || error("the receiver at zero offset is not the nearest one")
@@ -571,13 +671,22 @@ from("numSensEps", "numSensStrength", "numSensTau", "numSensSigma", "numSensSigm
     isnan(primary_final[]) && unavailable("the primary summary is missing")
     define("numResidualOverSigma", derived(primary_final[], misfit("sigma"); quoted=3))
 end
+
+function check_sweep(t, band)
+    fractions = [0.0, 0.025, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    t.fraction == fractions && all(==(band), t.bands) ||
+        error("incomplete or mislabeled cross-talk sweep for $band")
+end
 from("numSignChangeOne", "numSignChangeTwo", "numSweepFullOne", "numSweepFullTwo") do
     function crossing(t)
         k = findfirst(>(0), t.fit_sigma_contrast)
         a, b = t.fit_sigma_contrast[k-1], t.fit_sigma_contrast[k]
         return 100 * (t.fraction[k-1] + (t.fraction[k] - t.fraction[k-1]) * (-a) / (b - a))
     end
-    one, two = table(joinpath(DATA, "crosstalk_single_band.csv")), table(joinpath(DATA, "crosstalk_dual_band.csv"))
+    one = table(joinpath(DATA, "crosstalk_single_band.csv"))
+    two = required_table(joinpath(DATA, "crosstalk_dual_band.csv"))
+    check_sweep(one, "single_band")
+    check_sweep(two, "dual_band")
     define("numSignChangeOne", pct(crossing(one))); define("numSignChangeTwo", pct(crossing(two)))
     define("numSweepFullOne", signed(1e3 * last(one.fit_sigma_contrast), 2))
     define("numSweepFullTwo", signed(1e3 * last(two.fit_sigma_contrast), 2))
@@ -585,7 +694,6 @@ from("numSignChangeOne", "numSignChangeTwo", "numSweepFullOne", "numSweepFullTwo
     # At every pole mismatch of the sweep the fit of two bands lies at least as far from the true
     # contrast as that of one band (to 1e-6 S/m, the size of rounding at no mismatch).
     truth = target.sigma - host.sigma
-    one.fraction == two.fraction || error("the two cross-talk sweeps use different pole mismatches")
     all(abs.(two.fit_sigma_contrast .- truth) .>= abs.(one.fit_sigma_contrast .- truth) .- 1e-6) && last(one.fit_sigma_contrast) > 0 ||
         error("the second band reduces the conductivity error; revise Section 3.5")
 end
@@ -623,13 +731,29 @@ from("numObjectFixedPoleContrast", "numObjectLastStepFactor") do
     before, after = last(h.loss[h.stage .== "binary"]), last(h.loss[h.stage .== "boundary"])
     define("numObjectLastStepFactor", sig(before / after, 2))
 end
+
+function check_directions(g)
+    directions = (("two_pole", "eps_inf"), ("single_pole", "eps_inf"), ("single_pole", "sigma"),
+                  ("single_pole", "deps"), ("single_pole", "tau"))
+    steps = (1e-3, 5e-4, 1e-4, 1e-5)
+    length(g.solver) == length(directions) * length(steps) || error("incomplete gradient check grid")
+    for (solver, property) in directions
+        rows = findall((g.solver .== solver) .& (g.property .== property))
+        length(rows) == length(steps) && Set(g.relative_step[rows]) == Set(steps) ||
+            error("incomplete or repeated gradient steps for $solver $property")
+        allequal(g.ad_directional[rows]) &&
+            all(k -> agrees(g.relative_error[k], abs(g.ad_directional[k] - g.fd_directional[k]) /
+                                                 abs(g.fd_directional[k])), rows) &&
+            minimum(g.relative_error[rows]) < 1e-6 || error("invalid directional check for $solver $property")
+    end
+end
 # Best central difference per AD direction on the center shot (exp_gradient_checks.jl).
 from("numAdOnlyFdAgreement") do
     g = table(joinpath(DATA, "gradient_checks.csv"))
+    check_directions(g)
     cases = (("two_pole", "eps_inf"), ("single_pole", "deps"), ("single_pole", "tau"))
     best = map(cases) do (solver, property)
         errors = g.relative_error[(g.solver .== solver) .& (g.property .== property)]
-        length(errors) >= 2 || error("no gradient check of $property for the $solver solver")
         minimum(errors)
     end
     define("numAdOnlyFdAgreement", power(maximum(best)))
@@ -915,7 +1039,59 @@ function record_per_step(rows)
     y = [r.peak_memory_rise_bytes - r.restart_bytes for r in rows]
     return sum((x .- mean(x)) .* (y .- mean(y))) / sum(abs2, x .- mean(x))
 end
-ad3d() = table(joinpath(BENCH, "ad3d.csv"))
+
+# The schedule identifiers come from the experiment design. Additional methods
+# are valid, but dropping a slow schedule changes the slope and fastest time.
+const BLOCK_SCHEDULES = (4, 8, 13, 24, 48, 96)
+const SEGMENT_SCHEDULES = ((2, 34), (8, 64), (13, 91))
+const REQUIRED_3D = (
+    cylinder = ("forward", "hand_adjoint", "checkpointed", "two_level", "hand_adjoint_poles", "two_level_poles"),
+    cylinder_blocks = (("block_$b" for b in BLOCK_SCHEDULES)...,
+                       ("two_level_$(b)_$s" for (b, s) in SEGMENT_SCHEDULES)...),
+    extruded = ("forward", "hand_adjoint", "two_level"),
+    cylinder_together = ("forward_x5", "hand_adjoint_x5", "two_level_x5"))
+
+function check_scale(t, scale)
+    all(==(scale), t.scale) && allunique(t.method) &&
+        all(in(t.method), getproperty(REQUIRED_3D, Symbol(scale))) ||
+        error("incomplete, duplicate or mislabeled 3D methods for $scale")
+    if scale == "cylinder_blocks"
+        for k in eachindex(t.method)
+            b, s = t.block_size[k], t.segment_size[k]
+            isinteger(b) && isinteger(s) && b > 0 && s >= 0 &&
+                t.method[k] == (s == 0 ? "block_$(Int(b))" : "two_level_$(Int(b))_$(Int(s))") ||
+                error("3D schedule disagrees with its block and segment sizes")
+            # Checkpoint payload is subtracted before fitting the record slope.
+            n = cld(Int(t.nt[k]), Int(b))
+            per = s == 0 ? n : min(n, Int(s) ÷ Int(b))
+            per > 0 || error("invalid 3D segment length")
+            segments = cld(n, per)
+            t.nt[k] == 560 && t.restart_states[k] == segments + per - 2 &&
+                t.restart_bytes[k] == t.restart_states[k] * t.state_bytes[k] &&
+                t.replayed_steps[k] == ((segments - 1) * per + n - segments) * b ||
+                error("3D schedule disagrees with checkpoint or replay counts")
+        end
+    end
+    return t
+end
+
+# Compare every field, including the intentionally undefined (NaN) references.
+# A successful join from an earlier run cannot stand in for today's parts.
+function ad3d(bench=BENCH)
+    joined = table(joinpath(bench, "ad3d.csv"))
+    rows = keyed_rows(joined, r -> (r.scale, r.method), "joined 3D benchmark")
+    for name in keys(REQUIRED_3D)
+        part = check_scale(required_table(joinpath(bench, "ad3d_$name.csv")), String(name))
+        for k in eachindex(part.method)
+            key = (part.scale[k], part.method[k])
+            isequal(pop!(rows, key, nothing), at(part, k)) ||
+                error("joined 3D benchmark disagrees with $key")
+        end
+    end
+    isempty(rows) || error("joined 3D benchmark has rows absent from the parts")
+    return joined
+end
+
 "Rows of one scale of the 3D benchmark, by method."
 # The forward solve and the hand adjoint are timed in every process of a 3D table, next to the
 # method of the row (the hand adjoint of the _poles rows returns the pole gradients as well). Their
@@ -943,10 +1119,51 @@ end
 # The tables of the package before the AD step (commit 3dc07fc), measured on the same machine by the
 # benchmark script of the current package (run_benchmarks.sh with GPR_BENCH_SCRIPTS naming the current
 # examples and GPR_DATA=data/previous), which writes the paired-ratio columns.
-previous3d(scale) = table(joinpath(DATA, "previous", "bench", "ad3d_$scale.csv"))
-"Summary row and model table of one 3D inversion (scripts/exp_3d.jl)."
-inversion3d(label) = (only_row(table(joinpath(DATA, "inversion3d_$(label)_summary.csv"))),
-                      table(joinpath(DATA, "inversion3d_$(label)_model.csv")))
+function previous3d(scale)
+    path = joinpath(DATA, "previous", "bench", "ad3d_$scale.csv")
+    t = scale == "cylinder_blocks" ? required_table(path) : table(path)
+    return check_scale(t, scale)
+end
+
+# Check the full cylinder window, even when both comparison files lost the
+# same slice. The order of the voxels does not matter.
+function check_cylinder(s, m)
+    n = length(m.i)
+    n == s.parameters == 46 * 34 * 23 &&
+        allunique(zip(m.i, m.j, m.k)) && all(in(28:73), m.i) && all(in(24:57), m.j) && all(in(22:44), m.k) ||
+        error("incomplete, duplicate or different voxel coordinates in the 3D window")
+    all(isfinite, m.eps_est) && all(isfinite, m.eps_true) && all(isfinite, m.eps_host) &&
+        all(k -> m.x_m[k] == (m.i[k] - 0.5) * s.spacing_m &&
+                 m.y_m[k] == (m.j[k] - 0.5) * s.spacing_m &&
+                 m.depth_m[k] == (m.k[k] - 18 + 0.5) * s.spacing_m, eachindex(m.i)) ||
+        error("inconsistent 3D model coordinates or values")
+    inside = m.eps_true .!= m.eps_host
+    m.target == inside && count(inside) == s.target_voxels > 0 || error("inconsistent 3D target mask")
+    estimate, truth, background = m.eps_est[inside], m.eps_true[inside], m.eps_host[inside]
+    contrast = mean(truth .- background)
+    extreme = contrast > 0 ? maximum(estimate) : minimum(estimate)
+    agrees(s.rmse, window_rmse(m, :eps_est)) && agrees(s.target_mean, mean(estimate)) &&
+        s.target_extreme == extreme &&
+        agrees(s.contrast_recovery_pct, 100 * (mean(estimate .- background) / contrast)) ||
+        error("3D summary and model disagree")
+end
+
+function inversion3d(label, root=DATA)
+    stem = joinpath(root, "inversion3d_$label")
+    mode, weight, short = match(r"^(cuda|ad)_lambda([0-9.]+)(_50)?$", label).captures
+    cap = isnothing(short) ? 300 : 50
+    s = only_row(table(stem * "_summary.csv"))
+    check_cap(s, cap, label)
+    s.gradient == mode && s.lambda == parse(Float64, weight) && s.iterations == cap &&
+        (s.nx, s.ny, s.nz, s.steps, s.shots, s.traces_per_shot, s.spacing_m) == (100, 80, 64, 560, 5, 468, 0.01) ||
+        error("3D run does not match the requested mode, penalty, iterations or grid for $label")
+    h = required_table(stem * "_history.csv")
+    check_history(s, h, label)
+    last(h.reg_eps) == s.penalty_final || error("3D penalty disagrees with the history for $label")
+    m = required_table(stem * "_model.csv")
+    check_cylinder(s, m)
+    return s, m
+end
 from("numThreeDAdOverForward", "numThreeDHandOverForward", "numThreeDAdOverHand", "numThreeDAgreement", "numPoleGradientForward",
      "numPoleGradientAgreement", "numThreeDReps", "numThreeDBlock", "numThreeDRecordMB", "numThreeDWindowCells",
      "numThreeDSingleSweep", "numThreeDMemoryGB", "numThreeDAdIterMinutes", "numThreeDPreviousOverForward", "numThreeDPreviousReps", "numRecordStates",
@@ -971,7 +1188,7 @@ from("numThreeDAdOverForward", "numThreeDHandOverForward", "numThreeDAdOverHand"
     R = ad.record_bytes / ad.block_size
     R == 9 * 8 * ad.mask_voxels || error("the 3D record is not nine values per window cell and step")
     # Section 3.6 calls this grid that of the inversion: 100 x 80 x 64 cells, 560 steps, the same window.
-    s3, _ = inversion3d("cuda_lambda0.001")
+    s3 = only_row(table(joinpath(DATA, "inversion3d_cuda_lambda0.001_summary.csv")))
     (ad.nx, ad.ny, ad.nz, ad.nt) == (s3.nx, s3.ny, s3.nz, s3.steps) == (100, 80, 64, 560) && ad.mask_voxels == s3.parameters ||
         error("the 3D benchmark grid is not that of the 3D inversion; revise Section 3.6")
     define("numThreeDRecordMB", sig(R / 1e6, 2)); define("numThreeDWindowCells", count_text(ad.mask_voxels))
@@ -1170,8 +1387,7 @@ from("numThreeDAdIterations", "numThreeDAdHours", "numThreeDAdGpuMinutes", "numT
     define("numThreeDAdGpuMinutes", sig(g.wall_seconds / 60, 2))
     voxels(m) = Dict(zip(zip(m.i, m.j, m.k), m.eps_est))
     av, gv = voxels(a_model), voxels(g_model)
-    length(av) == length(a_model.i) && length(gv) == length(g_model.i) && keys(av) == keys(gv) ||
-        error("the 3D model tables contain duplicate or different voxel coordinates")
+    keys(av) == keys(gv) || error("the 3D model tables use different voxel coordinates")
     difference = maximum(abs(value - gv[position]) for (position, value) in av)
     define("numThreeDModelDifference", power(max(difference, 1e-16)))
     difference <= 1e-5 || error("the AD run no longer reproduces the GPU run; revise Section 3.7")

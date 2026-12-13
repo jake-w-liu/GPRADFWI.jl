@@ -1,0 +1,194 @@
+using Test
+
+# Load the production checks once. Use the complete published tables as inputs
+# and keep every modified fixture in memory or in a fresh temporary directory.
+generator = isempty(ARGS) ? joinpath(@__DIR__, "..", "numbers.jl") : abspath(only(ARGS))
+mktempdir() do out
+    withenv("GPR_PAPER" => out) do
+        include(generator)
+    end
+end
+
+subset(t, rows) = map(column -> column[rows], t)
+legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_reason))...)
+
+@testset "Complete experiment inputs" begin
+    @test isempty(MISSING)
+
+    @testset "Primary termination and history" begin
+        t = table(joinpath(DATA, "primary_summary.csv"))
+        ad = legacy(row(t, :gradient, "checkpointed_ad"))
+        hand = legacy(row(t, :gradient, "hand_adjoint"))
+        h = table(joinpath(DATA, "primary_history.csv"))
+        maps = table(joinpath(DATA, "primary_maps.csv"))
+        a = merge(ad, (; iteration_cap=300, stop_reason="line_search"))
+        b = merge(hand, (; iteration_cap=300, stop_reason="line_search"))
+        @test check_primary(a, b, h, maps) == (maps.in_window .== 1)
+        @test_throws "iteration sequence" check_primary(a, b, subset(h, 1:2), maps)
+        duplicate = deepcopy(h)
+        duplicate.iteration[2] = first(h.iteration)
+        @test_throws "iteration sequence" check_primary(a, b, duplicate, maps)
+        @test_throws "data history" check_primary(merge(a, (; data_final=a.data_initial)), b, h, maps)
+        @test_throws "loss history" check_primary(merge(a, (; loss_final=a.loss_initial)), b, h, maps)
+
+        # Even a prefix reconciled with its endpoints lacks termination evidence.
+        pct_change(v) = 100 * (1 - v[2] / v[1])
+        first_step = merge(ad, (; iterations=1, loss_final=h.total[2], data_final=h.data[2],
+                                 loss_reduction_pct=pct_change(h.total), data_reduction_pct=pct_change(h.data)))
+        @test_throws "require iteration_cap" check_primary(first_step, merge(hand, (; iterations=1)), subset(h, 1:2), maps)
+        @test_throws "require iteration_cap" check_primary(merge(ad, (; iteration_cap=300)), b, h, maps)
+        @test_throws "require iteration_cap" check_primary(merge(ad, (; stop_reason="line_search")), b, h, maps)
+        for reason in ("projected_gradient", "iteration_limit", "line_search_failed", "")
+            @test_throws "AD stop_reason" check_primary(merge(a, (; stop_reason=reason)), b, h, maps)
+        end
+        @test_throws "iteration_cap" check_primary(merge(a, (; iteration_cap=a.iterations)), b, h, maps)
+        @test_throws "iteration_cap" check_primary(a, merge(b, (; iteration_cap=b.iterations)), h, maps)
+        @test_throws "inconsistent stop_reason" check_primary(a, merge(b, (; stop_reason="iteration_limit")), h, maps)
+        @test_nowarn check_primary(a, merge(b, (; iterations=300, stop_reason="iteration_limit")), h, maps)
+        @test_nowarn check_primary(a, merge(b, (; stop_reason="projected_gradient")), h, maps)
+        small = deepcopy(h)
+        small.gradient_norm[end] = 1e-10 * first(small.gradient_norm)
+        @test_throws "projected gradient tolerance" check_primary(a, b, small, maps)
+        for values in (maps.eps_host, maps.eps_ad, maps.eps_hand), bound in (1.0, 25.0)
+            k = findfirst(==(1), maps.in_window)
+            saved = values[k]
+            values[k] = bound
+            @test_throws "endpoint" check_primary(a, b, h, maps)
+            values[k] = saved
+        end
+
+        @test_throws "require iteration_cap" check_primary(ad, hand, h, maps)
+        @test_throws "require iteration_cap" check_primary(a, hand, h, maps)
+        @test_throws "require iteration_cap" check_primary(ad, b, h, maps)
+    end
+
+    @testset "Cylinder summaries, models and histories" begin
+        label = "cuda_lambda0.001"
+        s, model = inversion3d(label)
+        control, early = inversion3d(label * "_50")
+        @test_throws "3D summary and model" check_cylinder(s, early)
+        @test_throws "3D summary and model" check_cylinder(control, model)
+        @test_throws "voxel coordinates" check_cylinder(s, subset(model, findall(<=(40), model.k)))
+        changed = deepcopy(model)
+        changed.target[1] = 1 - changed.target[1]
+        @test_throws "target mask" check_cylinder(s, changed)
+        @test_nowarn check_cap(merge(control, (; iteration_cap=50)), 50, label)
+        @test_throws "iteration_cap" check_cap(merge(control, (; iteration_cap=300)), 50, label)
+        mktempdir() do dir
+            stem = "inversion3d_$label"
+            summary = joinpath(dir, stem * "_summary.csv")
+            cp(joinpath(DATA, stem * "_50_summary.csv"), summary)
+            @test_throws "requested mode" inversion3d(label, dir)
+            cp(joinpath(DATA, stem * "_summary.csv"), summary; force=true)
+            @test_throws "missing supporting table" inversion3d(label, dir)
+            cp(joinpath(DATA, stem * "_50_history.csv"), joinpath(dir, stem * "_history.csv"))
+            @test_throws "iteration sequence" inversion3d(label, dir)
+        end
+    end
+
+    @testset "Acquisition, derivative directions and sweep grids" begin
+        g = table(joinpath(DATA, "gradient_checks.csv"))
+        @test_throws "gradient check grid" check_directions(subset(g, 1:18))
+        duplicate = deepcopy(g)
+        duplicate.relative_step[2] = duplicate.relative_step[1]
+        @test_throws "gradient steps" check_directions(duplicate)
+        bad = deepcopy(g)
+        bad.relative_error[end] = 0
+        @test_throws "directional check" check_directions(bad)
+        @test_nowarn check_directions(subset(g, reverse(eachindex(g.solver))))
+
+        geo = table(joinpath(DATA, "primary_geometry.csv"))
+        arrivals = table(joinpath(DATA, "interface_arrival.csv"))
+        @test_throws "interface acquisition" check_arrivals(subset(arrivals, 1:178), geo)
+        arrivals.receiver_x_m[2] = arrivals.receiver_x_m[1]
+        @test_throws "interface acquisition" check_arrivals(arrivals, geo)
+        arrivals = table(joinpath(DATA, "interface_arrival.csv"))
+        k = findfirst(==("true"), arrivals.nearest)
+        arrivals.nearest[k] = "false"
+        @test_throws "nearest receiver" check_arrivals(arrivals, geo)
+
+        for band in ("single_band", "dual_band")
+            sweep = table(joinpath(DATA, "crosstalk_$band.csv"))
+            @test_throws "cross-talk sweep" check_sweep(subset(sweep, [1, length(sweep.fraction)]), band)
+            @test_throws "cross-talk sweep" check_sweep(sweep, "other_band")
+            sweep.fraction[2] = sweep.fraction[1]
+            @test_throws "cross-talk sweep" check_sweep(sweep, band)
+        end
+    end
+
+    @testset "Noise rows and their collected copy" begin
+        mktempdir() do dir
+            folder = joinpath(dir, "noise_runs")
+            cp(joinpath(DATA, "noise_runs"), folder)
+            summary = joinpath(dir, "noise_summary.csv")
+            lines = readlines(joinpath(DATA, "noise_summary.csv"))
+            header = findfirst(!startswith('#'), lines)
+            reverse!(lines, header+1, length(lines))
+            write(summary, join(lines, '\n') * "\n")
+            @test length(noise_runs(dir)) == 60
+            write(summary, join([lines; last(lines)], '\n') * "\n")
+            @test_throws "duplicate key" noise_runs(dir)
+            write(summary, join(lines[1:end-1], '\n') * "\n")
+            @test_throws "noise summary disagrees" noise_runs(dir)
+            # Simulate one seed rerun before collection.
+            path = joinpath(folder, "noise_10dB_seed_1.csv")
+            seed = readlines(path)
+            column = findfirst(==("iterations"), split(seed[end-1], ','))
+            fields = String.(split(last(seed), ','))
+            fields[column] = "1"
+            seed[end] = join(fields, ',')
+            write(path, join(seed, '\n') * "\n")
+            write(summary, join(lines, '\n') * "\n")
+            @test_throws "noise summary disagrees" noise_runs(dir)
+            # Once the rows agree again, the recorded cap still has to be
+            # right. A matching summary is not evidence of a full campaign.
+            function campaign(cap)
+                open(summary, "w") do io
+                    header = "snr_db,seed,iterations,iteration_cap\n"
+                    print(io, header)
+                    for db in 10:10:60, seed in 1:10
+                        limit = (db, seed) == (10, 1) ? cap : 300
+                        line = "$db,$seed,$limit,$limit\n"
+                        write(joinpath(folder, "noise_$(db)dB_seed_$(seed).csv"), header * line)
+                        print(io, line)
+                    end
+                end
+            end
+            campaign(300)
+            @test length(noise_runs(dir)) == 60
+            campaign(1)
+            @test_throws "iteration_cap" noise_runs(dir)
+        end
+    end
+
+    @testset "Benchmark parts and the historical schedule" begin
+        sweep = previous3d("cylinder_blocks")
+        @test_throws "3D methods" check_scale(subset(sweep, 1:2), "cylinder_blocks")
+        @test_throws "3D methods" check_scale(subset(sweep, 1:length(sweep.method)-1), "cylinder_blocks")
+        invalid = deepcopy(sweep)
+        invalid.block_size[1] += 1
+        @test_throws "block and segment" check_scale(invalid, "cylinder_blocks")
+        sweep.restart_bytes[1] += 1
+        @test_throws "checkpoint or replay" check_scale(sweep, "cylinder_blocks")
+        mktempdir() do dir
+            for name in readdir(BENCH)
+                startswith(name, "ad3d") && endswith(name, ".csv") || continue
+                cp(joinpath(BENCH, name), joinpath(dir, name))
+            end
+            joined = joinpath(dir, "ad3d.csv")
+            lines = readlines(joined)
+            header = findfirst(!startswith('#'), lines)
+            reverse!(lines, header+1, length(lines))
+            write(joined, join(lines, '\n') * "\n")
+            @test ad3d(dir).method == reverse(ad3d().method)
+            write(joined, join([lines; last(lines)], '\n') * "\n")
+            @test_throws "duplicate key" ad3d(dir)
+            write(joined, join(lines, '\n') * "\n")
+            part = joinpath(dir, "ad3d_cylinder.csv")
+            lines = readlines(part)
+            header = findfirst(!startswith('#'), lines)
+            write(part, join(lines[1:header+1], '\n') * "\n")
+            @test_throws "3D methods" ad3d(dir)
+        end
+    end
+end

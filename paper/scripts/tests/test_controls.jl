@@ -30,7 +30,9 @@ end
         for dir in ("bench", "joint_runs", "previous")
             cp(joinpath(source,dir), joinpath(data,dir))
         end
-        cp(joinpath(source,"primary_summary.csv"), joinpath(data,"primary_summary.csv"))
+        for file in ("primary_summary.csv", "primary_history.csv", "primary_maps.csv")
+            cp(joinpath(source, file), joinpath(data, file))
+        end
         window = joinpath(data,"bench","window_cost_primary.csv")
         joint = joinpath(data,"joint_runs","joint_true_model_sigma.csv")
         for (file, prefix, column, value, reason) in (
@@ -63,7 +65,8 @@ end
         @test macros["numRatioHigh"] == "2.5"
         @test macros["numAdForwardHigh"] == "4.5"
         ad3d = joinpath(data,"bench","ad3d.csv")
-        original = read(ad3d)
+        extruded = joinpath(data, "bench", "ad3d_extruded.csv")
+        original, part = read(ad3d), read(extruded)
         # Independently count double-precision fields, compact CPML and stored steps.
         state = 8 * (9 * 200 * 170^2 + 80 * (170^2 + 2 * 200 * 170))
         record = 8 * 9 * 51 * 41^2
@@ -72,8 +75,11 @@ end
         @test parse(Float64,macros["numCheckpointIO"]) == round(2 * 5 * 4 * state / 1e9; digits=1)
         @test macros["numReplayCount"] == "1{,}276"
         change_column(ad3d,"extruded,two_level,","replayed_steps",1275)
+        @test_throws "joined 3D benchmark" generate_controls(data)
+        change_column(extruded,"extruded,two_level,","replayed_steps",1275)
         @test_throws "replay_steps_per_survey" generate_controls(data)
         write(ad3d,original)
+        write(extruded,part)
         loops = joinpath(data,"bench","loops_primary.csv")
         change_column(loops,"primary,regions,ad,200,170,1028,2091,7,1028,","paired_over_forward",8.9)
         @test_throws "speed-up does not follow" generate_controls(data)
@@ -101,14 +107,22 @@ end
         for entry in readdir(source)
             entry == "logs" || cp(joinpath(source, entry), joinpath(data, entry))
         end
+        # Swap two host-cell estimates so the map still matches its own
+        # summary while the paired comparison must detect the discrepancy.
+        ad_file = "inversion3d_ad_lambda0.001_50_model.csv"
+        rows = readlines(joinpath(data, ad_file))
+        estimate(i) = split(only(filter(startswith("$i,24,22,"), rows)), ',')[9]
+        swap = [(ad_file, ["i" => "$i", "j" => "24", "k" => "22"], "eps_est", estimate(j))
+                for (i,j) in ((28,29), (29,28))]
         cases = (
             ("the scaling changes the sign", [("joint_runs/joint_unscaled.csv", ["case" => "unscaled"], "est_sigma_contrast", -0.04)]),
             ("differ visibly", [("primary_summary.csv", ["gradient" => "hand_adjoint"], "max_abs_difference_from_ad", 0.5)]),
-            ("at 10 dB the RMSE", [("noise_runs/noise_10dB_seed_$(s).csv", ["seed" => "$s"], "rmse", 3.0) for s in 1:10]),
+            ("at 10 dB the RMSE", [(f, ["snr_db" => "10", "seed" => "$s"], "rmse", 3.0)
+                for s in 1:10 for f in ("noise_runs/noise_10dB_seed_$(s).csv", "noise_summary.csv")]),
             ("wrong sign of contrast", [("physics_eps_inf.csv", ["model" => "eps_inf"], "contrast_recovery_pct", 27.0)]),
             ("freeing the pole", [("dispersive_joint/primary_common_support_fixed_poles_metrics.csv", ["case" => "common_support_fixed_poles"], "est_sigma_contrast_Spm", -0.006)]),
             ("not too shallow", [("background_summary.csv", ["case" => "estimated_host"], "interface_depth_m", 0.62)]),
-            ("reproduces the GPU run", [("inversion3d_ad_lambda0.001_50_model.csv", ["i" => "28", "j" => "24", "k" => "22"], "eps_est", 4.5)]),
+            ("reproduces the GPU run", swap),
             ("failed line search", [("primary_summary.csv", ["gradient" => "checkpointed_ad"], "iterations", 300)]),
             ("weaker and deeper", [("twopole_one_pole_maps.csv", ["i" => "100", "j" => "86"], "eps_est", 99.0)]),
             ("does not recover the conductivity", [("dispersive_joint/primary_four_material_metrics.csv", ["case" => "four_material"], "est_sigma_contrast_Spm", 0.002)]),
@@ -135,6 +149,7 @@ end
             end
         end
         # With every table restored, the generator builds again.
-        @test generate_controls(data)["numPrimaryIterations"] == "179"
+        history = filter(l -> !startswith(l, '#'), readlines(joinpath(data, "primary_history.csv")))
+        @test generate_controls(data)["numPrimaryIterations"] == first(split(last(history), ','))
     end
 end
