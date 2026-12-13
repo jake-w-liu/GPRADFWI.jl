@@ -682,6 +682,17 @@ from("numJointContrastLong", "numJointUnscaled", "numJointScaledMatched", "numJo
     all(>(0), scaled) || error("the conductivity contrast is not positive for every penalty weight: $scaled")
     define("numJointScaledLow", signed(minimum(scaled), 2)); define("numJointScaledHigh", signed(maximum(scaled), 2))
 end
+# Matching aggregate contrast and RMSE do not identify a fixed image.
+function check_fixed_image(control, source)
+    function image(m)
+        length(m.i) == 51 * 41 && all(in(75:125), m.i) && all(in(85:125), m.j) &&
+            allunique(zip(m.i, m.j)) && all(isfinite, m.eps_est) ||
+            error("invalid fixed-image window")
+        return Dict(zip(zip(m.i, m.j), m.eps_est))
+    end
+    image(control) == image(source) || error("fixed permittivity differs from the joint image")
+end
+
 # Section 3.5: the residual of the smoothed image of eps_inf causes the drift. The control of the
 # true eps_inf changes two things, the values of eps_inf and their removal from the unknowns; the
 # image control removes eps_inf from the unknowns at the image of the joint run with the true pole
@@ -699,6 +710,8 @@ from("numDriftImageEps") do
         image.sigma_scale == true_pole.sigma_scale == sigma_only.sigma_scale &&
         image.est_eps_contrast == true_pole.est_eps_contrast && image.eps_rmse == true_pole.eps_rmse ||
         error("the image control must fix eps_inf at the image of the joint run with the true pole, with its settings; revise Section 3.5")
+    check_fixed_image(required_table(joinpath(DATA, "joint_runs", "joint_image_eps_sigma_maps.csv")),
+                      required_table(joinpath(DATA, "joint_runs", "joint_true_poles_lambda0_maps.csv")))
     truth = target.sigma - host.sigma
     isapprox(image.true_sigma_contrast, truth) || error("the image control has another true conductivity contrast")
     image.est_sigma_contrast >= true_pole.est_sigma_contrast > 0 > truth ||

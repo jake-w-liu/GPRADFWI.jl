@@ -166,6 +166,19 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         end
     end
 
+    @testset "The fixed image agrees at each cell" begin
+        joint = table(joinpath(DATA, "joint_runs", "joint_true_poles_lambda0_maps.csv"))
+        control = table(joinpath(DATA, "joint_runs", "joint_image_eps_sigma_maps.csv"))
+        @test_nowarn check_fixed_image(subset(control, reverse(eachindex(control.i))), joint)
+        @test_throws "window" check_fixed_image(subset(control, 2:length(control.i)), joint)
+        # Exchange two host estimates. This preserves the two summary statistics.
+        k = findfirst(==(4), control.eps_true)
+        j = findfirst(i -> control.eps_true[i] == 4 && control.eps_est[i] != control.eps_est[k],
+                      eachindex(control.i))
+        control.eps_est[k], control.eps_est[j] = control.eps_est[j], control.eps_est[k]
+        @test_throws "differs from the joint image" check_fixed_image(control, joint)
+    end
+
     @testset "Noise rows and their collected copy" begin
         mktempdir() do dir
             folder = joinpath(dir, "noise_runs")
