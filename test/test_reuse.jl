@@ -277,6 +277,30 @@ end
     @test saved >= schedule.checkpoints*schedule.state_bytes
 end
 
+@testset "A reused 2D forward workspace starts at rest" begin
+    c = create_config(nx=30, ny=26, dx=0.01, fc=600e6, npml=4, nt=21,
+                      src_ix=8, src_iy=7, rx_ix_list=[3,8], rx_iy=7)
+    scratch = Any[]
+    workspace() = GPRADFWI._ad_workspace(c,scratch)
+    state, cp = workspace()
+    foreach(a -> fill!(a, 1.0), state)
+    @test workspace() === (state,cp)
+    @test all(iszero,state)
+    @test warmed_bytes(workspace) < sizeof(state.Ez)
+    e,d,t,s = map(v -> fill(v,c.nx,c.ny), (4.0,1.2,0.25e-9,0.003))
+    mask = falses(size(e))
+    mask[2:10,3:9] .= true
+    # Equal shapes alone do not imply equal CPML profiles.
+    other = FDTDConfig(c.nx,c.ny,c.dx,c.dy,0.8c.dt,c.nt,c.cpml,c.source,c.rx_ix,c.rx_iy)
+    changed = FDTDConfig(c.nx,c.ny,c.dx,c.dy,c.dt,c.nt,CPMLParams(npml=4,order=2),
+                         c.source,c.rx_ix,c.rx_iy)
+    for shot in (c, other, c, changed, c), block_size in (4,c.nt)
+        args = (e[mask],shot,zeros(shot.nt,2),ones(shot.nt),e,d,t,s,mask)
+        @test checkpointed_gradient(args...;block_size,scratch) ==
+              checkpointed_gradient(args...;block_size)
+    end
+end
+
 @testset "A 2D scratch serves one call at a time" begin
     G = GPRADFWI
     cfg = create_config(nx=24, ny=20, dx=0.01, fc=600e6, npml=2, src_ix=12, src_iy=10,

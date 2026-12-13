@@ -82,9 +82,17 @@ end
 # Keep time-independent stretching profiles separate from restartable wavefields.
 # Copying the latter saves exactly the four bulk fields and eight CPML strips.
 function _wave_workspace(config, polarization_shape=(config.nx, config.ny))
-    cp = init_cpml(config)
+    return _wave_arrays(_wave_storage(config, polarization_shape))
+end
+
+function _wave_storage(config, polarization_shape)
     nx, ny = config.nx, config.ny
-    state = (; Ez=zeros(nx, ny), Hx=zeros(nx, ny), Hy=zeros(nx, ny), Pz=zeros(polarization_shape),
+    return init_cpml(config), zeros(nx, ny), zeros(nx, ny), zeros(nx, ny), zeros(polarization_shape)
+end
+
+function _wave_arrays(storage)
+    cp, Ez, Hx, Hy, Pz = storage
+    state = (; Ez, Hx, Hy, Pz,
              cp.psi_ezx_x1, cp.psi_ezx_x2, cp.psi_hyx_x1, cp.psi_hyx_x2,
              cp.psi_ezy_y1, cp.psi_ezy_y2, cp.psi_hxy_y1, cp.psi_hxy_y2)
     profiles = (; cp.be_x, cp.ce_x, cp.bh_x, cp.ch_x, cp.kappa_ex, cp.kappa_hx,

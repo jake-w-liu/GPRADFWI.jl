@@ -140,8 +140,8 @@ misfit and a few values per step, and every other value is read again. See
 [`checkpoint_schedule`](@ref)
 for the default block length and the byte counts; `block_size = config.nt`
 sweeps all steps in one block, which saves one forward solve.
-An initially empty `scratch::Vector{Any}` keeps the restart, record and shadow
-arrays for the next call. The inversion drivers share one between the shots of a survey,
+An initially empty `scratch::Vector{Any}` keeps the wave workspace, restart,
+record and shadow arrays for the next call. The inversion drivers share one between the shots of a survey,
 which they run one after another: a scratch serves one call at a time, and a call refuses
 one that another call holds. An `nt × nreceiver` matrix `traces` receives the receiver
 traces of the forward part, equal to those of `run_forward!` bit for bit.
@@ -164,7 +164,7 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
         dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
         material = (; dc.ca, dc.cb, dc.cp)
         polarization = (; dc.c1, dc.c2)
-        state, profiles = _wave_workspace(config)
+        state, profiles = _ad_workspace(config, scratch)
         reverse_result = _ad_sweep(state, material, polarization, profiles, config, waveform, obs,
                                    mask, schedule, scratch; traces)
         (e,d,t,s),active,bars = _pullback_inputs(mask,(eps_bg,deps,tau,sigma_bg),reverse_result.dmaterial)
@@ -191,6 +191,28 @@ function _validate_traces(traces, config, inputs...)
     any(a -> Base.mightalias(traces, a), inputs) &&
         throw(ArgumentError("traces must not share storage with the gradient inputs"))
     return nothing
+end
+
+# Slots 1:6 hold the shadows, fixed maps, row buffers and record. Slot 7
+# holds the forward state and CPML profiles. A shot may change its source,
+# receivers and duration without changing the profiles. The fields, including
+# all eight CPML memories, must start at zero even after an interrupted shot.
+function _ad_workspace(c, scratch, shape::NTuple{N,Int}=(c.nx, c.ny)) where N
+    isnothing(scratch) && return _wave_workspace(c, shape)
+    key = (shape, c.dx, c.dy, c.dt, c.cpml, get_zero_subnormals())
+    while length(scratch) < 7
+        push!(scratch, nothing)
+    end
+    saved = scratch[7]
+    Storage = Tuple{CPMLData,Matrix{Float64},Matrix{Float64},Matrix{Float64},Array{Float64,N}}
+    if saved isa Tuple{typeof(key),Storage} && first(saved) === key
+        state, profiles = _wave_arrays(last(saved))
+        foreach(a -> fill!(a, 0.0), state)
+        return state, profiles
+    end
+    storage = _wave_storage(c, shape)
+    scratch[7] = (key, storage)
+    return _wave_arrays(storage)
 end
 
 # Entry `k` of the storage that an inversion driver keeps between the

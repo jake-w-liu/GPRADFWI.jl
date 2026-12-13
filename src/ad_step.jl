@@ -813,7 +813,7 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
             if b == length(checkpoints)
                 checkpoints[b] = state
             else
-                checkpoints[b] = _reuse!(scratch, b + 6, state)
+                checkpoints[b] = _reuse!(scratch, b + 7, state)
                 _copy_arrays!(checkpoints[b], state)
             end
         end
@@ -832,7 +832,8 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     seed_scale = ldexp(1.0, shift)
     for b in schedule.nblocks:-1:1
         start = if b == 1
-            foreach(a -> fill!(a, 0.0), state)
+            # A one-block sweep still has its zero initial state.
+            isempty(checkpoints) || foreach(a -> fill!(a, 0.0), state)
             state
         else
             checkpoints[b - 1]

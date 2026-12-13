@@ -55,7 +55,7 @@ function debye_gradient(config::FDTDConfig, observed::Matrix{Float64}, waveform:
         dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
         # All five coefficients are differentiated in the window (kind :poles).
         coefficients = (; dc.ca, dc.cb, dc.cp, dc.c1, dc.c2)
-        state, profiles = _wave_workspace(config)
+        state, profiles = _ad_workspace(config, scratch)
         blocks = _ad_sweep(state, coefficients, nothing, profiles, config, waveform, observed, mask,
                            schedule, scratch; kind=Val(:poles))
         (e,d,t,s),active,bars = _pullback_inputs(mask,(eps_inf,deps,tau,sigma),blocks.dmaterial)
