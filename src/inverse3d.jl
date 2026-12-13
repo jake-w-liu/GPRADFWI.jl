@@ -837,6 +837,14 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
           strengths=_r3_pole_gradient(grad.de,sens.strength_shift,np_grad),
           relaxation_times=_r3_pole_gradient(grad.tau,sens.time_shift,np_grad))
     else
+        if T === Float32
+            copyto!(gradient_view.eps_inf,grad.e)
+            copyto!(gradient_view.sigma,grad.s)
+            for p in 1:np_grad
+                @views gradient_view.strengths[p] .= ldexp.(Float64.(grad.de[:,p]),sens.strength_shift[:,p])
+                @views gradient_view.relaxation_times[p] .= ldexp.(Float64.(grad.tau[:,p]),sens.time_shift[:,p])
+            end
+        end
         gradient_view
     end
     _r3_rescale_gradient!(gradient,weight,shift)
@@ -1120,11 +1128,14 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     shared = _r3_shared_workspace(grid,bk,length(initial.strengths),precision,adjoint_cells,np_fit,
                                   Val(isnothing(backend)))
     # The survey sums each gradient before the next transpose resets its
-    # buffers. A Float64 host survey needs neither a copy nor pole shifts.
-    gradient_view = if adjoint_cells>0 && precision===Float64 && bk isa KA.CPU
+    # buffers. Reuse the host arrays directly for Float64, and a single
+    # set of Float64 conversion buffers for the scaled Float32 derivatives.
+    gradient_view = if adjoint_cells>0 && bk isa KA.CPU
         grad = shared.transpose.grad
+        storage(a) = precision===Float64 ? a : similar(a,Float64)
         columns(a) = ntuple(p -> view(a,:,p),np_fit)
-        (;eps_inf=grad.e,sigma=grad.s,strengths=columns(grad.de),relaxation_times=columns(grad.tau))
+        (;eps_inf=storage(grad.e),sigma=storage(grad.s),
+          strengths=columns(storage(grad.de)),relaxation_times=columns(storage(grad.tau)))
     end
     kept_bytes = sum(weights[k]>0 ? _r3_shot_buffer_bytes(bk,precision,adjoint_cells,np_fit,
                      length(waveforms[k]),length(plans[k].observed)) : 0 for k in 1:ns)

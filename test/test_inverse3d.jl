@@ -325,6 +325,34 @@ end
     @test bytes(5)-bytes(1) < sizeof(one.gradient)
 end
 
+@testset "Float32 material surveys reuse the converted shot gradient" begin
+    grid = YeeGrid3D(14,12,10;spacing=.01,npml=2)
+    mask = trues(size(grid))
+    model = DebyeModel3D(4.,.006;strengths=(.7,1.2),relaxation_times=(1.3e-10,2.1e-10))
+    p = YeePoint3D(2,3,4,:Ez)
+    rx = [p,YeePoint3D(3,3,4,:Hy)]
+    w = [1e-6,-3e-7,0.]
+    y = fill(.002,3,2)
+    weights = [.5,2.,0.,.25,1.,.125]
+    solve(n,budget) = run_fwi3d(grid,model,fill(p,n),rx,fill(w,n),fill(y,n),mask;
+        shot_weights=weights[1:n],param_type=:material,precision=Float32,
+        keep_forward_bytes=budget,max_iter=0,verbose=false)
+    single, many = solve(1,0), solve(6,0)
+    # Exact binary weights. Check every parameter separately since tau
+    # derivatives have a much larger numerical scale.
+    for j in 1:6
+        ref = single.gradient[j:6:end]
+        @test !iszero(ref)
+        @test many.gradient[j:6:end] ≈ (sum(weights)/weights[1])*ref rtol=8eps(Float64)
+    end
+    @test many.gradient == solve(6,typemax(Int)).gradient
+    # Four extra active shots with one tape require no new gradient payload.
+    bytes(n) = @allocated solve(n,0)
+    bytes(1)
+    bytes(6)
+    @test bytes(6)-bytes(1) < 2sizeof(single.gradient)
+end
+
 @testset "Native hand sweeps share the electric CPML strips" begin
     for width in ((0,0,0),(0,2,1),(4,3,5)), T in (Float32,Float64)
         g = YeeGrid3D(9,7,11;spacing=(.01,.013,.018),npml=width)
