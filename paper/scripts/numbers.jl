@@ -802,6 +802,35 @@ from("numSignChangeOne", "numSignChangeTwo", "numSweepFullOne", "numSweepFullTwo
     all(abs.(two.fit_sigma_contrast .- truth) .>= abs.(one.fit_sigma_contrast .- truth) .- 1e-6) && last(one.fit_sigma_contrast) > 0 ||
         error("the second band reduces the conductivity error; revise Section 3.5")
 end
+# The fitted object and the true target can have different outlines.
+# Recompute the metrics over the true disk, including any missed cells.
+function check_object_map(m, model)
+    length(model.x) == m.eligible_cells == 51 * 41 && allunique(zip(model.x, model.y)) &&
+        all(in(75:125), model.x) && all(in(85:125), model.y) ||
+        error("incomplete or repeated primary object cells")
+    target = (model.x .- 100).^2 .+ (model.y .- 105).^2 .<= 100
+    count(target) == m.true_target_cells && model.true_support == string.(target) &&
+        all(in(("true", "false")), model.estimated_support) ||
+        error("invalid primary object support")
+    fitted = model.estimated_support .== "true"
+    agrees(m.support_iou, count(fitted .& target) / count(fitted .| target)) &&
+        agrees(m.est_target_eps, mean(model.eps[target])) &&
+        agrees(m.est_target_deps, mean(model.deps[target])) &&
+        agrees(m.est_target_tau_ns, 1e9 * mean(model.tau_s[target])) &&
+        agrees(m.est_target_sigma_Spm, mean(model.sigma_Spm[target])) &&
+        agrees(m.est_sigma_contrast_Spm, mean(model.sigma_Spm[target]) - mean(model.sigma_Spm[.!target])) ||
+        error("primary object metrics and model disagree")
+    return fitted
+end
+
+function check_object_history(free, h, profile)
+    unique(h.stage) == ["smooth", "binary", "boundary"] || error("unexpected stages in the history of the object fit")
+    # The profile stores the optimizer loss and a separate native three-band score.
+    last(h.stage) == "boundary" && last(h.loss) == profile.free_loss &&
+        agrees(profile.free_loss_native, 1.5 * free.fitted_band_train_relative^2) ||
+        error("the object history, profile and training score disagree")
+end
+
 from("numObjectSigmaContrast", "numObjectEps", "numObjectStrength", "numObjectTau", "numObjectHeldout", "numObjectHeldoutLow",
      "numObjectHeldoutHigh", "numObjectSigmaContrastNoise") do
     metric(case) = only_row(table(joinpath(DATA, "dispersive_joint", "primary_$(case)_metrics.csv")))
@@ -810,15 +839,19 @@ from("numObjectSigmaContrast", "numObjectEps", "numObjectStrength", "numObjectTa
     m.est_sigma_contrast_Spm * m.true_sigma_contrast_Spm > 0 && abs(m.est_sigma_contrast_Spm / m.true_sigma_contrast_Spm - 1) <= 0.2 ||
         error("the free object fit does not recover the conductivity contrast; revise Section 3.5")
     # The material values that the fit returns: the object is uniform inside its fitted outline.
-    model = table(joinpath(DATA, "dispersive_joint", "primary_four_material_model.csv"))
-    fitted = model.estimated_support .== "true"
+    noisy = metric("four_material_noise")
+    m.scene == noisy.scene == "primary" && m.case == "four_material" && m.train_snr_db == Inf &&
+        noisy.case == "four_material_noise" && noisy.train_snr_db == 30 ||
+        error("mislabeled clean or noisy primary object metrics")
+    model = required_table(joinpath(DATA, "dispersive_joint", "primary_four_material_model.csv"))
+    fitted = check_object_map(m, model)
     value(key) = (v = unique(getproperty(model, key)[fitted]); length(v) == 1 ? only(v) : error("the fitted object is not uniform in $key"))
     define("numObjectEps", fixed(value(:eps), 1)); define("numObjectStrength", fixed(value(:deps), 1))
     define("numObjectTau", fixed(1e9 * value(:tau_s), 2)); define("numObjectHeldout", sig(100 * m.heldout_clean_relative, 1))
     # The held-out error of each band: the lowest and the highest of the three.
     bands = (m.heldout_low_relative, m.heldout_nominal_relative, m.heldout_high_relative)
     define("numObjectHeldoutLow", sig(100 * minimum(bands), 1)); define("numObjectHeldoutHigh", sig_up(100 * maximum(bands), 1))
-    define("numObjectSigmaContrastNoise", "\$" * fixed(1e3 * metric("four_material_noise").est_sigma_contrast_Spm, 2) * "\$")
+    define("numObjectSigmaContrastNoise", "\$" * fixed(1e3 * noisy.est_sigma_contrast_Spm, 2) * "\$")
 end
 # The same fit with the pole of the target fixed at that of the host, and the last stage of the free fit,
 # which moves outline cells ranked by the AD gradient with respect to the four properties.
@@ -831,8 +864,9 @@ from("numObjectFixedPoleContrast", "numObjectLastStepFactor") do
     define("numObjectFixedPoleContrast", signed(1e3 * control.est_sigma_contrast_Spm, 2))
     control.est_sigma_contrast_Spm * free.true_sigma_contrast_Spm < 0 < free.est_sigma_contrast_Spm * free.true_sigma_contrast_Spm ||
         error("freeing the pole no longer changes the sign of the conductivity contrast; revise the Discussion")
-    h = table(joinpath(DATA, "dispersive_joint", "primary_four_material_history.csv"))
-    unique(h.stage) == ["smooth", "binary", "boundary"] || error("unexpected stages in the history of the object fit")
+    h = required_table(joinpath(DATA, "dispersive_joint", "primary_four_material_history.csv"))
+    profile = only_row(required_table(joinpath(DATA, "dispersive_joint", "primary_four_material_profile.csv")))
+    check_object_history(free, h, profile)
     before, after = last(h.loss[h.stage .== "binary"]), last(h.loss[h.stage .== "boundary"])
     define("numObjectLastStepFactor", sig(before / after, 2))
 end

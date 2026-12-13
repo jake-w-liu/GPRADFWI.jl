@@ -196,6 +196,24 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         end
     end
 
+    @testset "The object fit uses one model, profile and final training step" begin
+        object(name) = table(joinpath(DATA, "dispersive_joint", "primary_$name.csv"))
+        m = only_row(object("four_material_metrics"))
+        model = object("four_material_model")
+        profile = only_row(object("four_material_profile"))
+        h = object("four_material_history")
+        @test check_object_map(m, model) == (model.estimated_support .== "true")
+        @test_nowarn check_object_map(m, subset(model, reverse(eachindex(model.x))))
+        @test_throws "metrics and model" check_object_map(m, object("common_support_fixed_poles_model"))
+        @test_throws "metrics and model" check_object_map(m, object("four_material_noise_model"))
+        @test_throws "metrics and model" check_object_map(m, merge(model, (; tau_s=model.tau_s .* 1e9)))
+        @test_throws "object cells" check_object_map(m, subset(model, 2:length(model.x)))
+        @test_nowarn check_object_history(m, h, profile)
+        k = findfirst(==("boundary"), h.stage)
+        @test_throws "history, profile" check_object_history(m, subset(h, 1:k), profile)
+        @test_throws "history, profile" check_object_history(m, h, merge(profile, (; free_loss_native=profile.profile_loss_native)))
+    end
+
     @testset "The fixed image agrees at each cell" begin
         joint = table(joinpath(DATA, "joint_runs", "joint_true_poles_lambda0_maps.csv"))
         control = table(joinpath(DATA, "joint_runs", "joint_image_eps_sigma_maps.csv"))
