@@ -466,7 +466,8 @@ _device_grid_key(c) = (c.nx,c.ny,c.dx,c.dy,c.dt,c.nt,c.cpml)
 function _device_shot_groups(configs)
     groups = Vector{Vector{Int}}()
     group_index = Dict{typeof(_device_grid_key(first(configs))),Int}()
-    for s in eachindex(configs)
+    # Views can have Cartesian indices. Group IDs and output slots are linear.
+    for s in 1:length(configs)
         slot = get!(group_index, _device_grid_key(configs[s])) do
             push!(groups, Int[])
             length(groups)
@@ -512,7 +513,7 @@ function _forward_survey(configs, waves, eps_inf, physics, sigma, forward, deps,
             throw(ArgumentError("batched or Float32 propagation requires a kernel backend"))
         length(configs) == 1 && return [forward(first(configs),eps_inf,physics...,sigma,first(waves))]
     end
-    for k in eachindex(configs)
+    for k in 1:length(configs)
         _validate_forward_inputs(configs[k],eps_inf,deps,tau,sigma,waves[k])
     end
     gathers = Vector{Matrix{Float64}}(undef,length(configs))
@@ -556,7 +557,7 @@ function _device_survey(backend, x, configs, observations, waveforms, eps_bg, ph
         throw(DimensionMismatch("configs, observations and waveforms must have equal lengths"))
     isempty(configs) && throw(ArgumentError("at least one shot is required"))
     Base.require_one_based_indexing(configs, observations, waveforms)
-    for s in eachindex(configs)
+    for s in 1:length(configs)
         c = configs[s]
         _validate_objective_inputs(x,c,observations[s],waveforms[s],eps_bg,deps,tau,sigma_bg,mask,kind)
     end

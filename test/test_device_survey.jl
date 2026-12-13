@@ -1,6 +1,28 @@
 using Test, LinearAlgebra, GPRADFWI
 import KernelAbstractions as KA
 
+@testset "Cartesian-indexed shot views keep linear survey order" begin
+    c = create_config(nx=7,ny=6,dx=.01,fc=5e8,npml=1,nt=4,
+                      src_ix=3,src_iy=3,rx_iy=3,rx_ix_list=[3,4,3])
+    shots = view(fill(c,2,2),[2,1],:)
+    w = reshape([[Float64(k),0.,0.,0.] for k in 1:4],2,2)
+    waves = view(w,[2,1],:)
+    e = fill(4.,7,6)
+    z = zero(e)
+    mask = falses(size(e))
+    mask[3,3] = true
+    for backend in (nothing, GPRADFWI.KA.CPU())
+        opts = (;backend,batch_size=isnothing(backend) ? 1 : 3)
+        direct = run_forward_survey(vec(collect(shots)),vec(collect(waves)),e,z,z,z;opts...)
+        @test run_forward_survey(shots,waves,e,z,z,z;opts...) == direct
+        @test run_forward_survey(shots,vec(collect(waves)),e,z,z,z;opts...) == direct
+        if !isnothing(backend)
+            shot = device_survey(backend,[4.],shots,direct,waves,e,z,z,z,mask,:eps_inf;batch_size=3)
+            @test iszero(shot.misfit) && iszero(shot.gradient)
+        end
+    end
+end
+
 function test_device_survey(backend; precisions=(Float64, Float32))
     @testset "Batched survey on $(typeof(backend))" begin
         default_type = KA.supports_float64(backend) ? Float64 : Float32
