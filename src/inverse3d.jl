@@ -845,6 +845,31 @@ function gradient3d(grid::YeeGrid3D,model::DebyeModel3D,source::YeePoint3D,recei
     return (;result.misfit,result.gradient,result.stats)
 end
 
+# Project the permittivity step onto the same stability constraint as the
+# forward solve. Rejecting the entire trial when one voxel is on the CFL
+# limit would prevent the other coordinates from moving.
+function _r3_cfl_bounds!(lower,initial,grid,cells,stride)
+    required = (grid.dt*hypot(inv.(grid.spacing)...)/sqrt(eps0*mu0))^2
+    required <= first(lower) && return lower
+    dims = size(grid)
+    indices = CartesianIndices(dims)
+    for (k,cell) in enumerate(cells)
+        i,j,l = Tuple(indices[cell])
+        (_yee3_eactive(Val(1),i,j,l,dims) || _yee3_eactive(Val(2),i,j,l,dims) ||
+         _yee3_eactive(Val(3),i,j,l,dims)) || continue
+        floor = required
+        for p in eachindex(initial.strengths)
+            if iszero(_yee3_sample(initial.relaxation_times[p],cell))
+                floor -= _yee3_sample(initial.strengths[p],cell)
+            end
+        end
+        # Rounding at the limit must not exclude the validated initial model.
+        slot = (k-1)*stride+1
+        lower[slot] = max(lower[slot],min(floor,_yee3_sample(initial.eps_inf,cell)))
+    end
+    return lower
+end
+
 function _r3_edges(grid,mask,cells)
     lookup=zeros(Int,size(mask))
     lookup[cells]=eachindex(cells)
@@ -908,6 +933,8 @@ electric-field (V/m) or magnetic-field (A/m) units.
 Bounded L-BFGS fits `:eps_inf`, `:sigma` or interleaved `:both` under
 `lower_bound/upper_bound` (default 1 and 25) and `lower_bound_sigma/upper_bound_sigma`
 (default 0 and 0.1 S/m), for at most `max_iter` accepted updates (default 30).
+The time step imposes a further lower bound on permittivity at updated edges
+through the material CFL limit, including fixed instantaneous poles.
 `eps_scale` and `sigma_scale` (default 1 and 0.005 S/m) set physical parameter step units. Optional
 `lambda` and `lambda_sigma` penalize the squared spatial gradients of the
 respective maps, integrated over neighboring selected voxels with the physical
@@ -1013,6 +1040,7 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
         return repeat([Float64(values[i]) for i in selected],length(cells))
     end
     lower = expand_options(lower_bound,lower_bound_sigma,ds.lower,ts.lower)
+    param_type === :sigma || _r3_cfl_bounds!(lower,initial,grid,cells,stride)
     upper = expand_options(upper_bound,upper_bound_sigma,ds.upper,ts.upper)
     scales = expand_options(eps_scale,sigma_scale,ds.scale,ts.scale)
     penalties = _r3_channels(lambda,lambda_sigma,ds.weight,ts.weight)

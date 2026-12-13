@@ -1,6 +1,28 @@
 using Test, LinearAlgebra, GPRADFWI
 import KernelAbstractions as KA
 
+@testset "3D stability bounds leave other voxels free" begin
+    h = .01
+    grid = YeeGrid3D(5,5,5;spacing=h,dt=2sqrt(eps0*mu0)/hypot(1/h,1/h,1/h))
+    points = [YeePoint3D(i,3,3,:Ey) for i in (2,3)]
+    rx = [[p] for p in points]
+    waves = fill([1e-6],2)
+    mask = falses(size(grid)); mask[2:3,3,3] .= true
+    for instant in (0.,1.)
+        model = iszero(instant) ? DebyeModel3D(4.,0.) :
+                DebyeModel3D(4. - instant,0.;strengths=instant,relaxation_times=0.)
+        obs = forward3d_survey(grid,model,points,rx,waves)
+        obs[1] .*= 1.2
+        obs[2] .*= 0.8
+        # Each first sample is proportional to 1/(eps_inf + instant).
+        # CFL clips 4/1.2 to 4. The other voxel is free to reach 4/0.8.
+        fit = run_fwi3d(grid,model,points,rx,waves,obs,mask;max_iter=10,verbose=false)
+        @test fit.x[1] ≈ 4-instant rtol=8eps(Float64)
+        @test fit.x[2] ≈ 5-instant rtol=1e-8  # Iterative minimization of two scalar residuals.
+        @test last(fit.loss_history) ≈ first(fit.loss_history)/2 rtol=1e-12
+    end
+end
+
 function inverse3d_fixture()
     grid=YeeGrid3D(11,10,9;spacing=(.013,.016,.011),npml=(3,2,2),alpha_max=.004)
     n=size(grid)
