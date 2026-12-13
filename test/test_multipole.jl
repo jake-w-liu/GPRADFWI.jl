@@ -66,6 +66,38 @@ const MP = GPRADFWI
         end
     end
 
+    @testset "Exact phases retain the side of Nyquist and whole radians" begin
+        # The rational product lies just below pi. The large integer product
+        # changes by several radians if rounded before argument reduction.
+        for (omega,dt) in ((10_000_000_000,122925461//391283895000000000),
+                           (2^53+1,3), (2^53+1,3.), (3.,2^53+1))
+            tau = 2.0 * Float64(dt)
+            h = BigFloat(dt)
+            a = (big(tau)-h/2)/(big(tau)+h/2)
+            z = cis(BigFloat(omega)*h)
+            expected = ComplexF64(2*(1-a)*z/(z-a))
+            actual = discrete_debye_susceptibility([2.], [tau], omega, dt)
+            @test actual ≈ expected rtol=8eps() # rounded ADE coefficients and complex division
+            @test imag(actual) < 0
+        end
+    end
+
+    @testset "Wide phase products before argument reduction" begin
+        for (omega,dt) in ((big(2)^320+1,3), (2.0^53+2.,3.1), (2.0^53+2.,3.), (1e250,4e100))
+            tau = 2 * Float64(dt)
+            expected = setprecision(BigFloat, 2048) do
+                h = BigFloat(dt)
+                a = (big(tau)-h/2)/(big(tau)+h/2)
+                z = cis(BigFloat(omega)*h)
+                ComplexF64(2*(1-a)*z/(z-a))
+            end
+            actual = setprecision(BigFloat, 32) do
+                discrete_debye_susceptibility([2.], [tau], omega, dt)
+            end
+            @test actual ≈ expected rtol=8eps() # rounding in the recurrence and division
+        end
+    end
+
     @testset "two-pole constitutive frequency oracle" begin
         deps = [2.5, 1.5]
         tau = [0.15e-9, 1.2e-9]

@@ -136,6 +136,35 @@ function init_multipole_coeffs(eps_inf::AbstractMatrix{<:Real},
     return MultiPoleDebyeCoeffs(c1, c2, ca, cb, cp)
 end
 
+# The phase can be much larger than a period. Keep the product error
+# through argument reduction even if the inputs fit in Float64 separately.
+function _debye_increment(omega, dt)
+    if omega isa Union{Float16,Float32,Float64} && dt isa Union{Float16,Float32,Float64}
+        w, t = Float64(omega), Float64(dt)
+        a = w * t
+        if isfinite(a)
+            d = expm1(-im * a)
+            r = fma(w, t, -a)
+            return iszero(r) ? d : d + (1 + d) * expm1(-im * r)
+        end
+    end
+    # Allow enough bits for an exact integer or binary product. For a
+    # rational, also retain fractional bits beyond the integer part.
+    bits(x::Integer) = ndigits(x, base=2)
+    bits(x::Rational) = bits(numerator(x)) + bits(denominator(x))
+    bits(x::AbstractFloat) = precision(x)
+    bits(x) = precision(BigFloat)
+    p = 128 + bits(omega) + bits(dt)
+    if omega isa Rational || dt isa Rational
+        for x in (omega, dt)
+            x isa AbstractFloat && !iszero(x) && (p += max(0, exponent(x)))
+        end
+    end
+    return setprecision(BigFloat, max(p, precision(BigFloat))) do
+        ComplexF64(expm1(-im * (BigFloat(omega) * BigFloat(dt))))
+    end
+end
+
 """
     discrete_debye_susceptibility(deps, tau, omega, dt)
 
@@ -154,10 +183,7 @@ function discrete_debye_susceptibility(deps::AbstractVector{<:Real},
 
     # z - 1 computed from cis(theta) loses the real part near DC. Also,
     # 1 - c1 can round to zero even for finite positive relaxation times.
-    # Form the phase in at least Float64. Integer multiplication can wrap
-    # and a Float32 product can cross the Nyquist frequency before conversion.
-    frequency, step, _ = promote(omega, dt, 1.0)
-    inverse_z_minus_one = expm1(-im * Float64(frequency * step))
+    inverse_z_minus_one = _debye_increment(omega, dt)
     chi = 0.0 + 0.0im
     for p in eachindex(deps, tau)
         de = Float64(deps[p])
