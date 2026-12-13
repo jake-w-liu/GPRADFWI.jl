@@ -38,3 +38,28 @@ function test_yee3d_gather_backend(backend)
         end
     end
 end
+
+@testset "3D material IDs follow storage order across repeated layers" begin
+    g = YeeGrid3D(16,10,9;spacing=.01)
+    n = prod(size(g))
+    for distinct in (1,2,255,256)
+        # Runs of four cells repeat in successive layers. The last cell returns to
+        # the first material. All permittivities differ by at most 255 ulps.
+        ids = [mod1(1+(i-1)÷4,distinct) for i in 1:n]
+        ids[end] = 1
+        epsmap = reshape([nextfloat(4.,i) for i in ids],size(g))
+        m = DebyeModel3D(epsmap,.004;strengths=(1.,2.),relaxation_times=(1e-10,2e-10))
+        table = GPRADFWI._yee3_material_table(g,m,Float64)
+        if distinct > 255
+            @test isnothing(table)
+        else
+            @test length(table.table.eps_inf) == distinct
+            if distinct == 1
+                @test isnothing(table.id)
+            else
+                @test vec(table.id) == ids
+                @test table.table.eps_inf[table.id] == epsmap
+            end
+        end
+    end
+end

@@ -312,11 +312,16 @@ function _yee3_material_table(grid,model,T)
     # A single byte covers up to 255 distinct constitutive parameter sets.
     # Continuous maps take the voxelwise path as soon as this bound is exceeded.
     cells = prod(size(grid))
-    K = typeof(_yee3_site_properties(model,1))
-    lookup = Dict{K,UInt8}()
-    entries = K[]
-    for i in 1:cells
+    # Layered models repeat the same tuple on consecutive cells. Look up
+    # the first cell of each run and compare all properties exactly.
+    previous = _yee3_site_properties(model,1)
+    lookup = Dict(previous=>0x01)
+    entries = typeof(previous)[]
+    push!(entries,previous)
+    for i in 2:cells
         site = _yee3_site_properties(model,i)
+        site === previous && continue
+        previous = site
         key = get(lookup,site,0x00)
         if iszero(key)
             length(entries)<typemax(UInt8) || return nothing
@@ -332,8 +337,15 @@ function _yee3_material_table(grid,model,T)
     end
     id = if length(entries)>1
         ids = Array{UInt8}(undef,size(grid))
+        previous = first(entries)
+        key = 0x01
         @inbounds for i in eachindex(ids)
-            ids[i] = lookup[_yee3_site_properties(model,i)]
+            site = _yee3_site_properties(model,i)
+            if site !== previous
+                key = lookup[site]
+                previous = site
+            end
+            ids[i] = key
         end
         ids
     end
