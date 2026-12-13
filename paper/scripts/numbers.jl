@@ -945,10 +945,28 @@ from("numSubsurfaceShare", "numSubsurfaceBlock", "numSubsurfaceAdOverHand") do
     define("numSubsurfaceAdOverHand", sig(ratio, 2))
     # The text quotes this ratio and not the two costs; it lies in the range of the Abstract (below).
 end
+# The survey comparison needs both gradients of the same objective. The
+# center-shot checks above cover a different data set and perturbation.
+function survey_error(t)
+    hand = findall(==("hand"), t.method)
+    ad = findall(==("checkpoint"), t.method)
+    !isempty(hand) && !isempty(ad) || error("missing five-shot gradient method")
+    ids = vcat(hand, ad)
+    all(k -> (t.scale[k], t.nx[k], t.ny[k], t.nt[k], t.parameters[k], t.parameter_type[k],
+              t.shots[k], t.receivers_per_shot[k]) == ("primary", 200, 170, 1028, 2091, "eps_inf", 5, 44), ids) &&
+        allequal(t.observations_sha256[ids]) && allequal(t.fd_step[ids]) &&
+        first(t.fd_step[ids]) > 0 && allequal(t.fd_directional[ids]) ||
+        error("inconsistent five-shot gradient inputs")
+    for k in ids
+        fd = t.fd_directional[k]
+        agrees(t.directional_relative_error[k], abs(t.gradient_dot_direction[k] - fd) / abs(fd)) ||
+            error("inconsistent five-shot directional error")
+    end
+    return maximum(t.directional_relative_error[ids])
+end
 from("numFdAgreement", "numHostMemoryGB") do
     t = table(joinpath(BENCH, "gradients_primary.csv"))
-    errors = [t.directional_relative_error[k] for k in eachindex(t.method) if t.method[k] in ("hand", "checkpoint")]
-    define("numFdAgreement", power(maximum(abs, errors)))
+    define("numFdAgreement", power(survey_error(t)))
     # The memory of the workstation, in the 1e9-byte units of every other size in the text.
     allequal(t.host_physical_bytes) || error("the gradient rows come from different machines")
     define("numHostMemoryGB", sig(first(t.host_physical_bytes) / 1e9, 2))

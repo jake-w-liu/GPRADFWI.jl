@@ -106,6 +106,23 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         end
     end
 
+    @testset "Both gradients use the same five-shot finite difference" begin
+        g = table(joinpath(BENCH, "gradients_primary.csv"))
+        @test survey_error(g) == survey_error(subset(g, reverse(eachindex(g.method))))
+        for method in ("hand", "checkpoint")
+            @test_throws "missing five-shot" survey_error(subset(g, findall(!=(method), g.method)))
+            k = findfirst(==(method), g.method)
+            for (field, value) in ((:shots, 1), (:observations_sha256, "other"), (:fd_step, 1.0))
+                bad = deepcopy(g)
+                getproperty(bad, field)[k] = value
+                @test_throws "gradient inputs" survey_error(bad)
+            end
+            bad = deepcopy(g)
+            bad.gradient_dot_direction[k] *= -1
+            @test_throws "directional error" survey_error(bad)
+        end
+    end
+
     @testset "Acquisition, derivative directions and sweep grids" begin
         g = table(joinpath(DATA, "gradient_checks.csv"))
         @test_throws "gradient check grid" check_directions(subset(g, 1:18))
