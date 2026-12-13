@@ -5,6 +5,8 @@
 # Each backend runs in a fresh process with one solver thread. The second thread
 # samples RSS during a separate post-compilation solve. The timed samples then
 # run without the sampler. RSS includes the runtime, compiler, data and solve.
+# With GPR_BENCH_MAX_OTHER_LOAD set, timed samples use the quiet check in
+# peak_memory.jl and the CSV includes other_load_processors for each accepted call.
 using GPRADFWI, Enzyme, LinearAlgebra, Random, Serialization, SHA, Statistics
 
 module MediumSurvey
@@ -112,6 +114,7 @@ observation_hash(data) = bytes2hex(sha256(reduce(vcat, (reinterpret(UInt8, vec(a
 function benchmark_worker(method, scale, reps, block_size, path, shared_observations=nothing)
     # With GPR_BENCH_CPUS the driver gives the worker a processor (peak_memory.jl).
     bound_processor = something(bind_processor(), -1)
+    limited = !isnothing(other_load_limit())
     source_sha256 = solver_fingerprint()
     ctx = benchmark_context(scale)
     if !isnothing(shared_observations)
@@ -131,12 +134,17 @@ function benchmark_worker(method, scale, reps, block_size, path, shared_observat
     result, rss_start, rss_sampled_peak = sample_memory(solve)
     memory_trial_high_water = Int(Sys.maxrss())
     rows = map(1:reps) do replicate
-        GC.gc()
-        trial = @timed solve()
+        if limited
+            trial, load = timed_quietly(solve)
+        else
+            GC.gc()
+            trial = @timed solve()
+        end
         trial.value.value == result.value && trial.value.gradient == result.gradient ||
             error("nonreproducible $method value/gradient on replicate $replicate")
-        (; replicate, warm_seconds=trial.time, gc_seconds=trial.gctime,
-           compilation_seconds=trial.compile_time, allocated_bytes=trial.bytes)
+        row = (; replicate, warm_seconds=trial.time, gc_seconds=trial.gctime,
+                 compilation_seconds=trial.compile_time, allocated_bytes=trial.bytes)
+        limited ? (; row..., other_load_processors=max(0.0, load)) : row
     end
     nrx = length(cfg.rx_ix)
     metadata = (; nx=cfg.nx, ny=cfg.ny, nt=cfg.nt, dx_m=cfg.dx, dy_m=cfg.dy,
