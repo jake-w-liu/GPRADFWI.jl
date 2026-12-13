@@ -36,8 +36,12 @@ end
 pole_loss(w, strength, tau) = w * GPRADFWI.eps0 * strength * w * tau / (1 + (w * tau)^2)
 
 function sweep(label, shots)
-    traces(v) = reduce(vcat, [vec(run_forward!(cfg, with_target(v)..., w)) for (cfg, w) in shots]) ./
-                sqrt(length(shots))
+    configs, waves = first.(shots), last.(shots)
+    function traces(v)
+        samples = packed_traces(configs, waves, with_target(v))
+        samples ./= sqrt(length(shots))
+        return samples
+    end
     assumed(x) = traces((x[1], HOST[2], HOST[3], x[2]))
     scales, lower, upper = [HOST[1], HOST[4]], [1.0, 0.0], [25.0, 0.1]
     fractions = haskey(ENV, "GPR_SMOKE") ? [0.0, 1.0] :

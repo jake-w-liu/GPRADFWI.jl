@@ -20,7 +20,8 @@ function host_maps(x)
 end
 
 train, holdout = [1, 2, 4, 5], 3
-predict(x) = (m = host_maps(x); reduce(vcat, [vec(run_forward!(ctx.configs[k], m..., ctx.src_waveforms[k])) for k in train]))
+train_configs, train_waves = ctx.configs[train], ctx.src_waveforms[train]
+predict(x) = packed_traces(train_configs, train_waves, host_maps(x))
 obs = reduce(vcat, vec.(ctx.obs_datas_clean[train]))
 # Wrong host: both permittivities, the interface depth (5 cm shallower) and
 # the scales of pole strength, relaxation time and conductivity are off.

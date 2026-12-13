@@ -63,6 +63,13 @@ provenance() = "Julia $VERSION, Enzyme $(pkgversion(GPRADFWI.Enzyme)), GPRADFWI 
                "($(package_commit())), $(Sys.cpu_info()[1].model), " *
                "threads=$(Threads.nthreads(:default)),$(Threads.nthreads(:interactive))"
 
+# TraceFit expects time samples contiguous within each receiver, in shot order.
+# Shots on the same grid share the medium coefficients and field workspace.
+function packed_traces(configs, waves, maps)
+    gathers = run_forward_survey(configs, waves, maps...)
+    return reduce(vcat, vec.(gathers))
+end
+
 # Permittivity recovered on the cells of one target, relative to the host.
 function target_recovery(est, truth, host, target)
     change = mean(est[target] .- host[target]) / mean(truth[target] .- host[target])
