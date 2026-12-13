@@ -22,12 +22,7 @@ for seed in seeds, snr in levels
         ctx.configs, obs, ctx.src_waveforms, host..., ctx.param_mask;
         max_iter=MAX_ITER, param_type=:eps_inf, gradient_backend=:adjoint,
         lambda=1.0, verbose=false)
-    row = (; snr_db=snr, seed, gradient="hand_adjoint", scattered_snr_db=10log10(scattered / sum(n -> sum(abs2, n), noise)),
-             iterations=r.n_iter, data_initial=first(r.loss_data_history),
-             data_final=last(r.loss_data_history), noise_floor=floor,
-             data_final_over_noise_floor=last(r.loss_data_history) / floor,
-             data_reduction_pct=reduction_pct(r.loss_data_history),
-             recovery(r.eps_inf_est, ctx.eps_inf_true, host[1], ctx.param_mask)..., wall_seconds=seconds)
+    row = noise_result(r, ctx, host, snr, seed, scattered, floor, seconds)
     write_rows(joinpath(DATA, "noise_runs", "noise_$(snr)dB_seed_$(seed).csv"), [row]; comment=provenance())
     println(row)
 end

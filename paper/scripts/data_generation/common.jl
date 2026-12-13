@@ -128,6 +128,18 @@ function pole_maps(ctx, with_target)
     return MultiPoleDebyeMedium(deps, tau)
 end
 
+# Retain the requested budget on every seed. A short run can stop at its
+# limit even when other seeds in the same collection ran for 300 iterations.
+function noise_result(r, ctx, host, snr, seed, scattered, noise_floor, seconds)
+    return (; snr_db=snr, seed, gradient="hand_adjoint",
+              scattered_snr_db=10log10(scattered / (2noise_floor)),
+              iterations=r.n_iter, iteration_cap=MAX_ITER, data_initial=first(r.loss_data_history),
+              data_final=last(r.loss_data_history), noise_floor,
+              data_final_over_noise_floor=last(r.loss_data_history) / noise_floor,
+              data_reduction_pct=reduction_pct(r.loss_data_history),
+              recovery(r.eps_inf_est, ctx.eps_inf_true, host[1], ctx.param_mask)..., wall_seconds=seconds)
+end
+
 # White Gaussian noise at a prescribed ratio of trace energy to noise energy.
 function noisy(clean, snr_db, rng)
     noise = randn(rng, size(clean))
