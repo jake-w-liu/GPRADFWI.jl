@@ -21,8 +21,8 @@
 #    needs (old field, curl, the old polarization of each pole and, with pole gradients,
 #    the new field) to a record that the caller owns (`_ad_e_active!`).
 # 3. Every array enters the loops as its memory object and data pointer, taken once per
-#    step, so that the reverse sweep finds the addresses as values. Taken in a loop over
-#    rows, they would be stored once per row.
+#    block of steps, so that the reverse sweep finds the addresses as values. Taken in a
+#    loop over rows, they would be stored once per row.
 # 4. The reverse of a difference along a loop (Hy[i] - Hy[i-1]) adds to two neighbouring
 #    entries of one array in one iteration, which LLVM does not vectorize. The step first
 #    copies the shifted row to a buffer, so that each reverse iteration adds to one entry

@@ -938,7 +938,7 @@ shot uses the schedule of `ad_gradient3d` for its own `nt`: one sweep when its
 record fits in 256 MiB, otherwise one level of blocks. The shots
 of one gradient run concurrently when Julia has several threads. Start Julia
 with `--threads=1,N` for this: with more than one default thread, Enzyme
-generates atomic updates that about double the time of every shot.
+generates atomic updates, which slow the reverse pass of every shot.
 `max_iter` limits the accepted updates and `verbose` prints each iterate.
 `callback` is called as in [`run_fwi_multisource`](@ref). The material mode
 adds `loss_reg_strength` and `loss_reg_tau` to its named tuple. `precision`

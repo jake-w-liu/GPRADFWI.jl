@@ -64,5 +64,15 @@ julia +1.13.5 --project=. examples/benchmark_gprmax3d.jl OUT.csv GPRMAX_PYTHON c
 ```
 
 The first two reproduce their tables on any machine. The third needs a Python
-interpreter with gprMax 4.0.2. The archived table was measured with Julia
-1.12.7; the article quotes only its agreement columns.
+interpreter with gprMax 4.0.2. The archived table was measured at commit
+fabeecc with Julia 1.12.7; the article quotes only its agreement columns.
+The 3D solver has changed since, but on the three scenes of the table it
+gives receiver traces that are bitwise identical to those of that commit
+(Float64 on the processor, one and four threads, a 900 MHz Ricker source),
+so the agreement still holds for the current code.
+
+Two parts of the launchers produce tables that no number of the article
+uses: the runs `properties` and `properties_noisy` of `exp_crosstalk.jl` in
+`run_all.sh` (the fit of all four properties on the true support), and the
+stage `joint` of `run_3d.sh` (an asymmetric scene and support controls).
+They are kept as further checks of the reported results.

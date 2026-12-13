@@ -527,8 +527,9 @@ end
 
 # Thread pool and number of threads for the shots of a survey. Reverse-mode
 # shots need a process with one default thread, because Enzyme otherwise
-# makes every update of the reverse pass atomic, which about doubles their
-# time. A process started with `--threads=1,N` therefore runs its shots on
+# makes every update of the reverse pass atomic, which slows them several
+# times (9.5 times for one shot of the primary 2D problem with two default
+# threads, data/bench/threads_primary.csv of the article). A process started with `--threads=1,N` therefore runs its shots on
 # the N interactive threads. Any other process uses its default threads.
 _shot_pool() = Threads.nthreads(:default) == 1 && Threads.nthreads(:interactive) > 1 ?
                (:interactive, Threads.nthreads(:interactive)) : (:default, Threads.nthreads(:default))
