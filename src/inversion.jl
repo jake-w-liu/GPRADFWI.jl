@@ -106,15 +106,42 @@ function _float32_fd_scales(x, configs, eps_inf, deps, tau, mask, kind)
     return scales
 end
 
-"""
-    ad_gradient(f, x)
+# A scalar output buffer lets Enzyme start the reverse sweep with a
+# supplied cotangent without multiplying the value returned by f.
+function _ad_value!(value, f, x)
+    value[] = f(x)::Float64
+    return nothing
+end
 
-Compute the gradient of the scalar function `f(x)` via Enzyme.jl reverse-mode
-AD. Arrays and other inputs captured by `f` are held constant.
 """
-function ad_gradient(f::F, x::Vector{Float64}) where {F<:Function}
+    ad_gradient(f, x; seed_exponent=0)
+
+Compute the gradient of the scalar function `f(x)` with one Enzyme reverse-mode
+call. Arrays and other inputs captured by `f` are held constant.
+
+For a `Float64` objective, `seed_exponent=k` seeds the reverse pass with
+`2^k` and rescales the gradient by `2^(-k)`. Both factors must be normal
+(`-1022 ≤ k ≤ 1022`). The value of `f` is unchanged. Choose the seed from
+known derivative scales. For example, try `k=128` for a quadratic waveform
+loss with a drive near `1e-157`, or `k=-128` near `1e146`.
+
+A nonfinite gradient raises `DomainError`. A finite result cannot rule out
+underflow in intermediate derivatives. The default uses a unit seed and
+never estimates a scale from the function value or retries the call.
+"""
+function ad_gradient(f::F, x::Vector{Float64}; seed_exponent::Int=0) where {F<:Function}
+    -1022 <= seed_exponent <= 1022 ||
+        throw(ArgumentError("seed_exponent must be between -1022 and 1022"))
     dx = zeros(length(x))
-    Enzyme.autodiff(Enzyme.Reverse, Enzyme.Const(f), Enzyme.Active, Enzyme.Duplicated(x, dx))
+    if iszero(seed_exponent)
+        Enzyme.autodiff(Enzyme.Reverse, Enzyme.Const(f), Enzyme.Active, Enzyme.Duplicated(x, dx))
+    else
+        value = Enzyme.Duplicated(Ref(0.0), Ref(ldexp(1.0, seed_exponent)))
+        Enzyme.autodiff(Enzyme.Reverse, _ad_value!, Enzyme.Const, value,
+                        Enzyme.Const(f), Enzyme.Duplicated(x, dx))
+        dx .*= ldexp(1.0, -seed_exponent)
+    end
+    all(isfinite, dx) || throw(DomainError(extrema(dx), "nonfinite Enzyme gradient"))
     return dx
 end
 

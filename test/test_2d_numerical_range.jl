@@ -26,6 +26,34 @@ Base.getindex(a::_Shifted2DInput{T,N}, i::Vararg{Int,N}) where {T,N} =
     check_counts(fill(typemax(UInt64),1,1),[2.0^64],[1.0])
 end
 
+@testset "Scalar Enzyme seeds and one evaluation" begin
+    calls = Ref(0)
+    factors = [floatmax(Float64), 2.0]
+    function objective(x)
+        calls[] += 1
+        return (x[1] * factors[1]) * factors[2]
+    end
+    @test_throws DomainError ad_gradient(objective, [0.0])
+    @test calls[] == 1
+    @test_throws DomainError ad_gradient(objective, [0.0]; seed_exponent=-128)
+    @test calls[] == 2
+    @test_throws ArgumentError ad_gradient(objective, [0.0]; seed_exponent=1023)
+    @test_throws ArgumentError ad_gradient(objective, [0.0]; seed_exponent=-1023)
+    @test calls[] == 2
+
+    # This constant would overflow if the primal value were scaled. Its
+    # derivative is zero. The gradient must keep the smallest sample too.
+    function offset(x)
+        calls[] += 1
+        return floatmax(Float64) + 2.0*x[1] + x[2]*nextfloat(0.0)
+    end
+    for shift in (0, 128)
+        previous = calls[]
+        @test ad_gradient(offset, zeros(2); seed_exponent=shift) == [2.0, nextfloat(0.0)]
+        @test calls[] == previous + 1
+    end
+end
+
 function test_2d_receiver_range()
     @testset "2D receiver loss and source range" begin
         shot(nt) = create_config(nx=7,ny=6,dx=0.01,fc=500e6,npml=1,
