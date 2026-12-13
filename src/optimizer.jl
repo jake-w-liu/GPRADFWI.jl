@@ -41,7 +41,7 @@ end
 # Bounds, callbacks and regularizers use physical parameters. The two-loop
 # recursion operates in coordinates y = x ./ scale.
 function _projected_lbfgs(terms, gradient, x0, lower, upper;
-                          max_iter::Int, verbose::Bool, callback=nothing,
+                          max_iter::Int, verbose::Bool, callback=nothing, on_stop=nothing,
                           scale=ones(length(x0)))
     axes(x0) == axes(lower) == axes(upper) == axes(scale) ||
         throw(DimensionMismatch("bounds and coordinate scales must match x0"))
@@ -100,8 +100,12 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
     # Curvature scale s'y/y'y of the last pair. A memory reset (a change of the
     # active bounds) keeps it, so that the next step is scaled like the last ones.
     last_gamma = NaN
+    stop_reason = :iteration_limit
     for iter in 1:max_iter
-        projected_norm <= 1e-10 * initial_norm && break
+        if projected_norm <= 1e-10 * initial_norm
+            stop_reason = :projected_gradient
+            break
+        end
         copyto!(q, scaled_g)
         for j in reverse(eachindex(rho))
             a[j] = rho[j] * dot(s_hist[j], q)
@@ -192,7 +196,10 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
             end
             accepted && break
         end
-        accepted || break
+        if !accepted
+            stop_reason = :line_search
+            break
+        end
         new_g = gradient(trial)
         all(isfinite, new_g) || throw(DomainError(new_g, "gradient must remain finite"))
         scaled_g .= new_g .* scale
@@ -230,5 +237,6 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
         g, f = new_g, new_terms
         record(x, f, g, iter, alpha, backtracks)
     end
+    isnothing(on_stop) || on_stop(stop_reason)
     return (; x, history...)
 end

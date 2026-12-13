@@ -5,17 +5,20 @@ ctx = Primary.build_full_domain_context()
 host = Primary.build_initial_model(ctx)
 
 function invert(backend)
+    reason = Ref{Symbol}()
     seconds = @elapsed result = run_fwi_multisource(
         ctx.configs, ctx.obs_datas_clean, ctx.src_waveforms, host..., ctx.param_mask;
-        max_iter=MAX_ITER, param_type=:eps_inf, gradient_backend=backend, lambda=1.0, verbose=false)
-    return result, seconds
+        max_iter=MAX_ITER, param_type=:eps_inf, gradient_backend=backend, lambda=1.0, verbose=false,
+        on_stop=why -> (reason[]=why))
+    return result, seconds, reason[]
 end
 
 write_geometry(ctx)
-ad, t_ad = invert(:checkpointed)
-hand, t_hand = invert(:adjoint)
-rows = map((("checkpointed_ad", ad, t_ad), ("hand_adjoint", hand, t_hand))) do (name, r, t)
+ad, t_ad, ad_stop = invert(:checkpointed)
+hand, t_hand, hand_stop = invert(:adjoint)
+rows = map((("checkpointed_ad", ad, t_ad, ad_stop), ("hand_adjoint", hand, t_hand, hand_stop))) do (name, r, t, reason)
     (; gradient=name, parameters=count(ctx.param_mask), iterations=r.n_iter,
+       iteration_cap=MAX_ITER, stop_reason=reason,
        loss_initial=first(r.loss_history), loss_final=last(r.loss_history),
        loss_reduction_pct=reduction_pct(r.loss_history),
        data_initial=first(r.loss_data_history), data_final=last(r.loss_data_history),

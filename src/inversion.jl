@@ -496,6 +496,9 @@ threads.
 - `lambda_damp_sigma`: conductivity damping; `-1.0` uses `lambda_damp`
 - `callback`: optional function called at iteration 0 and after every accepted
   step with a named tuple of the current parameters and diagnostics
+- `on_stop`: optional function called once after optimization with
+  `:iteration_limit`, `:projected_gradient` or `:line_search`, indicating which
+  condition ended the iteration.
 
 # Returns
 - `FWIResult`: the final accepted model and its iteration histories
@@ -529,7 +532,7 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                               keep_forward_bytes::Integer = 4 * 2^30,
                               eps_scale::Float64 = 1.0,
                               sigma_scale::Float64 = 1.0,
-                              callback::Union{Nothing,Function} = nothing)
+                              on_stop=nothing, callback::Union{Nothing,Function} = nothing)
     gradient_backend in (:enzyme, :checkpointed, :adjoint, :finite_difference) ||
         throw(ArgumentError("unknown gradient backend: $gradient_backend"))
     isnothing(backend) || gradient_backend in (:adjoint, :finite_difference) ||
@@ -846,7 +849,7 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
     end
 
     fit = _projected_lbfgs(objective_terms, multi_gradient, x0, lb_vec, ub_vec;
-                           max_iter, verbose, callback, scale)
+                           max_iter, verbose, callback, on_stop, scale)
     eps_est, sigma_est = _unpack_material_maps(fit.x, eps_inf_init, sigma_init, param_mask, param_type)
     return FWIResult(eps_est, copy(deps_map), sigma_est, fit.loss_history, fit.grad_norm_history,
                      fit.loss_data_history, fit.loss_reg_eps_history, fit.loss_reg_sigma_history,

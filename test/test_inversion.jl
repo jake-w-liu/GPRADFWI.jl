@@ -624,6 +624,23 @@ end
     @test all(passes)
 end
 
+@testset "The termination callback distinguishes all three optimizer exits" begin
+    terms(x)=(total=x[1]^2,data=x[1]^2,reg_eps=0.,reg_sigma=0.)
+    grad(x)=[2x[1]]
+    function stopped(f, x, lower, steps)
+        reasons=Symbol[]
+        GPRADFWI._projected_lbfgs(f,grad,[x],[lower],[3.];max_iter=steps,
+                                 verbose=false,on_stop=reason -> push!(reasons,reason))
+        return only(reasons)
+    end
+    @test stopped(terms,1.,0.,1)==:iteration_limit
+    @test stopped(terms,1.,1.,2)==:projected_gradient
+    @test stopped(terms,1.,0.,0)==:iteration_limit
+    # The descent direction is nonzero, but the loss rounds to one for all trials.
+    plateau(x)=merge(terms(x),(total=1.0+x[1]^2,))
+    @test stopped(plateau,1e-12,0.,2)==:line_search
+end
+
 @testset "Inversion accepts the same rounded CFL boundary as propagation" begin
     b = create_config(nx=12, ny=12, dx=0.01, fc=600e6, npml=2, nt=9,
                       src_ix=6, src_iy=6, rx_iy=4, rx_ix_list=[4, 8])
