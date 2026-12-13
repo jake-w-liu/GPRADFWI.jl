@@ -169,6 +169,11 @@ end
 
 
 function _device_model(backend, config, dc_host, mask, ::Type{T}) where T
+    T in (Float64,Float32) || throw(ArgumentError("choose Float64 or Float32 for device fields"))
+    T === Float64 && !KA.supports_float64(backend) &&
+        throw(ArgumentError("this backend supports Float32 fields only"))
+    nc = isnothing(mask) ? 0 : count(mask)
+    nc <= typemax(Int32) || throw(OverflowError("too many masked parameter cells"))
     nx, ny, np = config.nx, config.ny, size(dc_host.cp, 3)
     # A zero cb would silently disconnect an updated node from its curl and current,
     # even when their product with the physical coefficient fits in T.
@@ -192,7 +197,7 @@ function _device_model(backend, config, dc_host, mask, ::Type{T}) where T
             hdx=T(config.dt/(mu0*config.dx)), hdy=T(config.dt/(mu0*config.dy)))
     slots = isnothing(mask) ? KA.zeros(backend, Int32, 0, 0) :
                              _upload(backend, Int32, _build_idx_map(mask,Int32))
-    return (; grid, dc, slots, hx, hy, ex, ey)
+    return (; grid, dc, slots, hx, hy, ex, ey, nc, key=_native_grid_key(config))
 end
 
 function _device_workspace(backend, config, np, nc, width, channels, kind, ::Type{T}) where T
@@ -265,21 +270,15 @@ end
 _host_columns(a::Matrix, n) = view(a, :, 1:n)
 _host_columns(a, n) = Array(@view a[:,1:n])
 
-function _device_group(backend, configs, observations, waveforms, ids, dc_host, mask,
+function _device_group(backend, configs, observations, waveforms, ids, model,
                        kind, batch_size, ::Type{T}, gathers=nothing) where T
-    T in (Float64,Float32) || throw(ArgumentError("choose Float64 or Float32 for device fields"))
-    T === Float64 && !KA.supports_float64(backend) &&
-        throw(ArgumentError("this backend supports Float32 fields only"))
     c = configs[first(ids)]
     nx, ny, nt = c.nx, c.ny, c.nt
-    nc = isnothing(mask) ? 0 : count(mask)
-    np = size(dc_host.cp, 3)
+    nc, np = model.nc, size(model.dc.cp, 3)
     width = min(batch_size, length(ids))
     batches = Iterators.partition(ids, width)
     max_channels = maximum(batch -> sum(s -> length(configs[s].rx_ix), batch), batches)
     max_channels <= typemax(Int32) || throw(OverflowError("too many receiver channels in a shot batch"))
-    nc <= typemax(Int32) || throw(OverflowError("too many masked parameter cells"))
-    model = _device_model(backend, c, dc_host, mask, T)
     buf = _device_workspace(backend, c, np, nc, width, max_channels, kind, T)
     state = buf.state
     hk!, ek! = _device_h!(backend,(32,4,1)), _device_e!(backend,(32,4,1))
@@ -375,8 +374,8 @@ end
 
 function _device_trace(backend, config, dc_host, src, mask, obs, kind, ::Type{T}) where T
     observations = isnothing(obs) ? nothing : (obs,)
-    group = _device_group(backend, (config,), observations, (src,), 1:1, dc_host,
-                          mask, kind, 1, T)
+    model = _device_model(backend, config, dc_host, mask, T)
+    group = _device_group(backend, (config,), observations, (src,), 1:1, model, kind, 1, T)
     isnothing(obs) && return group
     return _device_result(_receiver_loss(group.loss_parts),group.gradient,group.trajectory_bytes)
 end
@@ -462,6 +461,8 @@ At most `batch_size` shots with identical mesh, time sampling and CPML share a
 kernel launch. Each has independent wavefields, polarization and CPML memory.
 Source clocks and receiver locations or channel counts may differ across shots.
 The compact electric trajectory and scratch arrays are reused between batches.
+Consecutive groups with the same grid, time step and CPML settings can
+share material coefficients and mask indices across different durations.
 
 Return `(; misfit, gradient, trajectory_bytes)`; the byte count is the largest
 simultaneous trajectory payload across groups. With `gradient=false`, the
@@ -488,6 +489,14 @@ _device_grid_key(c) = (c.nx,c.ny,c.dx,c.dy,c.dt,c.nt,c.cpml)
 # stores time samples in shared arrays and requires matching durations.
 _native_grid_key(c) = (c.nx,c.ny,c.dx,c.dy,c.dt,c.cpml)
 
+# Reuse only the last read-only model in this call. Every sample buffer
+# still belongs to one duration group and the reduction order is unchanged.
+function _survey_device_model(previous, backend, c, e, physics, s, wave, mask, precision)
+    !isnothing(previous) && previous.key == _native_grid_key(c) && return previous
+    dc = _device_coefficients(c, e, physics..., s, wave)
+    return _device_model(backend, c, dc, mask, precision)
+end
+
 function _device_shot_groups(configs,key=_device_grid_key)
     groups = Vector{Vector{Int}}()
     group_index = Dict{typeof(key(first(configs))),Int}()
@@ -509,9 +518,11 @@ end
 
 Predict a vector of receiver gathers in input shot order. Each gather has
 one row per time step and one column per receiver, including repeated channels.
-Shots on the same grid and time axis with identical CPML settings share
-coefficients and workspaces. The native CPU method propagates shots sequentially
-in Float64. A kernel backend propagates up to `batch_size` shots at once in
+The native CPU method shares fields and coefficients across shots with
+the same grid, time step and CPML settings, even if their durations differ.
+It propagates shots sequentially in Float64. A kernel backend can reuse the
+same coefficients across consecutive groups of different durations. Each
+batch contains up to `batch_size` shots of equal duration and runs in
 Float32 or Float64. The default uses Float64 when the backend supports it,
 and Float32 otherwise. Returned host gathers use Float64 for either precision.
 """
@@ -543,16 +554,18 @@ function _forward_survey(configs, waves, eps_inf, physics, sigma, forward, deps,
     end
     gathers = Vector{Matrix{Float64}}(undef,length(configs))
     key = isnothing(backend) ? _native_grid_key : _device_grid_key
+    model = nothing
     for ids in _device_shot_groups(configs,key)
         k = first(ids)
-        dc = _device_coefficients(configs[k], eps_inf, physics..., sigma, waves[k])
         if isnothing(backend)
+            dc = _device_coefficients(configs[k], eps_inf, physics..., sigma, waves[k])
             _native_shots!(configs, waves, ids, dc) do k, synthetic
                 gathers[k] = synthetic
             end
         else
-            _device_group(backend,configs,nothing,waves,ids,dc,nothing,:eps_inf,
-                          batch_size,precision,gathers)
+            model = _survey_device_model(model,backend,configs[k],eps_inf,physics,sigma,
+                                         waves[k],nothing,precision)
+            _device_group(backend,configs,nothing,waves,ids,model,:eps_inf,batch_size,precision,gathers)
         end
     end
     return gathers
@@ -591,11 +604,13 @@ function _device_survey(backend, x, configs, observations, waveforms, eps_bg, ph
     loss_parts = (0.0, 0.0)
     peak_bytes = 0
     total = gradient ? zeros(length(x)) : nothing
+    model = nothing
     for ids in _device_shot_groups(configs)
         s = first(ids)
-        dc = _device_coefficients(configs[s], ei, physics..., sg, waveforms[s])
-        result = _device_group(backend, configs, observations, waveforms, ids, dc,
-                               gradient ? mask : nothing, kind, batch_size, precision)
+        model = _survey_device_model(model,backend,configs[s],ei,physics,sg,
+                                     waveforms[s],gradient ? mask : nothing,precision)
+        result = _device_group(backend, configs, observations, waveforms, ids, model,
+                               kind, batch_size, precision)
         loss_parts = map(+, loss_parts, result.loss_parts)
         gradient && (total .+= result.gradient)
         peak_bytes = max(peak_bytes, result.trajectory_bytes)

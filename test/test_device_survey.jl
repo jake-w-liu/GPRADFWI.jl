@@ -372,6 +372,40 @@ function test_float32_survey_fd(backend)
     end
 end
 
+@testset "Device surveys share read-only maps across durations" begin
+    bk = KA.CPU()
+    nx,ny = 96,80
+    cs = [create_config(;nx,ny,dx=.01,fc=450e6,npml=3,nt,src_ix=6,
+                        src_iy=7,rx_iy=7,rx_ix_list=[6,7,6]) for nt in (6,3,5,4)]
+    waves = [[.001k; zeros(c.nt-1)] for (k,c) in pairs(cs)]
+    obs = [fill(.03,c.nt,3) for c in cs]
+    e,d,t,s = map(v -> fill(v,nx,ny),(4.,.8,.2e-9,.006))
+    mask = falses(nx,ny)
+    mask[6,7] = mask[7,8] = true
+    x = [4.5,4.2]
+    forward() = run_forward_survey(cs,waves,e,d,t,s;backend=bk)
+    gradient() = device_survey(bk,x,cs,obs,waves,e,d,t,s,mask,:eps_inf)
+    separate() = [run_forward!(bk,c,e,d,t,s,w) for (c,w) in zip(cs,waves)]
+    singles() = [device_gradient(bk,x,c,o,w,e,d,t,s,mask,:eps_inf) for (c,o,w) in zip(cs,obs,waves)]
+    for changed in (false,true)
+        if changed
+            c = cs[2]
+            cs[2] = FDTDConfig(nx,ny,c.dx,c.dy,.8c.dt,c.nt,c.cpml,c.source,c.rx_ix,c.rx_iy)
+        end
+        @test forward() == separate()
+        r, parts = gradient(), singles()
+        @test r.misfit ≈ sum(p.misfit for p in parts) rtol=2e-15
+        @test r.gradient ≈ sum(p.gradient for p in parts) rtol=2e-15
+        @test r.trajectory_bytes == 7count(mask)*sizeof(Float64)
+        if !changed
+            bytes(f) = (f(); @allocated f())
+            # Three extra durations would rebuild 15 host maps plus the device copies.
+            @test bytes(separate) - bytes(forward) > 15sizeof(e)
+            @test bytes(singles) - bytes(gradient) > 15sizeof(e)
+        end
+    end
+end
+
 @testset "Device gradients copy only active material maps" begin
     c = create_config(nx=96,ny=80,dx=.01,fc=500e6,npml=4,nt=3,src_ix=6,
                       src_iy=7,rx_iy=7,rx_ix_list=[6,7,6])
