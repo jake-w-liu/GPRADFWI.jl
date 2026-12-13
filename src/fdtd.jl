@@ -551,7 +551,17 @@ function _receiver_residual(a::_ReceiverFloat,b::Rational)
         Float64(residual)
     end
 end
-_receiver_residual(a::Rational,b::_ReceiverFloat) = -_receiver_residual(b,a)
+function _receiver_residual(a::BigFloat,b::Rational)
+    isfinite(a) && isfinite(b) || return Float64(a) - Float64(b)
+    # Keep a*d exact before subtracting the numerator. This uses the
+    # stored precision of a without expanding its exponent into a BigInt.
+    d = big(denominator(b))
+    bits = precision(a) + ndigits(d; base=2)
+    return setprecision(BigFloat, max(precision(BigFloat), bits, 128)) do
+        Float64((a*d - big(numerator(b))) / d)
+    end
+end
+_receiver_residual(a::Rational,b::Union{_ReceiverFloat,BigFloat}) = -_receiver_residual(b,a)
 # Preserve both source operands if a caller has lowered MPFR precision.
 # BigFloat uses the stored operands at full precision for subtraction.
 function _floating_residual(a, b)

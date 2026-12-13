@@ -502,6 +502,23 @@ end
     end
 end
 
+@testset "BigFloat and rational receivers retain their difference" begin
+    # At 256 bits, 1/3 rounds upward by one third of a spacing (2^-257).
+    third = BigFloat(1//3; precision=256)
+    n = big(2)^300
+    x = BigFloat(n; precision=384)
+    for p in (32, 256)
+        setprecision(BigFloat,p) do
+            for (a,b,delta) in ((third,1//3,ldexp(1/3,-257)), (x,(n+1)//1,-1.))
+                A, B = fill(a,1,1), fill(b,1,1)
+                @test compute_misfit(A,B) == compute_misfit(B,A) == 0.5*delta^2
+                @test GPRADFWI._receiver_residual(a,b) == delta
+            end
+            @test precision(BigFloat) == p
+        end
+    end
+end
+
 @testset "Forward solves and misfit check a subnormal relaxation time alike" begin
     # The time loop flushes subnormal numbers, the checks of the inputs do not: a relaxation time
     # of 5e-324 s is a stiff pole for every entry point, and not an instantaneous one for some.
