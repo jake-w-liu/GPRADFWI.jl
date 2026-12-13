@@ -8,30 +8,14 @@ ctx = Primary.build_full_domain_context()
 host = Primary.build_initial_model(ctx)
 cfg = first(ctx.configs)
 nt, dt = cfg.nt, cfg.dt
-bins = 0:(nt ÷ 2)
-# Energy of the traces of a gather at each frequency of the discrete Fourier transform.
-function spectrum(gather)
-    energy = zeros(length(bins))
-    n = 0:(nt - 1)
-    for (b, k) in enumerate(bins)
-        kernel = cis.(-2pi * k .* n ./ nt)
-        # A frequency and its negative hold the same energy; zero and Nyquist stand alone.
-        weight = (k == 0 || 2k == nt) ? 1 : 2
-        energy[b] = weight * sum(trace -> abs2(dot(kernel, trace)), eachcol(gather))
-    end
-    return energy
-end
-data = sum(spectrum, ctx.obs_datas_clean)
-scattered = sum(k -> spectrum(ctx.obs_datas_clean[k] .- run_forward!(ctx.configs[k], host..., ctx.src_waveforms[k])),
-                eachindex(ctx.configs))
-edge = findfirst(>=(0.99), cumsum(data) ./ sum(data))
-k = bins[edge]
-# White noise holds the same energy at each of the nt frequencies: 2k+1 of them lie within the band.
-noise_share = (2k + 1) / nt
-data_share = sum(data[1:edge]) / sum(data)
-scattered_share = sum(scattered[1:edge]) / sum(scattered)
+include("band_energy.jl")
+scattered = [ctx.obs_datas_clean[k] .- run_forward!(ctx.configs[k], host..., ctx.src_waveforms[k])
+             for k in eachindex(ctx.configs)]
+k, data_share, scattered_share, ratio = band_statistics(ctx.obs_datas_clean, scattered)
+# Count negative frequencies as well, with only one Nyquist bin.
+noise_share = min(2k + 1, nt) / nt
 rows = map((60, 50, 40, 30, 20, 10)) do snr
-    scattered_snr = snr + 10log10(sum(scattered) / sum(data))
+    scattered_snr = snr + 10log10(ratio)
     (; snr_db=snr, band_hz=k / (nt * dt), nyquist_hz=1 / (2dt), noise_share_in_band=noise_share,
        data_share_in_band=data_share, scattered_share_in_band=scattered_share,
        band_snr_db=snr + 10log10(data_share / noise_share), scattered_snr_db=scattered_snr,
