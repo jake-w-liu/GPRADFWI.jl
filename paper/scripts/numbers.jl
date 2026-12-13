@@ -1053,6 +1053,9 @@ from("numOldEnzymeVersion", "numOldJuliaVersion", "numOldCellOverForward", "numO
     path = joinpath(BENCH, "archive", "loops_primary_enzyme0.13.129.csv")
     t = table(path)
     r = at(t, only(findall(i -> t.loops[i] == "cell_tests" && t.mode[i] == "ad" && t.block_size[i] == t.nt[i], eachindex(t.mode))))
+    0 < r.own_forward_seconds < Inf && 0 < r.median_seconds < Inf &&
+        r.time_over_own_forward == r.median_seconds / r.own_forward_seconds ||
+        error("the historical cost disagrees with its median times")
     define("numOldEnzymeVersion", toolchain(path).enzyme); define("numOldJuliaVersion", toolchain(path).julia)
     define("numOldCellOverForward", sig(r.time_over_own_forward, 2))
     define("numOldCellArrays", count_text(r.large_arrays_per_step))

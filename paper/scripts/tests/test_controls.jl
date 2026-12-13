@@ -35,7 +35,10 @@ end
         end
         window = joinpath(data,"bench","window_cost_primary.csv")
         joint = joinpath(data,"joint_runs","joint_true_model_sigma.csv")
+        archive = joinpath(data,"bench","archive","loops_primary_enzyme0.13.129.csv")
         for (file, prefix, column, value, reason) in (
+                (archive,"primary,cell_tests,ad,200,170,1028,2091,5,1028,",
+                 "time_over_own_forward",11,"historical cost"),
                 (joint,"true_model_sigma,","eps_rmse",1,"true permittivity"),
                 (joint,"true_model_sigma,","assumed_poles","host","true permittivity"),
                 (joint,"true_model_sigma,","lambda_sigma",1,"true permittivity"),
