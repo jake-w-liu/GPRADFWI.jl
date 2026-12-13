@@ -15,6 +15,27 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
 @testset "Complete experiment inputs" begin
     @test isempty(MISSING)
 
+    @testset "Missing inputs keep the public macro names" begin
+        mktempdir() do dir
+            # The standalone reproduction package has no manuscript from
+            # which to recover names omitted by a partial data set.
+            withenv("GPR_DATA"=>dir, "GPR_PAPER"=>dir) do
+                partial = Module(gensym(:Partial))
+                redirect_stdout(devnull) do
+                    Base.include(partial, generator)
+                end
+                entries = Base.invokelatest(() -> copy(partial.MACROS))
+                @test allunique(first.(entries))
+                @test issetequal(first.(entries), first.(MACROS))
+                values = Dict(entries)
+                for name in ("numLambdaLowPeak", "numNoiseSixtyFloorPct", "numNoiseTenScatteredAbs",
+                             "numThreeDPeak", "numThreeDAdRmse", "numWindowPathDifference")
+                    @test values[name] == "\\textbf{??}"
+                end
+            end
+        end
+    end
+
     @testset "A penalty sweep cannot combine one trace with another map" begin
         low = convergence("primary_lambda0.1")
         m = table(joinpath(DATA, "primary_lambda0.1_convergence_maps.csv"))

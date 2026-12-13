@@ -242,6 +242,9 @@ function from(body, names...; partial_benchmark=false)
     start = length(MACROS)
     try
         body()
+        emitted = first.(@view MACROS[start+1:end])
+        length(emitted) == length(names) && issetequal(emitted, names) ||
+            error("the generated macros differ from the list for missing data")
     catch err
         missing_file = (err isa SystemError && err.errnum == Base.Libc.ENOENT) ||
                        (err isa Base.IOError && err.code == Base.UV_ENOENT)
@@ -411,7 +414,7 @@ end
 
 reduction(t, k=lastindex(t.data)) = 100 * (1 - t.data[k] / first(t.data))
 from("numLambdaLowRecovery", "numLambdaLowRmse", "numLambdaHighRecovery", "numLambdaZeroRecovery",
-     "numLambdaZeroBestRmse", "numLambdaZeroBestIter") do
+     "numLambdaZeroBestRmse", "numLambdaZeroBestIter", "numLambdaLowPeak", "numLambdaHighRmse", "numLambdaZeroRmse") do
     low, high, zero = convergence("primary_lambda0.1"), convergence("primary_lambda10.0"), convergence("primary_lambda0.0")
     all(c -> c.gradient == "checkpointed", (low, high, zero)) || error("the penalty sweep must use the AD gradient")
     define("numLambdaLowRecovery", pct(last(low.t.target_recovery_pct))); define("numLambdaLowRmse", fixed(last(low.t.rmse), 2))
@@ -427,7 +430,8 @@ from("numLambdaLowRecovery", "numLambdaLowRmse", "numLambdaHighRecovery", "numLa
                       pct(last(c.t.target_recovery_pct)), first(c.t.rmse), last(c.t.rmse))
     end
 end
-from("numTwoTargetPipeRecovery", "numTwoTargetVoidRecovery", "numVoidSignalShare") do
+from("numTwoTargetPipeRecovery", "numTwoTargetVoidRecovery", "numVoidSignalShare",
+     "numTwoTargetIterations", "numTwoTargetRmse", "numVoidEpsShare") do
     c = convergence("two_targets")
     c.gradient == "checkpointed" || error("the two-target inversion must use the AD gradient")
     pipe, void = pct(last(c.t.pipe_recovery_pct)), pct(last(c.t.void_recovery_pct))
@@ -441,7 +445,7 @@ from("numTwoTargetPipeRecovery", "numTwoTargetVoidRecovery", "numVoidSignalShare
                   first(c.t.rmse), last(c.t.rmse))
 end
 from("numWindowIterations", "numWindowRecovery", "numWindowRmse", "numWindowHostRmse", "numWindowLongIterations",
-     "numWindowLongRecovery", "numWindowLongRmse") do
+     "numWindowLongRecovery", "numWindowLongRmse", "numWindowPathDifference") do
     c = convergence("window")
     c.gradient == "checkpointed" || error("the window inversion must use the AD gradient")
     # Section 3.2: a window of 91 x 76 cells, 3.3 times the unknowns of the primary window, whose data
@@ -541,7 +545,11 @@ function noise_levels()
            floor_ratios=[r.data_final_over_noise_floor for r in level], gradients=unique(r.gradient for r in level))
     end
 end
-from("numNoiseSeeds", "numNoiseFloorPct", "numNoiseQuietRecovery", "numNoiseQuietRmseLow", "numNoiseQuietRmseHigh") do
+const NOISE_LABELS = ("Sixty", "Fifty", "Forty", "Thirty", "Twenty", "Ten")
+const NOISE_MACROS = ["numNoise" * label * suffix for label in NOISE_LABELS
+                      for suffix in ("Recovery", "Rmse", "Scattered", "ScatteredAbs")]
+from("numNoiseSeeds", "numNoiseFloorPct", "numNoiseSixtyFloorPct", "numNoiseQuietRecovery",
+     "numNoiseQuietRmseLow", "numNoiseQuietRmseHigh", NOISE_MACROS...) do
     levels = noise_levels()
     define("numNoiseSeeds", string(first(levels).seeds))
     all(l -> l.gradients == ["hand_adjoint"], levels) || error("the noise study must use the hand adjoint")
@@ -556,7 +564,7 @@ from("numNoiseSeeds", "numNoiseFloorPct", "numNoiseQuietRecovery", "numNoiseQuie
     define("numNoiseQuietRecovery", pct(first(quiet).recovery))
     define("numNoiseQuietRmseLow", fixed_bound(minimum(l.rmse for l in quiet), 2, RoundDown))
     define("numNoiseQuietRmseHigh", fixed_bound(maximum(l.rmse for l in quiet), 2, RoundUp))
-    words = Dict(60 => "Sixty", 50 => "Fifty", 40 => "Forty", 30 => "Thirty", 20 => "Twenty", 10 => "Ten")
+    words = Dict(zip(60:-10:10, NOISE_LABELS))
     for l in levels
         name = "numNoise" * words[l.db]
         define(name * "Recovery", pct(l.recovery)); define(name * "Rmse", fixed(l.rmse, 2))
@@ -656,7 +664,8 @@ from("numInterfacePeakNs", "numInterfaceShareInRecord") do
     define("numInterfacePeakNs", fixed(t.peak_time_ns[origin], 1))
     define("numInterfaceShareInRecord", sig(100 * share, 2))
 end
-from("numNoPoleMisfitLow", "numNoPoleMisfitHigh", "numNoPoleReductionMax") do
+from("numNoPoleMisfitLow", "numNoPoleMisfitHigh", "numNoPoleReductionMax", "numNoPoleRecoveryMax",
+     "numNoPoleEpsInfRecovery", "numNoPoleStaticRecovery", "numNoPoleEffectiveRecovery", "numNoPoleEffectiveBelow") do
     cases = [only_row(table(joinpath(DATA, "physics_$(m).csv"))) for m in ("eps_inf", "eps_static", "effective")]
     reference = first(table(joinpath(DATA, "primary_history.csv")).data)
     ratios = [c.data_initial / reference for c in cases]
@@ -1461,7 +1470,8 @@ from("numGprmaxOhmic", "numGprmaxDebye") do
     define("numGprmaxOhmic", power(worst(r"ohmic"i))); define("numGprmaxDebye", power(worst(r"debye"i)))
 end
 from("numThreeDSamples", "numThreeDUnknowns", "numThreeDReduction", "numThreeDRecovery", "numThreeDRmse", "numThreeDHostRmse",
-     "numThreeDIterations", "numThreeDGpuMinutes", "numThreeDOtherRmseLow", "numThreeDOtherRmseHigh") do
+     "numThreeDIterations", "numThreeDGpuMinutes", "numThreeDOtherRmseLow", "numThreeDOtherRmseHigh",
+     "numThreeDPeak", "numThreeDGpuIterSeconds", "numThreeDOtherRecoveryLow", "numThreeDOtherRecoveryHigh") do
     s, model = inversion3d("cuda_lambda0.001")
     define("numThreeDSamples", count_text(s.shots * s.traces_per_shot * s.steps)); define("numThreeDUnknowns", count_text(s.parameters))
     define("numThreeDReduction", fixed(s.data_reduction_pct, 1)); define("numThreeDRecovery", pct(s.contrast_recovery_pct))
@@ -1482,7 +1492,8 @@ from("numThreeDSamples", "numThreeDUnknowns", "numThreeDReduction", "numThreeDRe
     inversion_row("cylinder", "3D cylinder", s.parameters, s.iterations, s.data_reduction_pct,
                   pct(s.contrast_recovery_pct), start, s.rmse)
 end
-from("numThreeDAdIterations", "numThreeDAdHours", "numThreeDAdGpuMinutes", "numThreeDModelDifference") do
+from("numThreeDAdIterations", "numThreeDAdHours", "numThreeDAdGpuMinutes", "numThreeDModelDifference",
+     "numThreeDAdRmse", "numThreeDAdRecovery") do
     (a, a_model), (g, g_model) = inversion3d("ad_lambda0.001_50"), inversion3d("cuda_lambda0.001_50")
     a.iterations == g.iterations || error("the two 3D runs stopped at different iterations")
     define("numThreeDAdIterations", count_text(a.iterations)); define("numThreeDAdHours", sig(a.wall_seconds / 3600, 2))
