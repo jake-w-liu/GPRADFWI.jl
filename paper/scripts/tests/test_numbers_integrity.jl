@@ -225,6 +225,15 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         end
     end
 
+    @testset "Each paired cost is consistent with the forward reference" begin
+        for (file, key) in (("split_primary.csv", :part), ("scatter_primary.csv", :form))
+            t = table(joinpath(BENCH, file))
+            @test_nowarn check_pass_times(t, key)
+            t.paired_over_forward[end] = 0.0
+            @test_throws "paired time" check_pass_times(t, key)
+        end
+    end
+
     @testset "The object fit uses one model, profile and final training step" begin
         object(name) = table(joinpath(DATA, "dispersive_joint", "primary_$name.csv"))
         m = only_row(object("four_material_metrics"))

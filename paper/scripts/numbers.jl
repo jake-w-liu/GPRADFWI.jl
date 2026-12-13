@@ -1187,6 +1187,22 @@ from("numBlockModel", "numBlockBest", "numBlockBestMB", "numBlockBestOverForward
                      spread([over_forward(hand_line), over_forward(reference.hand)]))
     define("numRunDifference", pct_up(100 * difference))
 end
+# The split and scatter trials share a forward row within each file.
+function check_pass_times(t, key)
+    f = row(t, key, "forward")
+    0 < f.minimum_seconds <= f.median_seconds < Inf || error("invalid forward reference for $key")
+    for k in eachindex(t.repetitions)
+        lo, mid = t.minimum_seconds[k], t.median_seconds[k]
+        n = t.repetitions[k]
+        0 < lo <= mid < Inf && n == f.repetitions && isinteger(n) && n > 0 &&
+            t.minimum_over_forward[k] == lo / f.minimum_seconds &&
+            t.median_over_forward[k] == mid / f.median_seconds &&
+            0 < t.paired_over_forward[k] < Inf &&
+            (!isodd(Int(n)) || lo / f.median_seconds <= t.paired_over_forward[k] <= mid / f.minimum_seconds) ||
+            error("inconsistent paired time for $(getproperty(t, key)[k])")
+    end
+end
+
 # The two passes of each gradient (examples/benchmark_split.jl).
 from("numSplitAdForward", "numSplitAdReverse", "numSplitHandForward", "numSplitHandReverse") do
     t = table(joinpath(BENCH, "split_primary.csv"))
@@ -1781,7 +1797,11 @@ from("numLoadHigh") do
     tables = vcat(joinpath.(BENCH, ["loops_primary.csv", "loops_fine.csv", "blocks_primary.csv", "split_primary.csv",
                                      "scatter_primary.csv", "window_cost_primary.csv", "threads_primary.csv", "ad3d.csv"]),
                   joinpath.(DATA, "previous", "bench", ["ad3d_cylinder.csv", "ad3d_cylinder_blocks.csv"]))
-    loads = reduce(vcat, [table(path).other_load_processors for path in tables])
+    inputs = table.(tables)
+    # Check the complete timing set here so partial comparisons can use just the ratios.
+    check_pass_times(only(t for t in inputs if hasproperty(t, :part)), :part)
+    check_pass_times(only(t for t in inputs if hasproperty(t, :form)), :form)
+    loads = reduce(vcat, [t.other_load_processors for t in inputs])
     maximum(TIMING_LOADS) <= maximum(loads) || error("a quoted timing row is missing from the load tables")
     define("numLoadHigh", load_bound(loads))
 end
