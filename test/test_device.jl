@@ -99,3 +99,21 @@ function test_device_backend(backend; precisions=(Float64,Float32))
         end
     end
 end
+
+@testset "Device slots use a single Int32 map" begin
+    c = create_config(nx=96,ny=80,dx=.01,fc=500e6,npml=4,nt=3,src_ix=6,
+                      src_iy=7,rx_iy=7,rx_ix_list=[6,7,6])
+    e,d,t,s = map(v -> fill(v,c.nx,c.ny),(4.,.8,.2e-9,.006))
+    mask = falses(size(e))
+    mask[6,7] = mask[7,8] = true
+    wave = [.001,0.,0.]
+    bk = KA.CPU()
+    dc = GPRADFWI._device_coefficients(c,e,d,t,s,wave)
+    build(m) = GPRADFWI._device_model(bk,c,dc,m,Float64)
+    slot = build(mask).slots
+    @test slot isa Matrix{Int32}
+    @test slot[mask] == [1,2] && iszero(slot[.!mask])
+    bytes(f) = (f(); @allocated f())
+    # Retain just the Int32 slots, allowing space for array headers.
+    @test bytes(() -> build(mask)) - bytes(() -> build(nothing)) < 2sizeof(slot)
+end

@@ -212,9 +212,9 @@ Build a mapping from 2D grid coordinates to flat parameter vector indices.
 Returns a matrix of the same size as `param_mask`, where entry (i,j) gives
 the 1-based index into the flat vector `x`, or 0 if (i,j) is not inverted.
 """
-function _build_idx_map(param_mask::AbstractMatrix{Bool})
+function _build_idx_map(param_mask::AbstractMatrix{Bool}, ::Type{T}=Int) where {T<:Integer}
     nx, ny = size(param_mask)
-    idx_map = zeros(Int, nx, ny)
+    idx_map = zeros(T, nx, ny)
     k = 0
     for j in 1:ny, i in 1:nx
         if param_mask[i, j]

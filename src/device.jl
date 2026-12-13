@@ -191,7 +191,7 @@ function _device_model(backend, config, dc_host, mask, ::Type{T}) where T
             idy=T(inv(config.dy)), eps_over_dt=T(eps0/config.dt),
             hdx=T(config.dt/(mu0*config.dx)), hdy=T(config.dt/(mu0*config.dy)))
     slots = isnothing(mask) ? KA.zeros(backend, Int32, 0, 0) :
-                             _upload(backend, Int32, _build_idx_map(mask))
+                             _upload(backend, Int32, _build_idx_map(mask,Int32))
     return (; grid, dc, slots, hx, hy, ex, ey)
 end
 
