@@ -85,30 +85,13 @@ function run_forward_hand_tape(config::FDTDConfig,
     rec = zeros(nt, length(config.rx_ix))
     ax = dt / (mu0 * dx)
     ay = dt / (mu0 * dy)
-    source_scale = 1.0 / (dx * dy)
+    cell_area = dx * dy
 
     @inbounds for n in 1:nt
         n1 = n + 1
 
-        # Carry the complete state. Updated entries below overwrite the copy.
-        for j in 1:ny, i in 1:nx
-            tape.Ez[i, j, n1] = tape.Ez[i, j, n]
-            tape.Hx[i, j, n1] = tape.Hx[i, j, n]
-            tape.Hy[i, j, n1] = tape.Hy[i, j, n]
-            tape.Pz[i, j, n1] = tape.Pz[i, j, n]
-        end
-        for j in 1:ny, q in 1:p
-            tape.psi_ezx_x1[q, j, n1] = tape.psi_ezx_x1[q, j, n]
-            tape.psi_ezx_x2[q, j, n1] = tape.psi_ezx_x2[q, j, n]
-            tape.psi_hyx_x1[q, j, n1] = tape.psi_hyx_x1[q, j, n]
-            tape.psi_hyx_x2[q, j, n1] = tape.psi_hyx_x2[q, j, n]
-        end
-        for q in 1:p, i in 1:nx
-            tape.psi_ezy_y1[i, q, n1] = tape.psi_ezy_y1[i, q, n]
-            tape.psi_ezy_y2[i, q, n1] = tape.psi_ezy_y2[i, q, n]
-            tape.psi_hxy_y1[i, q, n1] = tape.psi_hxy_y1[i, q, n]
-            tape.psi_hxy_y2[i, q, n1] = tape.psi_hxy_y2[i, q, n]
-        end
+        # The staggered ranges stay fixed. Each live entry is written below.
+        # Unused edges and strip padding retain the tape's initial zeros.
 
         # Hx: bottom and top CPML operate on y-directed E differences.
         for j in 1:ny-1, i in 1:nx
@@ -185,7 +168,7 @@ function run_forward_hand_tape(config::FDTDConfig,
             tape.Pz[i, j, n1] = dc.c1[i, j] * pold + dc.c2[i, j] * enew
         end
 
-        delta_e = dc.cb[si, sj] * src_waveform[n] * source_scale
+        delta_e = dc.cb[si, sj] * src_waveform[n] / cell_area
         tape.Ez[si, sj, n1] += delta_e
         tape.Pz[si, sj, n1] += dc.c2[si, sj] * delta_e
 

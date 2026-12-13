@@ -60,7 +60,7 @@ end
             eps_inf, deps, tau, sigma, config.dt, config.nx, config.ny,
         )
         delta_e = dc.cb[5, 5] * src[1] / (config.dx * config.dy)
-        @test isapprox(tape.Ez[5, 5, 2], delta_e; rtol=1e-14, atol=0.0)
+        @test tape.Ez[5, 5, 2] == delta_e
         @test isapprox(tape.Pz[5, 5, 2], dc.c2[5, 5] * delta_e; rtol=1e-14, atol=0.0)
         @test rec[1, 1] == tape.Ez[5, 5, 2]
     end
@@ -149,6 +149,12 @@ end
         @test any(!iszero, tape.psi_hxy_y2)
         @test any(!iszero, tape.psi_ezx_x2)
         @test any(!iszero, tape.psi_ezy_y2)
+        @test iszero(@view tape.Ez[[1,end],:,:])
+        @test iszero(@view tape.Pz[:,[1,end],:])
+        @test iszero(@view tape.Hx[:,end,:])
+        @test iszero(@view tape.Hy[end,:,:])
+        @test iszero(@view tape.psi_ezx_x1[1,:,:])
+        @test iszero(@view tape.psi_ezy_y2[:,end,:])
 
         expected = sizeof(Float64) * (problem.config.nt + 1) *
                    (4 * problem.config.nx * problem.config.ny +
