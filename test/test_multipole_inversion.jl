@@ -103,6 +103,19 @@ end
 end
 
 import GPRADFWI: TraceFit
+@testset "A clipped trace direction can lose all its descent" begin
+    # With x1 nearly at zero, projecting the unconstrained direction
+    # (-2,1) leaves an ascent in x2. At x1 = 0 the second column gives
+    # x2 = dot(A[:,2],b) / dot(A[:,2],A[:,2]) by ordinary least squares.
+    A = [1. 1.; 0. .1]
+    b = [-1.,.1]
+    x,h = TraceFit.fit_traces(z -> A*z, b, [1e-8,0.], ones(2), [0.,-5.], [1.,5.])
+    expected = [0.,-.99/1.01]
+    @test x ≈ expected rtol=1e-7
+    @test last(h) ≈ .5sum(abs2,A*expected-b) rtol=1e-12
+    @test all(diff(h) .< 0)
+end
+
 @testset "Trace Jacobian and bounded amplitude fit" begin
     # Includes a one-sided conductivity derivative at zero. Compare with an
     # analytic nonlinear trace map rather than the fitted objective gradient.

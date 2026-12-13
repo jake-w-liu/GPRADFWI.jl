@@ -96,21 +96,35 @@ function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, rid
         step[free] = -(V * ((relative ./ damped ./ damped) .* ((U' * view(rhs,1:length(s))) ./ first(s))))
         accepted = false
         current_loss = halfsquare(residual_norm)
-        for _ in 0:20
-            trial = clamp.(x .+ scales .* step, lower, upper)
-            trial_differences = residual(trial)
-            next_norm = norm(trial_differences)
-            f = halfsquare(next_norm)
-            slope = dot(g, (trial .- x) ./ scales)
-            if slope < 0 && f < current_loss && f <= current_loss + 1e-4 * slope
-                x = trial
-                differences = trial_differences
-                residual_norm = next_norm
-                push!(history, halfsquare(next_norm*unit))
-                accepted = true
-                break
+        # A bound can clip away the descent component of a coupled step.
+        # If every projected slope fails, restart along the free gradient
+        # with the reciprocal squared Jacobian norm as the initial step.
+        for attempt in 1:2
+            if attempt == 2
+                step[free] .= -(g[free] ./ first(s)) ./ first(s)
             end
-            step .*= 0.5
+            descending = false
+            for _ in 0:20
+                trial = clamp.(x .+ scales .* step, lower, upper)
+                trial == x && break
+                slope = dot(g, (trial .- x) ./ scales)
+                if slope < 0
+                    descending = true
+                    trial_differences = residual(trial)
+                    next_norm = norm(trial_differences)
+                    f = halfsquare(next_norm)
+                    if f < current_loss && f <= current_loss + 1e-4 * slope
+                        x = trial
+                        differences = trial_differences
+                        residual_norm = next_norm
+                        push!(history, halfsquare(next_norm*unit))
+                        accepted = true
+                        break
+                    end
+                end
+                step .*= 0.5
+            end
+            descending && break
         end
         accepted || break
     end
