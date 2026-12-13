@@ -32,8 +32,8 @@ inside = findall(==(1), maps.in_window)
 pick(item) = findall(==(item), geometry.item)
 window = only(pick("window"))
 # Column and row of cells through the centre of the target.
-column = [k for k in inside if maps.i[k] == 100]
-row = [k for k in inside if maps.j[k] == 105]
+column = sort!([k for k in inside if maps.i[k] == 100]; by=k -> maps.j[k])
+row = sort!([k for k in inside if maps.j[k] == 105]; by=k -> maps.i[k])
 
 absorber = only(pick("absorber"))
 
