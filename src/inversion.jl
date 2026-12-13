@@ -147,7 +147,7 @@ end
 
 # Only the new shot may carry a nonunit seed. Use the checkpoint sweep's
 # margins for products of a field and a residual in the coefficient pullback.
-function _add_enzyme_shot!(g, f::F, x, config, obs, wave, args...) where {F}
+function _add_enzyme_shot!(g, f::F, x, config, obs, wave, args::Vararg{Any,N}) where {F,N}
     peak = maximum(abs, wave)
     shift = 0 < peak < 0x1p-450 ? 128 : peak > 0x1p450 ? -128 : 0
     first_drive = findfirst(!iszero, wave)

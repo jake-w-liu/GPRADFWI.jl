@@ -75,6 +75,31 @@
     @test freed.x ≈ [2.,2.] atol=1e-8
 end
 
+@testset "Ordinary Enzyme shots retain the direct call's allocation count" begin
+    c = create_config(nx=7,ny=7,npml=1,dx=.01,fc=500e6,nt=2,
+                      src_ix=3,src_iy=3,rx_iy=3,rx_ix_list=[3,4])
+    e,d,t,s = map(v -> fill(v,7,7), (4.,.7,3c.dt,.005))
+    medium = MultiPoleDebyeMedium(cat(d,.4d;dims=3),cat(t,2t;dims=3))
+    mask = falses(size(e))
+    mask[3:4,3] .= true
+    x, obs, w = e[mask], zeros(2,2), [.001,.002]
+    function check_shot(f::F, args) where F
+        g, ref = zeros(2), zeros(2)
+        shot() = GPRADFWI._add_enzyme_shot!(g,f,x,c,obs,w,args...)
+        direct() = Enzyme.autodiff(Enzyme.Reverse,f,Enzyme.Active,
+            Enzyme.Duplicated(x,ref),Enzyme.Const(c),Enzyme.Const(obs),Enzyme.Const(w),
+            map(Enzyme.Const,args)...)
+        shot()
+        direct()
+        @test g == ref
+        # Calibrate against the same differentiated solver and Julia allocator.
+        @test (@allocations shot()) <= (@allocations direct())
+        @test g == ref
+    end
+    check_shot(forward_misfit,(e,d,t,s,mask,:eps_inf))
+    check_shot(multipole_forward_misfit_eps,(e,medium,s,mask))
+end
+
 @testset "Monolithic 2D Enzyme gradients at extreme amplitudes" begin
     c = create_config(nx=7, ny=7, npml=2, dx=.01, fc=500e6, nt=1, src_ix=3, src_iy=3,
                       rx_ix_list=[3], rx_iy=3)
