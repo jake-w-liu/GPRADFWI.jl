@@ -1,4 +1,4 @@
-# julia --project=. examples/run_dispersive_joint.jl OUTPUT [cpu|cuda|metal] [primary|primary_aperture|asymmetric] [all|clean|noise|controls|support] [batch_size]
+# julia +1.13.5 --threads=1,4 --project=. examples/run_dispersive_joint.jl OUTPUT [cpu|cuda|metal] [primary|primary_aperture|asymmetric] [all|clean|noise|controls|support] [batch_size]
 # Single-band controls use one transmission per source position. The broadband
 # fits use three independent transmissions per position, with equal band weight
 # after normalization by the measured scattered energy. The 30 dB experiment

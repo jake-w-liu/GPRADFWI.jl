@@ -1,6 +1,7 @@
 # The two passes of the single-sweep AD gradient and of the hand-derived adjoint,
 # each against the forward solve timed in the same process.
-#   julia --project=. examples/benchmark_split.jl [primary|medium] output.csv [repetitions]
+#   julia +1.13.5 --threads=1,1 --project=. examples/benchmark_split.jl primary output.csv 7
+# Replace primary with medium for the other grid.
 # One process with one computing thread (bound as in peak_memory.jl). Every timed call
 # records the processors that the rest of the machine kept busy during it, and the table
 # gives the fastest and the median of the repetitions, which run in turn.

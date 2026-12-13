@@ -53,7 +53,11 @@ fit.eps_inf_est[mask]  # fitted relative permittivity
 fit.loss_history       # initial loss and each accepted update
 ```
 
-Use `:both` to fit permittivity and conductivity together. In 3D, `param_type=:material` also fits each pole's strength and relaxation time. The CPU Enzyme gradients differentiate only the coefficients of the bounding box of the selected cells. In 2D their reverse pass stores 2 + N values per box cell and time step for N poles (four for the four-property gradient `debye_gradient`), one value per receiver and time step, and no other field values. It runs in one sweep when the box values fit in 256 MiB and otherwise in blocks of time steps that it recomputes. The 3D gradient stores the box values for each of the three electric components, again with one value per receiver and time step, and chooses its blocks in the same way; a second level of blocks is available through `segment_size`. For direct 3D gradient evaluation, use `gradient3d` for the discrete adjoint or `ad_gradient3d` for Enzyme.
+Use `:both` to fit permittivity and conductivity together. In 3D, `param_type=:material` also fits each pole's strength and relaxation time. The `on_stop` keyword of `run_fwi` and `run_fwi_multisource` accepts a function that receives the stopping reason once. The possible values are `:projected_gradient`, `:iteration_limit` and `:line_search`. Use `callback` for the initial state and each accepted update.
+
+The default 2D CPU gradient, `:checkpointed`, differentiates the coefficients within the bounding box of the selected cells. Its reverse pass stores 2 + N values per box cell and time step for N poles, plus one value per receiver and time step. The four-property gradient `debye_gradient` stores four values per box cell and time step. If the box values fit in 256 MiB the solver uses one sweep. Otherwise it recomputes blocks of time steps. The separate `:enzyme` option differentiates the full 2D solve in one call.
+
+For a 3D gradient, call `gradient3d` for the discrete adjoint or `ad_gradient3d` for Enzyme. The latter stores the box values for each of the three electric components, plus one value per receiver and time step. It chooses blocks in the same way as the 2D checkpointed gradient. Use `segment_size` for a second level of blocks.
 
 ## Simulate a 3D shot
 
@@ -78,7 +82,7 @@ In row `n`, the electric sample is at `n * grid.dt` in V/m and the magnetic samp
 
 ## CPU and GPU execution
 
-The CPU solver runs on Windows, Linux, and macOS. Start Julia with `julia --threads=auto` to enable CPU threading: larger 3D grids are stepped on several threads, and the shots of a 2D objective evaluation or discrete-adjoint gradient run concurrently. For Enzyme gradients, start Julia with `julia --threads=1,N` instead. Enzyme generates slower code when Julia has more than one default thread, and the shots of a 3D Enzyme gradient then run concurrently on the `N` interactive threads. For GPU execution, add the device package to your Julia environment and load it before choosing the backend. The device package must support KernelAbstractions 0.10 (CUDA.jl 6.5.1 or later, Metal.jl 1.12.1 or later); Pkg selects such a version when the package is added to the same environment as GPRADFWI.
+The CPU solver runs on Windows, Linux, and macOS. Start Julia with `julia +1.13.5 --threads=auto` to enable CPU threading. Larger 3D grids are stepped on several threads, and the shots of a 2D objective evaluation or discrete-adjoint gradient run concurrently. For Enzyme gradients, use one default thread and N interactive threads, for example `julia +1.13.5 --threads=1,4`. The 3D Enzyme gradient can distribute shots across those four interactive threads. Extra default threads can slow down the differentiated time step. For GPU execution, add the device package to your Julia environment and load it before choosing the backend. The device package must support KernelAbstractions 0.10 (CUDA.jl 6.5.1 or later, Metal.jl 1.12.1 or later); Pkg selects such a version when the package is added to the same environment as GPRADFWI.
 
 | Device | Load | Backend |
 |---|---|---|
@@ -95,11 +99,21 @@ The folder [paper](paper) holds the scripts and the data tables behind the artic
 
 The examples include a forward and gradient calculation, a multi-source dispersive inversion, and a volumetric material inversion. [2D gradients](examples/experiments.jl) · [2D joint inversion](examples/run_dispersive_joint.jl) · [3D inversion](examples/run_inversion3d.jl) · [Benchmarks](benchmarks/results)
 
-From a checkout, run the tests and build the searchable API reference with
+From the checkout root, install the dependencies, run the tests and gradient example, and build the API reference.
 
 ```sh
-julia --project=. -e "using Pkg; Pkg.test()"
-julia --project=docs docs/make.jl
+julia +1.13.5 --startup-file=no --threads=1,4 --project=. -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
+julia +1.13.5 --startup-file=no --threads=1,4 --project=. examples/experiments.jl
+julia +1.13.5 --startup-file=no --threads=1,4 --project=docs docs/make.jl
 ```
+
+To generate and verify the default joint inversion, use the same directory and scene name in both commands.
+
+```sh
+julia +1.13.5 --threads=1,4 --project=. examples/run_dispersive_joint.jl OUTPUT cpu primary
+julia +1.13.5 --threads=1,4 --project=. examples/verify_dispersive_joint.jl OUTPUT primary
+```
+
+Omitting the scene from the verification command requires results for all three scenes.
 
 Open `docs/build/index.html` to browse the guide and API. GPRADFWI is distributed under the [MIT license](LICENSE).

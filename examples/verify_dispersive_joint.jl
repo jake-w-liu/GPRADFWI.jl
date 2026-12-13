@@ -1,5 +1,6 @@
-# julia --project=. examples/verify_dispersive_joint.jl OUTPUT [primary|primary_aperture|asymmetric]
-# julia --project=. examples/verify_dispersive_joint.jl OUTPUT seeds [cpu|cuda]
+# julia +1.13.5 --threads=1,4 --project=. examples/verify_dispersive_joint.jl OUTPUT [primary|primary_aperture|asymmetric]
+# julia +1.13.5 --threads=1,4 --project=. examples/verify_dispersive_joint.jl OUTPUT seeds [cpu|cuda]
+# For the default generation run, pass OUTPUT primary. Omitting the scene checks all three.
 module DispersiveJointVerification
 
 using GPRADFWI, LinearAlgebra, Random, SHA, Statistics
