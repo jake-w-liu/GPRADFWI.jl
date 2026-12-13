@@ -74,7 +74,9 @@ function _inclusion_maps(bg, cells, q, values, active)
     for f in active
         @inbounds for k in eachindex(cells)
             I = cells[k]
-            maps[f][I] += q[k]*(values[f]-bg[f][I])
+            # Full occupancy must recover the fitted value even if subtracting
+            # a much larger background rounds away the entire contrast endpoint.
+            maps[f][I] = isone(q[k]) ? values[f] : bg[f][I] + q[k]*(values[f]-bg[f][I])
         end
     end
     return maps

@@ -170,3 +170,20 @@ end
     @test all(.!rlocal.support .| disconnected)
     @test count(rlocal.support .& compact)/count(rlocal.support .| compact)>0.65
 end
+
+@testset "A fully occupied cell takes its fitted material exactly" begin
+    c = create_config(nx=8,ny=8,nt=7,dx=.01,fc=500e6,npml=1,src_ix=4,src_iy=4,
+                      rx_iy=4,rx_ix_list=[4,5])
+    w = [.001;zeros(6)]
+    target = falses(8,8)
+    target[4,4] = true
+    # A very slow host pole makes host + (tau - host) round to zero.
+    bg = (fill(4.,8,8),fill(2.,8,8),fill(1e8,8,8),fill(.004,8,8))
+    truth = map(copy,bg)
+    truth[3][target] .= 2e-9  # upper bound and clamped starting value
+    data = run_forward!(c,truth...,w)
+    r = fit_dispersive_inclusion([c],[data],[w],bg...,target,bg[1];fixed_support=target)
+    @test first(r.history).loss == 0.
+    @test only(r.tau_est[target]) == r.material[3] == 2e-9
+    @test r.tau_est == truth[3]
+end
