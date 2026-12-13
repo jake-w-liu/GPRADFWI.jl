@@ -25,6 +25,33 @@ using .Inversion3DExample: CASES, problem, rows_from_csv, validate_replay_setup
     @test @allocated(pack(records,host,w)) <= bytes+4096
 end
 
+@testset "Scalar trial costs and band scores reuse storage" begin
+    ex=Inversion3DExample
+    a=[reshape(sin.(1.:(n*20)),n,20) for n in (400,400,180,180,120,120)]
+    b=[cos.(r) for r in a]
+    host=map(r->fill(.125,size(r)),a)
+    w=collect(.25:.25:1.5)
+    bands=[1:2,3:4,5:6]
+    energy(x,y,s)=sum(k->sum(abs2,x[k]-y[k]),s)
+    ratios=[energy(a,b,s)/energy(b,host,s) for s in bands]
+    @test ex.band_error_ratios(a,b,host,bands)==ratios
+    views=map(x->view(x,[1,5,7,8],:),a)
+    zeros_like=map(zero,views)
+    @test ex.band_energy!(Float64[],views,zeros_like,1:2)==energy(views,zeros_like,1:2)
+    @test ex.band_errors(a,b,host,bands)==sqrt.(ratios)
+    @test ex.band_errors(a,b,host,[[1],[3],[5]])==
+          [sqrt(energy(a,b,[k])/energy(b,host,[k])) for k in (1,3,5)]
+    @test @allocated(ex.band_errors(a,b,host,bands)) <= maximum(sizeof,a)+4096
+    stack(x)=reduce(vcat,[vec(w[i]*(x[i]-host[i])) for i in eachindex(x)])
+    data=stack(b)
+    work=similar(data)
+    for pred in (a,b,a)
+        @test ex.trial_loss!(work,pred,host,w,data)==sum(abs2,stack(pred)-data)/2
+    end
+    @test data==stack(b)
+    @test @allocated(ex.trial_loss!(work,a,host,w,data)) <= 4096
+end
+
 @testset "Archived 3D acquisition, truth and priors" begin
     ctx=problem()
     rows=rows_from_csv(joinpath(@__DIR__,"..","benchmarks","results","inversion3d.csv"))

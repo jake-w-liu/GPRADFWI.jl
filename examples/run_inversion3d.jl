@@ -80,7 +80,10 @@ end
 # The fit retains each prediction. Allocate its vector once and fill in
 # shot order, with time varying fastest within each receiver.
 function weighted_traces(records,baseline,weights)
-    traces=Vector{Float64}(undef,sum(length,records))
+    return weighted_traces!(Vector{Float64}(undef,sum(length,records)),records,baseline,weights)
+end
+
+function weighted_traces!(traces,records,baseline,weights)
     offset=0
     for k in eachindex(records,baseline,weights)
         shot,bg=records[k],baseline[k]
@@ -90,12 +93,38 @@ function weighted_traces(records,baseline,weights)
             traces[offset]=weights[k]*(shot[i]-bg[i])
         end
     end
+    offset==length(traces) || throw(DimensionMismatch("incorrect trace buffer length"))
     return traces
 end
 
-function band_errors(a,b,bg,bands)
-    [sqrt(sum(k->sum(abs2,a[k]-b[k]),band)/sum(k->sum(abs2,b[k]-bg[k]),band)) for band in bands]
+# Contour trials consume only the scalar loss. The Jacobian still needs
+# independent predictions from weighted_traces.
+function trial_loss!(work,records,baseline,weights,data)
+    weighted_traces!(work,records,baseline,weights)
+    work .-= data
+    return sum(abs2,work)/2
 end
+
+# Reuse one shot buffer while preserving the dense sum(abs2, x-y) order.
+function band_energy!(work,x,y,band)
+    return sum(band) do k
+        a,b=x[k],y[k]
+        axes(a)==axes(b) || throw(DimensionMismatch("different gather shapes for shot $k"))
+        resize!(work,length(a))
+        for (j,i) in enumerate(eachindex(a,b))
+            work[j]=a[i]-b[i]
+        end
+        sum(abs2,work)
+    end
+end
+
+function band_error_ratios(a,b,bg,bands)
+    T=promote_type(eltype(first(a)),eltype(first(b)),eltype(first(bg)))
+    work=Vector{T}(undef,0)
+    return [band_energy!(work,a,b,band)/band_energy!(work,b,bg,band) for band in bands]
+end
+
+band_errors(a,b,bg,bands)=sqrt.(band_error_ratios(a,b,bg,bands))
 
 function csv(path,rows)
     open(path,"w") do io
@@ -186,7 +215,6 @@ function fit_geometry(grid,host,mask,image,tr,observed,baseline,weights;backend=
     data=stack(observed)
     mix(q,p)=voxel_mixture(host,cells,q,p)
     predict(q,p)=stack(waves(mix(q,p)))
-    cost(q,p)=sum(abs2,predict(q,p)-data)/2
     lo=[1.,.05,.04e-9,0.]; hi=[25.,25.,2e-9,.08]; sc=[4.,3.,.3e-9,.006]
     hostvalues=[median(a[mask]) for a in (host.eps_inf,host.strengths[1],host.relaxation_times[1],host.sigma)]
     lower=[minimum(p->p[k],points) for k in 1:3]
@@ -227,6 +255,8 @@ function fit_geometry(grid,host,mask,image,tr,observed,baseline,weights;backend=
     supports=filter(any,[distance.>=cut for cut in (-.35,-.15,0.,.15,.35)])
     isempty(supports) && error("the smooth contour misses every eligible voxel")
     prop=winner[10:13]
+    work=similar(data)
+    cost(q,p)=trial_loss!(work,waves(mix(q,p)),baseline,weights,data)
     support=argmin(q->cost(q,prop),supports)
     fit_material(q,p)=TraceFit.fit_traces(z->predict(q,z),data,p,sc,lo,hi;max_iter=15,ridge=1e-4,h=step)
     prop,hist=fit_material(support,prop); record!("binary",hist)
@@ -280,8 +310,9 @@ function generate(dir;backend=nothing,selection="all")
     train,baseline=apply(ctx,tr,truth),apply(ctx,tr,host)
     held,heldbase=apply(ctx,te,truth),apply(ctx,te,host)
     weights=ones(length(tr.sources))
+    energy_work=Float64[]
     for band in tr.bands
-        weights[band].=inv(sqrt(sum(k->sum(abs2,train[k]-baseline[k]),band)))
+        weights[band].=inv(sqrt(band_energy!(energy_work,train,baseline,band)))
     end
     rows=NamedTuple[]
     function score(name,m,fitbands,known_support,rank,condition,estimated_support=nothing)
@@ -494,15 +525,15 @@ function replay(dir;assemble=false)
         end
         m=DebyeModel3D(e,s;strengths=(d1,d2),relaxation_times=(t1,t2))
         trpred=apply(ctx,tr,m); tepred=apply(ctx,te,m)
-        errors(pred,obs,bg,bands)=[sum(k->sum(abs2,pred[k]-obs[k]),b)/sum(k->sum(abs2,obs[k]-bg[k]),b) for b in bands]
-        trainerr=errors(trpred,train,train_bg,tr.bands); testerr=errors(tepred,held,held_bg,te.bands)
+        trainerr=band_error_ratios(trpred,train,train_bg,tr.bands)
+        testerr=band_error_ratios(tepred,held,held_bg,te.bands)
         vertical=findall(s->s.component===:Ez,te.sources)
         check(key,value)=isapprox(parse(Float64,getproperty(row,key)),value;rtol=2e-8,atol=1e-9) ||
                          error("$case $key disagrees with native replay")
         check(:fitted_train_relative,sqrt(mean(trainerr[indices])))
         check(:all_band_train_relative,sqrt(mean(trainerr)))
         check(:heldout_relative,sqrt(mean(testerr)))
-        check(:heldout_vertical_relative,sqrt(mean(errors(tepred,held,held_bg,[[k] for k in vertical]))))
+        check(:heldout_vertical_relative,sqrt(mean(band_error_ratios(tepred,held,held_bg,[[k] for k in vertical]))))
         for (key,field,bg) in ((:est_eps_contrast,e,host.eps_inf),(:est_sigma_contrast_Spm,s,host.sigma))
             anomaly=field-bg
             check(key,mean(anomaly[ctx.true_support])-mean(anomaly[ctx.mask .& .!ctx.true_support]))
