@@ -34,9 +34,8 @@ case "$script:${6:-}" in
     *) [[ $3 == --threads=1,1 ]] ;;
 esac
 echo "$script ${6:-} ${GPR_MAX_ITER:-unset} ${GPR_GRADIENT:-unset}" >>"$base/events"
-# Only the common.jl producers append smoke. The collector and the GPU
-# example use an explicit directory supplied by the launcher.
-if [[ $script == exp_* && -v GPR_SMOKE ]]; then GPR_DATA+="/smoke"; fi
+# The Julia producers and the noise collector append smoke.
+if [[ ( $script == exp_* || $script == collect_noise_runs.jl ) && -v GPR_SMOKE ]]; then GPR_DATA+="/smoke"; fi
 [[ -d $GPR_DATA && $GPR_DATA == */.gpr-* ]]
 if [[ $mode == empty || $mode == empty_control && ${6:-} == image_eps_sigma ]]; then exit 0; fi
 case "$script" in

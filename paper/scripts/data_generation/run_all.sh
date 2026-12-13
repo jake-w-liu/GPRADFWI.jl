@@ -9,8 +9,8 @@
 # separately with run_3d.sh; the timing tables come from run_benchmarks.sh.
 set -euo pipefail
 shopt -s nullglob
-# Shared with run_3d.sh and run_benchmarks.sh. common.jl appends /smoke
-# itself, whereas explicit file arguments and collect_noise_runs.jl do not.
+# The experiment scripts and the noise collector append /smoke to GPR_DATA.
+# Explicit file arguments already point into the selected output directory.
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -f "$here/../../../Project.toml" ]]; then default_pkg="$here/../../.."; else default_pkg="$here/../../GPRADFWI.jl"; fi
 pkg="${GPR_PACKAGE:-$default_pkg}"
@@ -163,7 +163,7 @@ generate_noise() {
 }
 collect_noise() {
   stage_inputs noise_runs "$data"/noise_runs/*.csv || return 1
-  env "${settings[@]}" GPR_DATA="$work" julia "$julia_channel" --startup-file=no \
+  env "${settings[@]}" GPR_DATA="${work%"$smoke"}" julia "$julia_channel" --startup-file=no \
     --threads=1,1 --project="$pkg" "$here/collect_noise_runs.jl" || return $?
   [[ -s "$work/noise_summary.csv" ]]
 }
