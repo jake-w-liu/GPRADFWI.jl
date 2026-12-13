@@ -230,7 +230,10 @@ end
     mask[3,3,3] = true
     # At this step and volume the first field is -wave[1]. Its derivatives
     # are -E/4 and -E/2 with respect to permittivity and conductivity.
-    for (field,datum,r) in ((2.0^54,2^54+1,-1.), (1.,big(1.)-big(2.)^(-60),2.0^-60))
+    # A rational may have more significant bits than the current BigFloat precision.
+    q = big(2)^288
+    for (field,datum,r) in ((2.0^54,2^54+1,-1.), (1.,big(1.)-big(2.)^(-60),2.0^-60),
+                            (1.,(q+1)//q,-0x1p-288))
         data = fill(datum,1,1)
         args = (g,m,p,[p],[-field],data)
         for T in (Float32,Float64), backend in (nothing,GPRADFWI.KA.CPU())

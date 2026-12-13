@@ -539,6 +539,13 @@ end
 EnzymeRules.@easy_rule(_wide_residual(x::Float64,n::_WideCount), (1.0,@Constant))
 @inline _receiver_residual(a::_ReceiverFloat,b::_WideCount) = _wide_residual(Float64(a),b)
 @inline _receiver_residual(a::_WideCount,b::_ReceiverFloat) = -_wide_residual(Float64(b),a)
+# Converting an exact rational to BigFloat before subtraction can discard
+# the entire residual, even when the difference is a normal Float64.
+function _receiver_residual(a::_ReceiverFloat,b::Rational)
+    isfinite(a) && isfinite(b) || return Float64(a) - Float64(b)
+    return Float64(Rational{BigInt}(a) - big(b))
+end
+_receiver_residual(a::Rational,b::_ReceiverFloat) = -_receiver_residual(b,a)
 _receiver_residual(a::Real,b::Real) = Float64(big(a) - big(b))
 
 function _accumulate_receiver_loss(parts, synthetic, observed)
