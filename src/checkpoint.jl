@@ -15,7 +15,8 @@ The step count of the last block can be smaller than `block_size`. The first
 pass stops at the start of that block. Its preceding steps are replayed once.
 `state_bytes` counts three field components, one polarization per pole and
 eight compact CPML strips. `checkpoint_bytes` is the payload of the saved block boundaries.
-A one-block solve saves no boundary and replays no steps.
+A single block needs no boundary or scheduled replay. The schedule excludes
+the optional scale probe for extreme sources counted in `stats.replayed_steps`.
 
 The method with a `mask` is the schedule of [`checkpointed_gradient`](@ref)
 (with `npoles` poles) and of [`debye_gradient`](@ref) (`pole_gradients=true`),
@@ -129,7 +130,9 @@ the coefficient constructor. Only one block's record is live at a time.
 
 Return `(; misfit, gradient, schedule, stats)`. The `stats` counters record
 the payload of the allocated restart arrays and of the window record, and the
-number of forward steps repeated during the reverse sweep.
+number of repeated forward steps. A source above `2^450`, or one with nonzero
+magnitudes below `2^-450` and above `2^256`, can incur up to one extra
+sweep to choose the reverse seed scale.
 
 Only the coefficients of the window, the bounding box of the selected cells, are
 differentiated. Enzyme differentiates a version of the time step whose fields

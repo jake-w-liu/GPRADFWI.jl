@@ -141,6 +141,30 @@ using Test, LinearAlgebra, GPRADFWI
     end
 end
 
+@testset "A matched late pulse cannot erase an earlier 2D gradient" begin
+    base = create_config(nx=5,ny=5,dx=1.,fc=1e6,npml=0,nt=2,
+                         src_ix=3,src_iy=3,rx_iy=3,rx_ix_list=[3,4])
+    c = FDTDConfig(5,5,1.,1.,4eps0,2,base.cpml,base.source,base.rx_ix,base.rx_iy)
+    e = fill(4.,5,5)
+    z = zero(e)
+    mask = falses(size(e))
+    mask[3,3] = true
+    # cb = 1. Step two rounds to exactly the observed pulse. Only step one
+    # contributes, with derivatives -E/4 and -E/2 in the two material units.
+    scratch = Any[]
+    for a in (0x1p-460,0x1p-510,0x1p-522), b in (0.5,0x1p450,0x1p451,0x1p482), block_size in (1,2), other in (0.,1.)
+        w = [a,b]
+        obs = run_forward!(c,e,z,z,z,w)
+        @test obs[:,1] == w && iszero(obs[1,2])
+        # The second channel cannot depend on the source cell at step one.
+        obs[1,1], obs[1,2] = 0., other
+        out = checkpointed_gradient([4.,0.],c,obs,w,e,z,z,z,mask,:both;block_size,scratch)
+        @test out.misfit == a^2/2 + other^2/2
+        @test out.stats.replayed_steps == out.schedule.replayed_steps + (b > 0x1p256 ? c.nt : 0)
+        @test out.gradient ≈ -a^2 .* [.25,.5] rtol=4eps() # rounded denominator pullback
+    end
+end
+
 @testset "The 2D reverse sweep preserves extreme finite derivatives" begin
     c = create_config(nx=7, ny=7, dx=0.01, fc=500e6, npml=2, nt=1,
                       src_ix=3, src_iy=3, rx_iy=3, rx_ix_list=[3])

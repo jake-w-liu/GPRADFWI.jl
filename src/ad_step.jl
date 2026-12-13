@@ -804,6 +804,31 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     foreach(a -> fill!(a, 0.0), dmaterial)
     foreach(a -> fill!(a, 0.0), drows)
     _copy_arrays!(fixed, material)
+    # A late, exactly fitted pulse can erase an earlier gradient if its
+    # peak alone selects a small seed. For extreme drives only, probe the
+    # residuals against the fields and sources up to their own step.
+    peak = maximum(abs, waveform)
+    tiny = any(x -> 0 < abs(x) < 0x1p-450, waveform)
+    shift, replayed_steps = if peak > 0x1p450 || (tiny && peak > 0x1p256)
+        choice = _flush_subnormals() do
+            amplitude = 0.0
+            for n in eachindex(waveform)
+                step(state, material, profiles, config, waveform[n], boundary_polarization)
+                amplitude = max(amplitude, abs(waveform[n]), maximum(abs, state.Ez))
+                for r in eachindex(receivers)
+                    residual = state.Ez[receivers[r] + 1] - obs[n, r]
+                    # Reserve a factor of 2^256 for the material pullback
+                    # after applying the larger seed (2^128).
+                    amplitude * abs(residual) >= 0x1p640 && return (-128, n)
+                end
+            end
+            return (128, config.nt)
+        end
+        foreach(a -> fill!(a, 0.0), state)
+        choice
+    else
+        (tiny ? 128 : 0, 0)
+    end
     checkpoints = Vector{typeof(state)}(undef, schedule.checkpoints)
     _flush_subnormals() do
         for b in eachindex(checkpoints)
@@ -820,15 +845,12 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     end
 
     checkpoint_bytes = sum(boundary -> sum(sizeof, boundary), checkpoints; init=0)
-    replayed_steps = 0
     loss_parts = (0.0, 0.0)
     block_parts = zeros(2)
     # The coefficient cotangents multiply a field by a residual. At extreme
     # amplitudes this product can flush to zero, or its division by the
     # material denominator can overflow. Keep one binary scale across all
     # blocks, including their terminal cotangents, through the material VJP.
-    peak = maximum(abs, waveform)
-    shift = 0 < peak < 0x1p-450 ? 128 : peak > 0x1p450 ? -128 : 0
     seed_scale = ldexp(1.0, shift)
     for b in schedule.nblocks:-1:1
         start = if b == 1
