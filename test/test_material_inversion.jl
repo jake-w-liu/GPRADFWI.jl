@@ -297,3 +297,41 @@ end
     @test (@allocated residuals()) < 2sizeof(expected)
     @test all(==(x),gathers[1]) && all(isone,target[2])
 end
+
+@testset "Ranked boundary groups and individual trials" begin
+    for n in 0:33
+        sizes = unique(min.(n,(16,8,4,2,1)))
+        expected = [1:k for k in sizes if k>0]
+        append!(expected,(k:k for k in 2:n))
+        @test collect(GPRADFWI._boundary_trials(n)) == expected
+    end
+end
+
+@testset "Three ranked boundary cells still admit a two-cell update" begin
+    # On the first step each co-located channel depends only on its source cell.
+    # A sharp central square leaves three observed neighbors outside the support.
+    neighbors = [(3,4),(4,3),(6,5)]
+    configs = [create_config(nx=8,ny=8,dx=.01,fc=450e6,npml=1,nt=1,
+                             src_ix=i,src_iy=j,rx_iy=j,rx_ix_list=[i]) for (i,j) in neighbors]
+    waves = [[.001] for _ in configs]
+    bg = map(v -> fill(v,8,8),(4.,2.,.22e-9,.004))
+    mask = falses(8,8)
+    mask[2:7,2:7] .= true
+    image = copy(bg[1])
+    image[4:5,4:5] .= 6.
+    dt = configs[1].dt
+    response(e) = .001dt / (.01^2 * (eps0*(e + 2dt/(.22e-9 + dt/2)) + .004dt/2))
+    step = response(6.) - response(4.)
+    fractions = [.65,.60,.10]
+    obs = [fill(response(4.) + a*step,1,1) for a in fractions]
+    # In units of step^2/2 the three flips cost 1.0925, the initial square
+    # costs .7925, the first two flips cost .2925 and the first alone costs .4925.
+    r = fit_dispersive_inclusion(configs,obs,waves,bg...,mask,image;
+                                 fit_poles=false,widths=(.01,),iterations=1,refinement_steps=1)
+    expected = image .== 6.
+    expected[3,4] = expected[4,3] = true
+    @test r.support == expected
+    boundary = first(h for h in r.history if h.stage === :boundary)
+    @test boundary.loss ≈ .2925 * step^2/2
+    @test last(r.history).loss < .10 * step^2/2
+end

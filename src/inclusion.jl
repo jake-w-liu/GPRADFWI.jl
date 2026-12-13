@@ -134,6 +134,16 @@ function _fit_subset(response, reference, x, active, scales, lower, upper, iters
     return expand(z), history
 end
 
+# Start at the smallest listed group that covers all available cells,
+# or at 16 if more cells are available. Rank 1 is the last group.
+function _boundary_trials(n)
+    groups = (16,8,4,2,1)
+    start = something(findlast(>=(n),groups),1)
+    offset = length(groups)-1
+    return (k <= length(groups) ? (1:min(n,groups[k])) : (k-offset:k-offset)
+            for k in start:n+offset)
+end
+
 function _support_boundary(mask, cells, support)
     q = falses(size(mask))
     q[cells] = support
@@ -164,11 +174,12 @@ is the damping relative to the largest singular value.
 The final binary update moves boundary cells using the material gradients
 (the four compiler-generated gradients, or the hand adjoint of permittivity and
 conductivity when `fit_poles=false`). It ranks the outline cells by the
-first-order decrease of the loss, tries the 16, 8, 4, 2 and 1 best-ranked cells
-together and then each further ranked cell on its own, and accepts the first
-set that lowers the loss, refitting the material values after each accepted
-move. It stops when no ranked cell lowers the loss. Exterior properties remain
-fixed.
+first-order decrease of the loss. It tries the 16, 8, 4, 2 and 1 best-ranked
+cells together, capping each group at the number available and skipping
+repeated groups. It then tries each further ranked cell on its own. It accepts
+the first set that lowers the loss and refits the material values after each
+accepted move. It stops when no ranked cell lowers the loss. Exterior properties
+remain fixed.
 
 Pass one positive `shot_weights` multiplier per gather to weight the waveform
 residuals (e.g., inverse scattered-signal norm per frequency band).
@@ -373,15 +384,8 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
         # Nested sets of the best-ranked cells first, then each further ranked
         # cell alone: the first-order ranking can place a cell whose move raises
         # the loss above cells whose moves lower it.
-        trials = UnitRange{Int}[]
-        nflip = min(16,length(candidates))
-        while nflip > 0
-            push!(trials,1:nflip)
-            nflip ÷= 2
-        end
-        append!(trials,(k:k for k in 2:length(candidates)))
         accepted = false
-        for range in trials
+        for range in _boundary_trials(length(candidates))
             trial = copy(support)
             ids = @view candidates[range]
             trial[ids] .= .!trial[ids]
