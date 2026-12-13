@@ -390,6 +390,25 @@ function _ad_first_trial_gradient!(stage::_ADFirstTrial, x)
     return stage.eager ? g : nothing
 end
 
+# Consume each shot gradient in source order. A survey can have many more
+# shots than workers, and a gradient can be as large as the model.
+function _sum_shot_gradients!(f::F, total, n) where {F}
+    _, width = _shot_pool()
+    if width == 1
+        for k in 1:n
+            total .+= f(k)
+        end
+    else
+        for first_shot in 1:width:n
+            count = min(width, n-first_shot+1)
+            for part in _map_shots(j -> f(first_shot+j-1), count)
+                total .+= part
+            end
+        end
+    end
+    return total
+end
+
 """
     run_fwi_multisource(configs, obs_datas, src_waveforms, eps_inf_init,
                         deps_map, tau_map, sigma_init, param_mask;
@@ -750,11 +769,9 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                     # The forward stages of this point are stored; each serves one gradient.
                     stages = copy(hand_cache.shots)
                     empty!(hand_cache.shots)
-                    for part in _map_shots(k -> _hand_shot_reverse(configs[k], stages[k], runs, ncells, param_type),
-                                           length(configs))
-                        g .+= part
+                    return _sum_shot_gradients!(g, length(configs)) do k
+                        _hand_shot_reverse(configs[k], stages[k], runs, ncells, param_type)
                     end
-                    return g
                 end
                 # No stage is stored for this point (the first trial was rejected). Both
                 # stages run in the history buffers that the recorded trials use, in the
@@ -762,24 +779,17 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                 empty!(hand_cache.shots)
                 eps_inf, sigma = _unpack_material_maps(x, eps_inf_init, sigma_init, param_mask, param_type)
                 histories = hand_cache.histories
-                results = _map_shots(length(configs)) do k
+                return _sum_shot_gradients!(g, length(configs)) do k
                     history = isassigned(histories, k) ? histories[k] :
                               Matrix{Float64}(undef, ncells, configs[k].nt + 1)
                     stage = _hand_shot_forward(configs[k], obs_datas[k], src_waveforms[k], eps_inf, deps_map,
                                                tau_map, sigma, runs, ncells; traces=history)
-                    (stage.traces, _hand_shot_reverse(configs[k], stage, runs, ncells, param_type))
+                    histories[k] = stage.traces
+                    _hand_shot_reverse(configs[k], stage, runs, ncells, param_type)
                 end
-                for (k, (history, part)) in enumerate(results)
-                    histories[k] = history
-                    g .+= part
-                end
-                return g
             end
             # The shots share only inputs that they read. Their sum keeps the shot order.
-            for part in _map_shots(k -> hand_adjoint_gradient(shot(k)...), length(configs))
-                g .+= part
-            end
-            return g
+            return _sum_shot_gradients!(k -> hand_adjoint_gradient(shot(k)...), g, length(configs))
         end
         for k in eachindex(configs)
             args = shot(k)

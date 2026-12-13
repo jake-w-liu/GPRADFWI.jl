@@ -19,6 +19,19 @@ fit = run_fwi_multisource(configs, observed, waves, host..., mask; max_iter=4,
 println("misfit reduction ", last(fit.loss_data_history) / first(fit.loss_data_history))
 println("losses ", repr(fit.loss_history))
 println("model ", repr(fit.eps_inf_est[mask]))
+# Every shot in a batch must see the preceding batch already reduced.
+total = zeros(2)
+values = [1e20, 1., -1e20, 2., 4., 7., 3.]
+GPRADFWI._sum_shot_gradients!(total, length(values)) do k
+    @assert total[1] == ((k-1) ÷ threads)*threads
+    [1.,values[k]]
+end
+@assert total == [7.,16.]
+recomputed = run_fwi_multisource(configs, observed, waves, host..., mask; max_iter=4,
+                                 gradient_backend=:adjoint, lambda=1e-3, verbose=false,
+                                 keep_forward_bytes=0)
+@assert recomputed.grad_norm_history == fit.grad_norm_history
+@assert recomputed.eps_inf_est == fit.eps_inf_est
 # With several threads every shot has its own task in the pool named above,
 # and a failed shot raises its own error.
 caller = current_task()
