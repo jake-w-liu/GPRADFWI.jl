@@ -287,3 +287,25 @@ end
     @test all(v -> abs(v) > floatmin(Float64), expected)
     @test grad(fill(0x1p-524,c.nt)) == expected
 end
+
+@testset "A separate receiver cannot suppress a weak hand gradient" begin
+    c = create_config(nx=4,ny=3,dx=.01,fc=500e6,npml=0,nt=16,
+                      src_ix=2,src_iy=2,rx_iy=2,rx_ix_list=[2,3])
+    e = fill(4.,4,3)
+    z = zero(e)
+    mask = falses(size(e))
+    mask[2,2] = true
+    data = zeros(c.nt,2)
+    grad(w;kw...) = hand_adjoint_gradient(c,data,w,e,z,z,z,mask,:both;kw...)
+    # The first sample one cell away is independent of the material.
+    # With zero data elsewhere the two gradients scale as the drive squared.
+    expected = ldexp.(grad(ones(c.nt)), -1048)
+    @test all(v -> abs(v) > floatmin(Float64), expected)
+    w = fill(0x1p-524,c.nt)
+    data[1,2] = 1.
+    # Allow rounding of the individual products in the subnormal range.
+    @test all(isapprox.(grad(w),expected;rtol=2e-14))
+    full = grad(w;diagnostics=true)
+    @test iszero(full.synthetic[1,2])
+    @test all(isapprox.(full.gradient,expected;rtol=2e-14))
+end

@@ -662,6 +662,11 @@ function _hand_pullback(config, dc, state, profiles, residual, traces, runs, nce
     # still give a normal gradient. Scale the linear transpose by an exact
     # power of two and restore its units in the caller's floating-point mode.
     small = 0 < maximum(abs, residual) < 0x1p-450
+    if !small && any(r -> 0 < abs(r) < 0x1p-450, residual)
+        # A large residual may be independent of a weak derivative. Keep
+        # gradual underflow for mixed channels without amplifying the peak.
+        return _hand_transpose(config, dc, state, profiles, residual, traces, runs, ncells, param_type)
+    end
     seed = small ? residual .* 0x1p128 : residual
     ge, gs = _flush_subnormals(_hand_transpose, config, dc, state, profiles, seed,
                                traces, runs, ncells, param_type)
