@@ -190,6 +190,18 @@ function derived(numerator, denominator, n=2; quoted=2)
     return ratio
 end
 
+# Increase the displayed precision only if rounding the inputs would
+# change the quoted ratio. Verify it again with the decimal strings.
+function ratio_display(a, b; digits=2)
+    isfinite(a) && isfinite(b) && !iszero(b) ||
+        throw(DomainError((a, b), "a ratio needs finite values and a nonzero denominator"))
+    q = ratio_digits(string(a), string(b), 2)
+    while digits < 6 && ratio_digits(sig(a, digits), sig(b, digits), 2) != q
+        digits += 1
+    end
+    return (; a=sig(a, digits), b=sig(b, digits), ratio=derived(a, b; quoted=digits))
+end
+
 "Format an endpoint of a closed interval without rounding into the interval."
 function fixed_bound(x, digits, mode)
     formatted = fixed(x, digits)
@@ -876,7 +888,7 @@ values_per_cell_step(r) = r.peak_memory_rise_bytes / (8 * r.nt * r.nx * r.ny)
 loops_reference = Ref{Any}(nothing)
 from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreement", "numBenchReps", "numAdRecordMB",
      "numAdMemoryMB", "numHandMemoryMB", "numRegionRecord", "numRegionSweepGB", "numRegionSweepOverForward",
-     "numRegionBlock", "numRegionBlockMB", "numRegionBlockOverForward", "numStepSpeedup", "numCellRecord",
+     "numRegionBlock", "numRegionBlockMB", "numRegionBlockOverForward", "numStepSpeedup", "numStepHandReference", "numCellRecord",
      "numCellSweepOverForward", "numCellSweepGB", "numCostRowsTwoD") do
     t = table(joinpath(BENCH, "loops_primary.csv"))
     rows(loops, mode) = [at(t, k) for k in findall(i -> t.loops[i] == loops && t.mode[i] == mode, eachindex(t.mode))]
@@ -894,8 +906,9 @@ from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreemen
     region_sweep, region_blocks = single("regions"), blocks("regions")
     cell_sweep, cell_blocks = single("cell_tests"), blocks("cell_tests")
     define("numBenchReps", count_text(ad.repetitions))
-    define("numAdOverForward", sig(over_forward(ad), 2)); define("numHandOverForward", sig(over_forward(hand), 2))
-    define("numAdOverHand", derived(over_forward(ad), over_forward(hand)))
+    display_cost = ratio_display(over_forward(ad), over_forward(hand))
+    define("numAdOverForward", display_cost.a); define("numHandOverForward", display_cost.b)
+    define("numAdOverHand", display_cost.ratio)
     # Section 2.3: the record holds three values per window cell and step; the window of the
     # primary problem is its 51 x 41 unknowns.
     ad.record_bytes == 3 * 8 * ad.parameters * ad.nt || error("the record is not three values per window cell and step")
@@ -917,13 +930,28 @@ from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreemen
     speedup > 1 || error("the AD step is not faster than the forward step as it stands; revise Section 3.1")
     ad.peak_memory_rise_bytes < min(region_blocks.peak_memory_rise_bytes, region_sweep.peak_memory_rise_bytes) ||
         error("the AD step does not need less memory than the forward step as it stands; revise Section 3.1")
-    # The text gives the speed-up as about three: so do the paired times, the forward solves of
-    # Table 3 and their quoted values, which differ in the second figure.
-    words = Dict("2" => "two", "3" => "three", "4" => "four", "5" => "five")
+    # For odd sample counts at least half of the reference times are
+    # at most their median. The ratio of the minimum to that median bounds
+    # the paired median from below. Interchange the roles for the upper bound.
+    for r in (region_blocks, region_sweep, window..., hand, cell_sweep, cell_blocks)
+        r.repetitions == ad.repetitions && isodd(Int(r.repetitions)) && r.repetitions > 0 ||
+            error("inconsistent repetition count for the paired 2D timings")
+        for (ratio, median_ref, min_ref) in ((over_forward(r), r.own_forward_seconds, r.own_forward_minimum_seconds),
+                                             (over_hand(r), r.hand_adjoint_seconds, r.hand_adjoint_minimum_seconds))
+            lo, hi = r.minimum_seconds / median_ref, r.median_seconds / min_ref
+            0 < lo <= ratio <= hi ||
+                error("the speed-up does not follow from the paired times for $(r.loops) at $(r.block_size) steps")
+        end
+    end
+    # Use forward solves throughout Table 3. Give the independent comparison
+    # with the hand adjoint as reference separately, since load affects them differently.
     faster = min(over_forward(region_blocks), over_forward(region_sweep))
-    sig(speedup, 1) == derived(faster, over_forward(ad), 1) ||
+    factor = ratio_digits(string(faster), string(over_forward(ad)), 1)
+    factor == ratio_digits(sig(faster, 2), display_cost.a, 1) && faster > over_forward(ad) ||
         error("the speed-up does not follow from the forward solves of Table 3; revise Section 3.1")
-    define("numStepSpeedup", words[sig(speedup, 1)])
+    words = Dict("2" => "two", "3" => "three", "4" => "four", "5" => "five", "6" => "six", "7" => "seven", "8" => "eight", "9" => "nine")
+    define("numStepSpeedup", get(words, factor, factor))
+    define("numStepHandReference", sig(speedup, 2))
     # Section 3.1: tests in the loop body enlarge the record.
     values_per_cell_step(cell_sweep) > values_per_cell_step(region_sweep) ||
         error("the cell-test record is not larger than the region-loop record; revise Section 3.1")
@@ -934,8 +962,8 @@ from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreemen
         "$name & $(sig(r.minimum_seconds, 3)) & $solves & $(megabytes(r.peak_memory_rise_bytes)) \\\\"
     define("numCostRowsTwoD", join([
         line("Forward solve", forward; solves="1"),
-        line("Hand adjoint", hand),
-        line("AD gradient", ad),
+        line("Hand adjoint", hand; solves=display_cost.b),
+        line("AD gradient", ad; solves=display_cost.a),
         line("AD of the forward step, blocks of $(count_text(region_blocks.block_size))", region_blocks),
         line("AD of the forward step, single sweep", region_sweep),
         line("Forward solve, cell-branch loops", cell_forward; solves="1"),
@@ -962,8 +990,9 @@ from("numFineGrid", "numFineSteps", "numFineBlock", "numFineAdOverForward", "num
     define("numFineGrid", "\$$(round(Int, ad.nx))\\times$(round(Int, ad.ny))\$"); define("numFineSteps", count_text(ad.nt))
     ad.block_size < ad.nt || error("the fine-grid gradient is one sweep; revise Section 3.1")
     define("numFineBlock", count_text(ad.block_size))
-    define("numFineAdOverForward", sig(over_forward(ad), 2)); define("numFineAdOverHand", derived(over_forward(ad), over_forward(hand)))
-    define("numFineHandOverForward", sig(over_forward(hand), 2))
+    costs = ratio_display(over_forward(ad), over_forward(hand))
+    define("numFineAdOverForward", costs.a); define("numFineAdOverHand", costs.ratio)
+    define("numFineHandOverForward", costs.b)
 end
 # The primary problem with a window over its whole subsurface (scripts/data_generation/exp_window_cost.jl):
 # both gradients, timed in turn with the forward solve as for Table 3.
@@ -1024,10 +1053,19 @@ from("numFdAgreement", "numHostMemoryGB") do
     define("numHostMemoryGB", sig(first(t.host_physical_bytes) / 1e9, 2))
 end
 # The AD gradient of the primary problem against the block length (window step).
-from("numBlockModel", "numBlockBest", "numBlockBestMB", "numBlockBestOverForward", "numRunDifference") do
+from("numBlockModel", "numBlockBest", "numBlockBestMB", "numBlockBestOverForward", "numBlockSweepOverForward", "numBlockReplay", "numRunDifference") do
     t = table(joinpath(BENCH, "blocks_primary.csv"))
     ad = [timed(at(t, k)) for k in findall(i -> t.mode[i] == "ad", eachindex(t.mode))]
     sweep = only(filter(r -> r.block_size == r.nt, ad))
+    # Repeated time steps count work, independent of the paired timings.
+    for r in ad
+        0 < r.block_size <= sweep.nt && isinteger(r.block_size) && r.nt == sweep.nt &&
+            r.restart_states == cld(Int(r.nt), Int(r.block_size)) - 1 &&
+            r.replayed_steps == r.restart_states * r.block_size ||
+            error("inconsistent 2D replay count at $(r.block_size) steps")
+        isfinite(over_forward(r)) && over_forward(r) > 0 ||
+            error("invalid 2D paired time at $(r.block_size) steps")
+    end
     blocks = filter(r -> r.block_size < r.nt, ad)
     # The record of one step is the same for every block length.
     R = sweep.record_bytes / sweep.nt
@@ -1036,10 +1074,11 @@ from("numBlockModel", "numBlockBest", "numBlockBestMB", "numBlockBestOverForward
     best = blocks[argmin([r.peak_memory_rise_bytes for r in blocks])]
     define("numBlockBest", count_text(best.block_size)); define("numBlockBestMB", megabytes(best.peak_memory_rise_bytes))
     define("numBlockBestOverForward", sig(over_forward(best), 2))
-    # Section 3.1: the second computation of every step adds about one forward solve.
-    0.5 < over_forward(best) - over_forward(sweep) < 1.5 ||
-        error("blocks do not add about one forward solve to the single sweep; revise Section 3.1")
-    # The figure and Table 2 give the single sweep and the hand adjoint from different processes;
+    0.95 * sweep.nt < best.replayed_steps < sweep.nt ||
+        error("the schedule of least memory does not repeat nearly a forward solve; revise Section 3.1")
+    define("numBlockReplay", count_text(best.replayed_steps))
+    define("numBlockSweepOverForward", sig(over_forward(sweep), 2))
+    # The figure and Table 3 give the single sweep and the hand adjoint from different processes;
     # the caption bounds the difference of each.
     reference = loops_reference[]
     isnothing(reference) && unavailable("the loop-structure table is missing")
@@ -1278,12 +1317,14 @@ end
 from("numThreeDAdOverForward", "numThreeDHandOverForward", "numThreeDAdOverHand", "numThreeDAgreement", "numPoleGradientForward",
      "numPoleGradientAgreement", "numThreeDReps", "numThreeDBlock", "numThreeDRecordMB", "numThreeDWindowCells",
      "numThreeDSingleSweep", "numThreeDMemoryGB", "numThreeDAdIterMinutes", "numThreeDPreviousOverForward", "numThreeDPreviousReps", "numRecordStates",
-     "numThreeDPreviousSweepGB", "numCostRowsThreeD", "numThreeDHandIterMinutes", "numThreeDPreviousFastest"; partial_benchmark=true) do
+     "numThreeDPreviousSweepGB", "numCostRowsThreeD", "numThreeDHandIterMinutes", "numThreeDPreviousFastest",
+     "numThreeDPreviousForwardSeconds", "numThreeDCurrentForwardSeconds"; partial_benchmark=true) do
     c = ad3d_rows(ad3d(), "cylinder")
     forward, hand, ad, poles = timed(c["forward"]), timed(c["hand_adjoint"]), timed(c["two_level"]), timed(c["two_level_poles"])
     hand_poles = timed(c["hand_adjoint_poles"])
-    define("numThreeDAdOverForward", sig(over_forward(ad), 2)); define("numThreeDHandOverForward", sig(over_forward(hand), 2))
-    define("numThreeDAdOverHand", derived(over_forward(ad), over_forward(hand)))
+    costs = ratio_display(over_forward(ad), over_forward(hand))
+    define("numThreeDAdOverForward", costs.a); define("numThreeDHandOverForward", costs.b)
+    define("numThreeDAdOverHand", costs.ratio)
     define("numThreeDAgreement", power(max(ad.eps_gradient_relative_l2, ad.sigma_gradient_relative_l2, 1e-16)))
     # Section 4.1 and the response: the gradient with respect to all four properties costs within about
     # a tenth of that with respect to two (both numbers are given; 0.97 and 1.10 in two runs).
@@ -1317,24 +1358,33 @@ from("numThreeDAdOverForward", "numThreeDHandOverForward", "numThreeDAdOverHand"
     before = ad3d_rows(previous3d("cylinder"), "cylinder")["two_level"]
     timed(before)
     define("numThreeDPreviousOverForward", sig(over_forward(before), 2)); define("numThreeDPreviousReps", count_text(before.repeats))
-    # Sections 3.6 and 4: the AD step takes less time and less memory than the step as it stands.
-    against(before, ad) > 1 || error("the 3D AD step is not faster than the step as it stands; revise Section 3.6")
+    # A minimum from a different process can give the opposite order to the
+    # paired ratios. Identify the fastest forward solve in each AD process.
+    for (name, r) in (("numThreeDPreviousForwardSeconds", before), ("numThreeDCurrentForwardSeconds", ad))
+        isfinite(r.own_forward_minimum_seconds) && 0 < r.own_forward_minimum_seconds <= r.own_forward_seconds ||
+            error("inconsistent 3D forward reference")
+        define(name, sig(r.own_forward_minimum_seconds, 3))
+    end
+    # Sections 3.6 and 4 compare costs in forward solves. Check the order
+    # with each method normalized to its hand adjoint as well.
+    over_forward(before) > over_forward(ad) && against(before, ad) > 1 ||
+        error("the 3D AD step no longer lowers the paired cost of the forward step as written; revise Section 3.6")
     ad.peak_memory_rise_bytes < before.peak_memory_rise_bytes ||
         error("the 3D AD step does not need less memory than the step as it stands; revise the Discussion")
     sweep = ad3d_rows(previous3d("cylinder_blocks"), "cylinder_blocks")
     record = record_per_step([r for (m, r) in sweep if startswith(m, "block_")])
     define("numRecordStates", sig(record / before.state_bytes, 2)); define("numThreeDPreviousSweepGB", gigabytes(record * before.nt))
-    # The caption of Table 5 gives the fastest schedule measured for the step as it stands; the AD step
-    # must still be faster than it, as the Discussion says ("better in every respect that we measured").
+    # The appendix reports the lowest cost in forward solves for the original step.
+    # Compare the new schedule with that cost.
     fastest = minimum(over_forward(timed(r)) for r in vcat([before], [r for (m, r) in sweep]))
-    over_forward(ad) < fastest || error("the 3D AD step is not faster than every measured schedule of the step as it stands; revise the Discussion")
+    over_forward(ad) < fastest || error("the 3D AD step no longer costs fewer forward solves than every measured schedule of the original step; revise the Discussion")
     define("numThreeDPreviousFastest", sig(fastest, 2))
     grid = "\$100\\times80\\times64\$"
     line(name, r; solves=sig(over_forward(r), 2), time=r.minimum_seconds) = "$grid & $name & $(sig(time, 3)) & $solves & $(gigabytes(r.peak_memory_rise_bytes)) \\\\"
     define("numCostRowsThreeD", join([
         line("Forward solve", forward; solves="1", time=fastest_reference(c, :forward)),
-        line("Hand adjoint", hand; time=fastest_reference(c, :hand)),
-        line("AD gradient, blocks of $(count_text(ad.block_size))", ad),
+        line("Hand adjoint", hand; solves=costs.b, time=fastest_reference(c, :hand)),
+        line("AD gradient, blocks of $(count_text(ad.block_size))", ad; solves=costs.a),
         line("AD gradient, four properties", poles),
         line("Hand adjoint, four properties", hand_poles; time=fastest_reference(c, :hand; poles=true)),
         line("AD of the forward step as it stands", before)], "\n    "))
@@ -1370,10 +1420,11 @@ from("numRefSteps", "numRefRecordMB", "numRefBlock", "numRefMemoryGB", "numRefAd
         error("the record of the extruded grid is not nine values per cell of its window")
     define("numRefSteps", count_text(ad.nt)); define("numRefRecordMB", sig(R / 1e6, 2))
     define("numRefBlock", count_text(ad.block_size)); define("numRefMemoryGB", gigabytes(ad.peak_memory_rise_bytes))
-    define("numRefAdMinutes", sig(ad.minimum_seconds / 60, 2)); define("numRefHandMinutes", sig(hnd / 60, 2))
+    minutes = ratio_display(ad.minimum_seconds / 60, hnd / 60)
+    define("numRefAdMinutes", minutes.a); define("numRefHandMinutes", minutes.b)
     # Section 3.6 derives the ratio from the minutes that it quotes.
     define("numRefHand", gigabytes(hand.peak_memory_rise_bytes))
-    define("numRefAdOverHand", derived(ad.minimum_seconds / 60, hnd / 60))
+    define("numRefAdOverHand", minutes.ratio)
     # The Discussion says that the record no longer limits this grid: one shot takes a small part of the workstation.
     memory = first(table(joinpath(BENCH, "gradients_primary.csv")).host_physical_bytes)
     ad.peak_memory_rise_bytes < 0.2 * memory ||

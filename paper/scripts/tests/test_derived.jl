@@ -27,11 +27,23 @@ end
     @test_throws DomainError derived(Inf, 2.)
     @test_throws "quoted values" derived(594.90802, 154.518639; quoted=3)
     @test derived(594.90802, 154.518639; quoted=4) == "3.9"
+    # Rounding the denominator to 2.0 would put 4.9/2.0 at a decimal tie of 2.45.
+    @test ratio_display(4.9,1.98) == (a="4.90", b="1.98", ratio="2.5")
+    @test ratio_display(4.5,2.0) == (a="4.5", b="2.0", ratio="2.2")
+    @test_throws DomainError ratio_display(1,0)
+    @test_throws DomainError ratio_display(Inf,2)
+    @test_throws "quoted values" ratio_display(prevfloat(2.8),1.6)
+    macros = Dict(MACROS)
+    primary = split(macros["numCostRowsTwoD"], '\n')
+    @test split(primary[2], " & ")[3] == macros["numHandOverForward"]
+    @test split(primary[3], " & ")[3] == macros["numAdOverForward"]
     rows = split(Dict(MACROS)["numCostRowsExtruded"], '\n')
     @test length(rows) == 3
     fields = [split(strip(line), " & ") for line in rows]
+    seconds(row) = parse(Float64, replace(row[3], "{,}" => ""))
+    @test seconds(["", "", "1{,}263"]) == 1263
     for k in 2:3
         # This uses the printed seconds independently of the generator's guard.
-        @test fields[k][4] == sig(parse(Float64, fields[k][3]) / parse(Float64, fields[1][3]), 2)
+        @test fields[k][4] == sig(seconds(fields[k]) / seconds(fields[1]), 2)
     end
 end

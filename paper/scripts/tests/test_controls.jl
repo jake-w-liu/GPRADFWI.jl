@@ -43,7 +43,7 @@ end
                 (window,"whole_subsurface,","grid_share",0.1,"window geometry"),
                 (window,"whole_subsurface,","block_size",17,"window geometry"),
                 (window,"whole_subsurface,","gradient_relative_difference",-1,"two gradients"),
-                (window,"whole_subsurface,","paired_hand_over_forward",2,"cost more"),
+                (window,"whole_subsurface,","paired_hand_over_forward",0.5,"cost more"),
                 (window,"whole_subsurface,","processor",-1,"processor of its bound thread"))
             original = read(file)
             change_column(file,prefix,column,value)
@@ -56,14 +56,15 @@ end
             @test_throws "different toolchains" generate_controls(data)
             write(file,original)
         end
-        change_column(window,"whole_subsurface,","other_load_processors",18.1)
-        # Both costs set, so that the expected ratio does not depend on the measured table.
+        baseline = generate_controls(data)
+        change_column(window,"whole_subsurface,","other_load_processors",19.99)
+        # A wider window can change the upper ratio without changing the range for the inversion windows.
         change_column(window,"whole_subsurface,","paired_ad_over_forward",8.0)
         change_column(window,"whole_subsurface,","paired_hand_over_forward",3.2)
         macros = generate_controls(data)
-        @test macros["numLoadHigh"] == "19"
-        @test macros["numRatioHigh"] == "2.5"
-        @test macros["numAdForwardHigh"] == "4.5"
+        @test macros["numLoadHigh"] == "20"
+        @test parse(Float64, macros["numRatioHigh"]) == max(2.5, parse(Float64, baseline["numRatioHigh"]))
+        @test macros["numAdForwardHigh"] == baseline["numAdForwardHigh"]
         ad3d = joinpath(data,"bench","ad3d.csv")
         extruded = joinpath(data, "bench", "ad3d_extruded.csv")
         original, part = read(ad3d), read(extruded)
@@ -80,9 +81,42 @@ end
         @test_throws "replay_steps_per_survey" generate_controls(data)
         write(ad3d,original)
         write(extruded,part)
+        # Include the grid reference so the 3D comparison cannot skip a missing input.
+        for suffix in ("summary", "history", "model")
+            name = "inversion3d_cuda_lambda0.001_$(suffix).csv"
+            cp(joinpath(source,name),joinpath(data,name))
+        end
+        @test parse(Float64, generate_controls(data)["numThreeDPreviousForwardSeconds"]) > 0
+        earlier = joinpath(data,"previous","bench","ad3d_cylinder.csv")
+        original_earlier = read(earlier)
+        for (column, value, reason) in (("own_forward_minimum_seconds", Inf, "3D forward reference"),
+                                        ("paired_over_forward", 1.0, "paired cost"))
+            change_column(earlier,"cylinder,two_level,",column,value)
+            @test_throws reason generate_controls(data)
+            write(earlier, original_earlier)
+        end
+        blocks = joinpath(data,"bench","blocks_primary.csv")
+        block_rows = filter(line -> !startswith(line, '#'), readlines(blocks))
+        ad_row = split(first(filter(line -> occursin(",ad,", line), block_rows)), ',')
+        selector = join(ad_row[1:9], ',') * ","
+        raw_blocks = read(blocks)
+        for (column, value, reason) in (("replayed_steps", -1, "2D replay count"),
+                                        ("restart_states", -1, "2D replay count"),
+                                        ("paired_over_forward", NaN, "2D paired time"))
+            change_column(blocks,selector,column,value)
+            @test_throws reason generate_controls(data)
+            write(blocks, raw_blocks)
+        end
         loops = joinpath(data,"bench","loops_primary.csv")
-        change_column(loops,"primary,regions,ad,200,170,1028,2091,7,1028,","paired_over_forward",8.9)
-        @test_throws "speed-up does not follow" generate_controls(data)
+        original = read(loops)
+        change_column(loops,"primary,regions,ad,200,170,1028,2091,7,1028,","repetitions",3)
+        @test_throws "inconsistent repetition count" generate_controls(data)
+        write(loops, original)
+        for (column, value) in (("paired_over_forward", 8.9), ("paired_over_hand", 100.0))
+            change_column(loops,"primary,regions,ad,200,170,1028,2091,7,1028,",column,value)
+            @test_throws "speed-up does not follow" generate_controls(data)
+            write(loops, original)
+        end
     end
 end
 
