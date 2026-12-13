@@ -169,6 +169,15 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         @test_throws "primary window" check_block_sweep(merge(blocks, (; record_bytes=zero(blocks.record_bytes))))
     end
 
+    @testset "Loop and sweep costs refer to their stated grids" begin
+        t = table(joinpath(BENCH, "blocks_primary.csv"))
+        t.state_bytes[only(findall(==(1028), t.block_size))] *= 2
+        @test_throws "state size" check_loop_grid(t, "primary"; sweep=true)
+        t = table(joinpath(BENCH, "loops_fine.csv"))
+        t.block_size[only(findall(==("window"), t.loops))] = 8
+        @test_throws "loop schedule" check_loop_grid(t, "fine")
+    end
+
     @testset "Both gradients use the same five-shot finite difference" begin
         g = table(joinpath(BENCH, "gradients_primary.csv"))
         @test survey_error(g) == survey_error(subset(g, reverse(eachindex(g.method))))

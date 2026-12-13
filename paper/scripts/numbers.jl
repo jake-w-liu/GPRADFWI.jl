@@ -918,6 +918,33 @@ over_hand(r) = r.paired_over_hand
 against(a, b) = over_hand(a) / over_hand(b)
 "Memory rise of a single sweep per cell and step, in Float64 values: the record of the sweep."
 values_per_cell_step(r) = r.peak_memory_rise_bytes / (8 * r.nt * r.nx * r.ny)
+# The fine problem refines each axis and the CPML by four. The continuous
+# memory model and the measured curves must use the same single-pole state.
+function check_loop_grid(t, scale; sweep=false)
+    k = scale == "fine" ? 4 : 1
+    state = 8 * (4 * 200 * 170 + 4 * 10 * (200 + 170)) * k^2
+    nt, cells = 1028k, 2091k^2
+    allequal(t.repetitions) && all(n -> isinteger(n) && n > 0, t.repetitions) ||
+        error("inconsistent repetition count for the 2D comparison")
+    for i in eachindex(t.mode)
+        (t.scale[i], t.nx[i], t.ny[i], t.nt[i], t.parameters[i], t.state_bytes[i]) ==
+            (scale, 200k, 170k, nt, cells, state) || error("wrong 2D grid or state size for $scale")
+        if t.mode[i] != "ad"
+            !sweep || (t.mode[i], t.loops[i], t.block_size[i]) == ("hand", "regions", 0) ||
+                error("wrong hand reference for the 2D block sweep")
+            continue
+        end
+        sweep && continue  # The sweep has its own block and record checks.
+        window = t.loops[i] == "window"
+        step = window ? 24cells : 0
+        b = window ? (nt * step <= 2^28 ? nt : round(Int, sqrt(nt * state / step))) :
+            t.block_size[i] == nt ? nt : round(Int, sqrt(nt / 1.8))
+        t.block_size[i] == b && t.record_bytes[i] == b * step &&
+            t.restart_states[i] == (nt - 1) ÷ b && t.replayed_steps[i] == t.restart_states[i] * b ||
+            error("wrong 2D loop schedule for $scale")
+    end
+end
+
 # The window gradient of the loop table, for the comparison with the block-length table below.
 loops_reference = Ref{Any}(nothing)
 from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreement", "numBenchReps", "numAdRecordMB",
@@ -925,6 +952,7 @@ from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreemen
      "numRegionBlock", "numRegionBlockMB", "numRegionBlockOverForward", "numStepSpeedup", "numStepHandReference", "numCellRecord",
      "numCellSweepOverForward", "numCellSweepGB", "numCostRowsTwoD") do
     t = table(joinpath(BENCH, "loops_primary.csv"))
+    check_loop_grid(t, "primary")
     rows(loops, mode) = [at(t, k) for k in findall(i -> t.loops[i] == loops && t.mode[i] == mode, eachindex(t.mode))]
     single(loops) = timed(only(filter(r -> r.block_size == r.nt, rows(loops, "ad"))))
     blocks(loops) = timed(only(filter(r -> r.block_size != r.nt, rows(loops, "ad"))))
@@ -1019,6 +1047,7 @@ end
 # The primary problem on cells of a quarter of the size, whose record no longer fits one sweep.
 from("numFineGrid", "numFineSteps", "numFineBlock", "numFineAdOverForward", "numFineAdOverHand", "numFineHandOverForward") do
     t = table(joinpath(BENCH, "loops_fine.csv"))
+    check_loop_grid(t, "fine")
     pick(loops, mode) = timed(at(t, only(findall(i -> t.loops[i] == loops && t.mode[i] == mode, eachindex(t.mode)))))
     hand, ad = pick("regions", "hand"), pick("window", "ad")
     define("numFineGrid", "\$$(round(Int, ad.nx))\\times$(round(Int, ad.ny))\$"); define("numFineSteps", count_text(ad.nt))
@@ -1104,6 +1133,7 @@ end
 
 from("numBlockModel", "numBlockBest", "numBlockBestMB", "numBlockBestOverForward", "numBlockSweepOverForward", "numBlockReplay", "numRunDifference") do
     t = table(joinpath(BENCH, "blocks_primary.csv"))
+    check_loop_grid(t, "primary"; sweep=true)
     ad = [timed(at(t, k)) for k in check_block_sweep(t)]
     sweep = only(filter(r -> r.block_size == r.nt, ad))
     # Repeated time steps count work, independent of the paired timings.
