@@ -81,8 +81,9 @@ end
 function difference_energy!(work,a,b)
     axes(a)==axes(b) || throw(DimensionMismatch("the two gathers have different dimensions"))
     resize!(work,length(a))
-    for i in eachindex(a,b)
-        work[i]=a[i]-b[i]
+    # Indexed views can use Cartesian indices even when work is a vector.
+    for (j,i) in enumerate(eachindex(a,b))
+        work[j]=a[i]-b[i]
     end
     return sum(abs2,work)
 end

@@ -11,6 +11,10 @@ using .DispersiveJointExample: weights, relative_scatter
     energy(x,y,band)=sum(i->sum(abs2,x[i]-y[i]),band)
     expected=reduce(vcat,[fill(inv(sqrt(energy(b,h,band))),length(band)) for band in bands])
     @test weights(b,h,bands)==expected
+    for x in (view(a[1],[1,5,7,8],:),PermutedDimsArray(a[2],(2,1)))
+        y=cos.(x)
+        @test DispersiveJointExample.difference_energy!(Float64[],x,y)==sum(abs2,x-y)
+    end
     for group in (bands,bands[2:2],reverse(bands))
         @test relative_scatter(a,b,h,group)==sqrt(mean(energy(a,b,s)/energy(b,h,s) for s in group))
     end
