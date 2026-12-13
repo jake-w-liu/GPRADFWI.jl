@@ -1,3 +1,10 @@
+function _pack_cells(a::Array{Float64,3}, cells)
+    np = size(a,3)
+    return reshape(reshape(a,:,np)[cells,:],length(cells),1,np)
+end
+_pack_cells(m::MultiPoleDebyeMedium, cells) =
+    MultiPoleDebyeMedium(_pack_cells(m.deps,cells),_pack_cells(m.tau,cells))
+
 function _multipole_material_pairing(x, eps_bg, medium, sigma_bg, mask, kind, dt, dmaterial)
     eps_inf, sigma = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind)
     dc = init_multipole_coeffs(eps_inf, medium, sigma, dt, size(eps_inf)...)
@@ -51,11 +58,12 @@ function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matr
         polarization = _multipole_polarization(dc)
         blocks = _ad_sweep(state, material, polarization, profiles, config, waveform, obs, mask,
                            schedule, scratch; kind=Val(npoles), step=_multipole_step!, traces)
+        (e,m,s),active,bars = _pullback_inputs(mask,(eps_bg,medium,sigma_bg),blocks.dmaterial)
         gradient = zeros(length(x))
         Enzyme.autodiff(Enzyme.Reverse, _multipole_material_pairing, Enzyme.Active,
-                        Enzyme.Duplicated(x, gradient), Enzyme.Const(eps_bg), Enzyme.Const(medium),
-                        Enzyme.Const(sigma_bg), Enzyme.Const(mask), Enzyme.Const(kind),
-                        Enzyme.Const(config.dt), Enzyme.Const(blocks.dmaterial))
+                        Enzyme.Duplicated(x, gradient), Enzyme.Const(e), Enzyme.Const(m),
+                        Enzyme.Const(s), Enzyme.Const(active), Enzyme.Const(kind),
+                        Enzyme.Const(config.dt), Enzyme.Const(bars))
         return (; blocks.misfit, gradient=_checked_material_gradient(gradient), schedule, blocks.stats)
     finally
         _release_scratch(scratch)

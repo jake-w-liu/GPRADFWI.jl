@@ -91,6 +91,18 @@ function _wave_block_loss!(step!, state, material, polarization, profiles, confi
     return normal + raw_tiny
 end
 
+# The forward solve has already validated the full grid. Coefficient
+# initialization is local to a cell, so its pullback can use a single column
+# of selected cells in the parameter order. For dense windows keep the
+# original arrays to avoid copying the inputs and coefficient cotangents.
+_pack_cells(a::Matrix, cells) = reshape(a[cells], :, 1)
+function _pullback_inputs(mask, fields, bars)
+    count(mask) > length(mask) ÷ 2 && return fields,mask,bars
+    cells = findall(vec(mask))
+    pack(a) = _pack_cells(a,cells)
+    return map(pack,fields),trues(length(cells),1),map(pack,bars)
+end
+
 # Contract the accumulated coefficient cotangents with the original material
 # initialization. Enzyme differentiates that same initialization through its
 # dispersive, instantaneous-relaxation and nondispersive branches.
@@ -155,12 +167,13 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
         state, profiles = _wave_workspace(config)
         reverse_result = _ad_sweep(state, material, polarization, profiles, config, waveform, obs,
                                    mask, schedule, scratch; traces)
+        (e,d,t,s),active,bars = _pullback_inputs(mask,(eps_bg,deps,tau,sigma_bg),reverse_result.dmaterial)
         gradient = zeros(length(params_flat))
         Enzyme.autodiff(Enzyme.Reverse, _material_pairing, Enzyme.Active,
-                        Enzyme.Duplicated(params_flat, gradient), Enzyme.Const(eps_bg),
-                        Enzyme.Const(deps), Enzyme.Const(tau), Enzyme.Const(sigma_bg),
-                        Enzyme.Const(mask), Enzyme.Const(param_type), Enzyme.Const(config.dt),
-                        Enzyme.Const(reverse_result.dmaterial))
+                        Enzyme.Duplicated(params_flat, gradient), Enzyme.Const(e),
+                        Enzyme.Const(d), Enzyme.Const(t), Enzyme.Const(s),
+                        Enzyme.Const(active), Enzyme.Const(param_type), Enzyme.Const(config.dt),
+                        Enzyme.Const(bars))
         return (; reverse_result.misfit, gradient=_checked_material_gradient(gradient), schedule, reverse_result.stats)
     finally
         _release_scratch(scratch)

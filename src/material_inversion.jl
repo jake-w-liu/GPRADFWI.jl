@@ -58,12 +58,14 @@ function debye_gradient(config::FDTDConfig, observed::Matrix{Float64}, waveform:
         state, profiles = _wave_workspace(config)
         blocks = _ad_sweep(state, coefficients, nothing, profiles, config, waveform, observed, mask,
                            schedule, scratch; kind=Val(:poles))
-        ge, gd, gt, gs = zero(eps_inf), zero(deps), zero(tau), zero(sigma)
+        (e,d,t,s),active,bars = _pullback_inputs(mask,(eps_inf,deps,tau,sigma),blocks.dmaterial)
+        ge, gd, gt, gs = zero(e), zero(d), zero(t), zero(s)
         Enzyme.autodiff(Enzyme.Reverse, _debye_pullback, Enzyme.Active,
-                        Enzyme.Duplicated(eps_inf,ge), Enzyme.Duplicated(deps,gd),
-                        Enzyme.Duplicated(tau,gt), Enzyme.Duplicated(sigma,gs),
-                        Enzyme.Const(config.dt), Enzyme.Const(blocks.dmaterial))
-        gradient = (eps_inf=ge[mask], deps=gd[mask], tau=gt[mask], sigma=gs[mask])
+                        Enzyme.Duplicated(e,ge), Enzyme.Duplicated(d,gd),
+                        Enzyme.Duplicated(t,gt), Enzyme.Duplicated(s,gs),
+                        Enzyme.Const(config.dt), Enzyme.Const(bars))
+        selected(a) = active === mask ? a[mask] : vec(a)
+        gradient = (eps_inf=selected(ge), deps=selected(gd), tau=selected(gt), sigma=selected(gs))
         foreach(_checked_material_gradient,gradient)
         return (; blocks.misfit, gradient, schedule, blocks.stats)
     finally

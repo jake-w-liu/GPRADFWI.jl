@@ -178,6 +178,25 @@ end
           stored.grad_norm_history == recomputed.grad_norm_history
 end
 
+@testset "Coefficient pullbacks preserve mask order and the pole dimension" begin
+    e=reshape(collect(1.:80.),10,8)
+    poles=cat(e,e .+ 100.;dims=3)
+    medium=MultiPoleDebyeMedium(poles,poles .* 1e-10)
+    mask=falses(size(e))
+    mask[8,2]=mask[2,3]=mask[7,6]=true
+    bars=(ca=e,cb=-e,cp=poles)
+    fields=(e,medium)
+    (a,m),selected,b=GPRADFWI._pullback_inputs(mask,fields,bars)
+    @test selected==trues(3,1)
+    @test vec(a)==[18.,22.,57.]
+    @test b.ca==a && b.cb==-a
+    @test size(b.cp)==(3,1,2)
+    @test b.cp[:,1,1]==vec(a) && b.cp[:,1,2]==vec(a).+100.
+    @test m.deps==b.cp && m.tau==b.cp .* 1e-10
+    mask[2:9,2:7].=true
+    @test GPRADFWI._pullback_inputs(mask,fields,bars)===(fields,mask,bars)
+end
+
 @testset "2D record capacity across unequal shots" begin
     for (npoles, properties) in ((1,false), (2,false), (1,true))
         scratch = Any[]
