@@ -86,7 +86,9 @@ end
 
 function check_history(s, h, label)
     h.iteration == 0:s.iterations || error("incomplete or repeated iteration sequence for $label")
-    all(x -> isfinite(x) && x >= 0, h.gradient_norm) &&
+    # All three terms are sums of squares with nonnegative weights.
+    all(column -> all(x -> isfinite(x) && x >= 0, column),
+        (h.data, h.reg_eps, h.reg_sigma, h.gradient_norm)) &&
         all(k -> agrees(h.total[k], h.data[k] + h.reg_eps[k] + h.reg_sigma[k]), eachindex(h.iteration)) &&
         all(<(0), diff(h.total)) || error("invalid objective history for $label")
     (first(h.data), last(h.data)) == (s.data_initial, s.data_final) &&

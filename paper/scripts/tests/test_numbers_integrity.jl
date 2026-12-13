@@ -58,6 +58,14 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         @test_throws "inconsistent stop_reason" check_primary(a, merge(b, (; stop_reason="iteration_limit")), h, maps)
         @test_nowarn check_primary(a, merge(b, (; iterations=300, stop_reason="iteration_limit")), h, maps)
         @test_nowarn check_primary(a, merge(b, (; stop_reason="projected_gradient")), h, maps)
+        for term in (:data, :reg_eps, :reg_sigma)
+            invalid = deepcopy(h)
+            other = term == :data ? :reg_eps : :data
+            # Keep the endpoints, total, and decrease exactly as before.
+            getproperty(invalid, other)[2] += getproperty(invalid, term)[2] + 1
+            getproperty(invalid, term)[2] = -1
+            @test_throws "invalid objective history" check_history(a, invalid, "primary AD")
+        end
         small = deepcopy(h)
         small.gradient_norm[end] = 1e-10 * first(small.gradient_norm)
         @test_throws "projected gradient tolerance" check_primary(a, b, small, maps)
