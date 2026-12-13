@@ -81,6 +81,7 @@ end
         if size(tape,1) > 0
             k = slots[i,j]
             if k != 0
+                n == 1 && (tape[k,1,shot] = zero(e))
                 tape[k,n+1,shot] = e
             end
         end
@@ -112,8 +113,8 @@ end
             # Differentiate the implicit local Ampere balance, including the
             # source in Enew. Fixed poles need no primal polarization history.
             old, new = tape[k,n,shot], tape[k,n+1,shot]
-            ge[k,shot] += grid.eps_over_dt*curlbar*(old-new)
-            gs[k,shot] -= (curlbar*(old+new))/2
+            isempty(ge) || (ge[k,shot] += grid.eps_over_dt*curlbar*(old-new))
+            isempty(gs) || (gs[k,shot] -= (curlbar*(old+new))/2)
         end
         bx, by = curlbar*grid.idx, -curlbar*grid.idy
         dxbar, dybar = ex.ik[i]*bx, ey.ik[j]*by
@@ -190,7 +191,7 @@ function _device_model(backend, config, dc_host, mask, ::Type{T}) where T
     return (; grid, dc, slots, hx, hy, ex, ey)
 end
 
-function _device_workspace(backend, config, np, nc, width, channels, ::Type{T}) where T
+function _device_workspace(backend, config, np, nc, width, channels, kind, ::Type{T}) where T
     nx, ny, nt, p = config.nx, config.ny, config.nt, config.cpml.npml
     alloc(dims...) = KA.allocate(backend, T, dims)
     xy() = alloc(nx, ny, width)
@@ -199,10 +200,12 @@ function _device_workspace(backend, config, np, nc, width, channels, ::Type{T}) 
     state = (; E=xy(), Hx=xy(), Hy=xy(), P=alloc(nx,ny,np,width),
               ex=xstrip(), ey=ystrip(), hx=xstrip(), hy=ystrip())
     reverse = nc == 0 ? nothing :
-              (; wx=xy(), wy=xy(), qx=xy(), qy=xy(), ge=alloc(nc,width), gs=alloc(nc,width))
-    # The time-zero slice is never overwritten. Every used recording channel
-    # and density sample is written before its first read in each batch.
-    tape = KA.zeros(backend, T, nc, nc == 0 ? 0 : nt+1, width)
+              (; wx=xy(), wy=xy(), qx=xy(), qy=xy(),
+                 ge=alloc(kind === :sigma ? 0 : nc, width),
+                 gs=alloc(kind === :eps_inf ? 0 : nc, width))
+    # Each masked cell writes its own zero initial sample in the first
+    # forward step. The reverse sweep reads only lanes of the current batch.
+    tape = alloc(nc, nc == 0 ? 0 : nt+1, width)
     return (; state, reverse, tape, rec=alloc(nt,channels), density=alloc(nt,width),
               nodes=KA.allocate(backend, Int, (width,)),
               first_rx=KA.allocate(backend, Int32, (nx,ny,width)),
@@ -262,7 +265,7 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
     max_channels <= typemax(Int32) || throw(OverflowError("too many receiver channels in a shot batch"))
     nc <= typemax(Int32) || throw(OverflowError("too many masked parameter cells"))
     model = _device_model(backend, c, dc_host, mask, T)
-    buf = _device_workspace(backend, c, np, nc, width, max_channels, T)
+    buf = _device_workspace(backend, c, np, nc, width, max_channels, kind, T)
     state = buf.state
     hk!, ek! = _device_h!(backend,(32,4,1)), _device_e!(backend,(32,4,1))
     ebar!, hbar! = _device_e_bar!(backend,(32,4,1)), _device_h_bar!(backend,(32,4,1))

@@ -32,6 +32,12 @@ function test_device_survey(backend; precisions=(Float64, Float32))
         sig_true[mask] .+= 0.0008
         x = vec(permutedims(hcat(eps_bg[mask], sigma[mask])))
 
+        for kind in (:eps_inf, :sigma, :both)
+            buf = GPRADFWI._device_workspace(backend, c1, 1, count(mask), 2, 5, kind, default_type)
+            @test size(buf.reverse.ge) == (kind === :sigma ? 0 : count(mask), 2)
+            @test size(buf.reverse.gs) == (kind === :eps_inf ? 0 : count(mask), 2)
+        end
+
         for physics in ((deps,tau), (medium,))
             raw = [length(physics)==1 ?
                    run_forward_multipole!(configs[k],eps_bg,medium,sigma,waves[k]) :
