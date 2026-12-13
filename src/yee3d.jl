@@ -974,8 +974,10 @@ function _yee3_initial_component!(dest,values,n,mag,component::Val)
     size(values)==n || throw(DimensionMismatch("initial field must match the Yee grid"))
     # The host workspace owns its arrays. Other backends still transfer a
     # complete checked component after clearing the inactive entries.
-    host = dest isa Array && values isa StridedArray ? copyto!(dest,values) :
-           Array{eltype(dest),3}(values)
+    # Indexed and permuted views of a host array can also copy directly.
+    on_host = values isa StridedArray ||
+              (values isa Union{SubArray,PermutedDimsArray} && parent(values) isa Array)
+    host = dest isa Array && on_host ? copyto!(dest,values) : Array{eltype(dest),3}(values)
     all(isfinite,host) || throw(ArgumentError("initial fields must be finite"))
     @inbounds for I in CartesianIndices(host)
         i,j,k = Tuple(I)

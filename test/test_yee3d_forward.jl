@@ -221,6 +221,30 @@ end
     @test bytes(4)-bytes(1) < sizeof(initial.E[1])
 end
 
+@testset "3D restarts from indexed and permuted host fields" begin
+    grid = YeeGrid3D(15,13,10;spacing=.01,npml=2)
+    model = DebyeModel3D(3.,.004)
+    p = YeePoint3D(3,3,4,:Ez)
+    rx = [p,YeePoint3D(2,3,4,:Hy),YeePoint3D(1,3,4,:Ez)]
+    a = reshape(collect(1.:prod(size(grid))),size(grid))
+    original = copy(a)
+    e = view(a,collect(grid.nx:-1:1),:,:)
+    h = PermutedDimsArray(permutedims(a./400,(2,1,3)),(2,1,3))
+    fields = (E=(e,e,e),H=(h,h,h))
+    dense = (E=ntuple(_->copy(e),3),H=ntuple(_->copy(h),3))
+    survey(n) = forward3d_survey(grid,model,fill(p,n),fill(rx,n),fill(zeros(2),n);
+                                 initial_fields=fields)
+    ref = forward3d(grid,model,p,rx,zeros(2);initial_fields=dense)
+    @test survey(4) == fill(ref,4)
+    @test !iszero(ref) && iszero(ref[:,3])
+    @test a == original && h == dense.H[1]
+    # Extra shots need small recorders and traces, less than two components.
+    bytes(n) = @allocated survey(n)
+    bytes(1)
+    bytes(4)
+    @test bytes(4)-bytes(1) < 2sizeof(a)
+end
+
 # Dense auxiliary fields and the Levi-Civita symbol give an independent
 # reference for the compact six-face CPML and the two staggered vector curls.
 function dense_curl!(out,input,memory,g,magnetic)
