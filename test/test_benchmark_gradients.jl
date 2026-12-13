@@ -13,6 +13,17 @@ include(joinpath(@__DIR__, "..", "examples", "benchmark_gradients.jl"))
     end
 end
 
+# Also run this file with --project pointing at the previous checkout.
+@testset "Matched forward under the active checkout" begin
+    ctx = compilation_context()
+    init = copy(ctx.e)
+    init[ctx.mask] .= ctx.x .+ 0.125
+    traces = run_forward!(only(ctx.configs), init, ctx.d, ctx.t, ctx.s, only(ctx.waves))
+    expected = sum(abs2, traces - only(ctx.obs)) / 2
+    @test expected > 0
+    @test survey_evaluation(:forward, ctx, init[ctx.mask], 6).value ≈ expected
+end
+
 # Exercise the worker on its small survey without requiring a sampler thread.
 benchmark_context(::Val{:tiny}) = compilation_context()
 sample_memory(f::Function) = (f(), 0, 0)

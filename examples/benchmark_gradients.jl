@@ -60,7 +60,13 @@ function survey_evaluation(method, ctx, x, block_size)
         args = (cfg, ctx.obs[k], ctx.waves[k], ctx.e, ctx.d, ctx.t, ctx.s, ctx.mask)
         if method === :forward
             # In the floating-point mode of `run_forward!` and of the gradients below.
-            value += GPRADFWI._field_mode_2d(forward_misfit, cfg.dt, x, args..., :eps_inf)
+            # The previous-forward worker loads this script with the previous
+            # checkout, which may predate time-step-dependent field modes.
+            @static if isdefined(GPRADFWI, :_field_mode_2d)
+                value += GPRADFWI._field_mode_2d(forward_misfit, cfg.dt, x, args..., :eps_inf)
+            else
+                value += GPRADFWI._flush_subnormals(() -> forward_misfit(x, args..., :eps_inf))
+            end
         elseif method === :direct
             # The duplicated shadow accumulates gradients across sequential shots.
             _, loss = Enzyme.autodiff(ReverseWithPrimal, forward_misfit, Active,
