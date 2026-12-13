@@ -436,7 +436,7 @@ nodes. The return value reports this array's payload in bytes.
 function device_gradient(backend::KA.Backend, x, config, obs, src, eps_bg, deps,
                          tau, sigma_bg, mask, kind::Symbol; precision::Type=_field_precision(backend))
     _validate_objective_inputs(x,config,obs,src,eps_bg,deps,tau,sigma_bg,mask,kind)
-    ei, sg = _unpack_material_maps(x,eps_bg,sigma_bg,mask,kind)
+    ei, sg = _unpack_material_maps(x,eps_bg,sigma_bg,mask,kind;borrow_fixed=true)
     dc = _device_coefficients(config,ei,deps,tau,sg,src)
     return _device_trace(backend,config,dc,src,mask,obs,kind,precision)
 end
@@ -446,7 +446,7 @@ function device_gradient(backend::KA.Backend, x, config, obs, src, eps_bg,
                          precision::Type=_field_precision(backend))
     _validate_objective_inputs(x,config,obs,src,eps_bg,view(medium.deps,:,:,1),
                                view(medium.tau,:,:,1),sigma_bg,mask,kind)
-    ei, sg = _unpack_material_maps(x,eps_bg,sigma_bg,mask,kind)
+    ei, sg = _unpack_material_maps(x,eps_bg,sigma_bg,mask,kind;borrow_fixed=true)
     dc = _device_coefficients(config,ei,medium,sg,src)
     return _device_trace(backend,config,dc,src,mask,obs,kind,precision)
 end
@@ -587,7 +587,7 @@ function _device_survey(backend, x, configs, observations, waveforms, eps_bg, ph
         c = configs[s]
         _validate_objective_inputs(x,c,observations[s],waveforms[s],eps_bg,deps,tau,sigma_bg,mask,kind)
     end
-    ei, sg = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind)
+    ei, sg = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind; borrow_fixed=true)
     loss_parts = (0.0, 0.0)
     peak_bytes = 0
     total = gradient ? zeros(length(x)) : nothing

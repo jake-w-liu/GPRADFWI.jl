@@ -371,3 +371,29 @@ function test_float32_survey_fd(backend)
         @test dot(g,direction) ≈ derivative rtol=0.01
     end
 end
+
+@testset "Device gradients copy only active material maps" begin
+    c = create_config(nx=96,ny=80,dx=.01,fc=500e6,npml=4,nt=3,src_ix=6,
+                      src_iy=7,rx_iy=7,rx_ix_list=[6,7,6])
+    e,d,t,s = map(v -> fill(v,c.nx,c.ny),(4.,.8,.2e-9,.006))
+    mask = falses(size(e))
+    mask[6,7] = mask[7,8] = true
+    wave,obs = [.001,0.,0.], zeros(3,3)
+    bk = KA.CPU()
+    bytes(f) = (f(); @allocated f())
+    single(x,k) = device_gradient(bk,x,c,obs,wave,e,d,t,s,mask,k)
+    survey(x,k) = device_survey(bk,x,[c],[obs],[wave],e,d,t,s,mask,k)
+    for evaluate in (single,survey)
+        x = [4.,.006,4.,.006]
+        both = evaluate(x,:both)
+        joint = bytes(() -> evaluate(x,:both))
+        for (i,k) in enumerate((:eps_inf,:sigma))
+            active = x[i:2:end]
+            r = evaluate(active,k)
+            @test r.misfit == both.misfit && r.gradient == both.gradient[i:2:end]
+            # Only the active map needs a copy. Two selected cells keep
+            # packing and accumulation differences below half a full map.
+            @test joint - bytes(() -> evaluate(active,k)) >= sizeof(e) ÷ 2
+        end
+    end
+end
