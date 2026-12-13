@@ -1,7 +1,7 @@
 module TraceFit
 
 using LinearAlgebra
-using ..GPRADFWI: _fd_points
+using ..GPRADFWI: _fd_points, _receiver_residual
 
 function _check_domain(x, scales, lower, upper)
     isempty(x) && throw(ArgumentError("at least one parameter is required"))
@@ -60,15 +60,18 @@ function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, rid
     isfinite(ridge) && ridge > 0 || throw(ArgumentError("ridge must be finite and positive"))
     x = collect(Float64,x0)
     _check_domain(x, scales, lower, upper)
-    data = collect(Float64,_check_trace(observed))
+    # Keep integer counts until subtraction. Adjacent counts above 2^53
+    # need not have distinct Float64 representations.
+    data = collect(_check_trace(observed))
     first_trace = _check_trace(predict(x),length(data))
-    amplitude = max(maximum(abs,data),maximum(abs,first_trace))
+    peak(y) = maximum(v -> abs(Float64(v)),y)
+    amplitude = max(peak(data),peak(first_trace))
     # Extreme trace units are scaled before forming normal-equation products.
     # Retain physical half-squared residuals in the reported history.
     unit = (amplitude==0 || 0x1p-200<=amplitude<=0x1p200) ? 1.0 : amplitude
-    residual(z) = (_check_trace(predict(z),length(data)) .- data) ./ unit
+    residual(z) = _receiver_residual.(_check_trace(predict(z),length(data)),data) ./ unit
     # The residuals at x: those of the start, then those of each accepted trial.
-    differences = (first_trace .- data) ./ unit
+    differences = _receiver_residual.(first_trace,data) ./ unit
     residual_norm = norm(differences)
     halfsquare(n) = (0.5*n)*n
     history = [halfsquare(residual_norm*unit)]

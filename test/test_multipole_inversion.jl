@@ -156,3 +156,10 @@ end
         @test first(h) ≈ Float64(big(1.5a-a)^2/2) rtol=5eps()
     end
 end
+
+@testset "Trace fits preserve one-count residuals" begin
+    for (a,b) in ((2.0^54,Int64(2)^54+1), (2.0^64,typemax(UInt64)))
+        _, history = TraceFit.fit_traces(x->[a],[b],[1.],[1.],[0.],[2.];max_iter=0)
+        @test history == [.5]
+    end
+end
