@@ -534,7 +534,10 @@ const _ReceiverSample = Union{_ReceiverFloat,_ReceiverCount}
 const _WideCount = Union{Int64,UInt64,Int128,UInt128,BigInt}
 function _wide_residual(x::Float64,n::_WideCount)
     -2^53 <= n <= 2^53 && return x - Float64(n)
-    return Float64(big(x) - big(n))
+    # An integer-valued field can be hundreds of bits from the lowest
+    # significant bit of a count. Subtract the two integers exactly.
+    isinteger(x) && return Float64(BigInt(x) - n)
+    return _floating_residual(x, n)
 end
 EnzymeRules.@easy_rule(_wide_residual(x::Float64,n::_WideCount), (1.0,@Constant))
 @inline _receiver_residual(a::_ReceiverFloat,b::_WideCount) = _wide_residual(Float64(a),b)
@@ -543,10 +546,20 @@ EnzymeRules.@easy_rule(_wide_residual(x::Float64,n::_WideCount), (1.0,@Constant)
 # the entire residual, even when the difference is a normal Float64.
 function _receiver_residual(a::_ReceiverFloat,b::Rational)
     isfinite(a) && isfinite(b) || return Float64(a) - Float64(b)
-    return Float64(Rational{BigInt}(a) - big(b))
+    residual = Rational{BigInt}(a) - big(b)
+    return setprecision(BigFloat, max(precision(BigFloat), 128)) do
+        Float64(residual)
+    end
 end
 _receiver_residual(a::Rational,b::_ReceiverFloat) = -_receiver_residual(b,a)
-_receiver_residual(a::Real,b::Real) = Float64(big(a) - big(b))
+# Preserve both source operands if a caller has lowered MPFR precision.
+# BigFloat uses the stored operands at full precision for subtraction.
+function _floating_residual(a, b)
+    return setprecision(BigFloat, max(precision(BigFloat), 128)) do
+        Float64(big(a) - big(b))
+    end
+end
+_receiver_residual(a::Real,b::Real) = _floating_residual(a, b)
 
 function _accumulate_receiver_loss(parts, synthetic, observed)
     axes(synthetic) == axes(observed) ||

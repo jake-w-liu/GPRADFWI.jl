@@ -2,6 +2,22 @@ using Test, LinearAlgebra, GPRADFWI
 
 include("test_ad_schedule_doc.jl")
 
+@testset "Ambient precision does not change receiver differences" begin
+    n = 2^54 + 4
+    samples = (n+1, BigFloat(n+1), (big(n)+1)//1)
+    for p in (32, 256)
+        setprecision(BigFloat, p) do
+            for y in samples
+                @test GPRADFWI._receiver_residual(Float64(n), y) == -1.
+                @test GPRADFWI._receiver_residual(y, Float64(n)) == 1.
+            end
+            @test GPRADFWI._receiver_residual(0., big(1)//3) == -1/3
+            @test GPRADFWI._receiver_residual(2.0^320, big(2)^320+1) == -1.
+            @test precision(BigFloat) == p
+        end
+    end
+end
+
 @testset "3D Enzyme batch memory" begin
     estimate = GPRADFWI._ad3_batch_bytes
     # A dense survey with a single active cell, and a block longer than the shot.
