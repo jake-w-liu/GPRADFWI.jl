@@ -1,0 +1,43 @@
+module DispersiveAggregateTests
+using Test
+include(joinpath(@__DIR__,"..","examples","verify_dispersive_joint.jl"))
+using .DispersiveJointVerification: aggregate, replay_hash, Survey, tablerows
+
+@testset "Joint summaries reject a stale replay with the same case name" begin
+    mktempdir() do dir
+        stem="primary_four_material"
+        file=stem*"_metrics.csv"
+        metrics=joinpath(dir,file)
+        model=joinpath(dir,stem*"_model.csv")
+        profile=joinpath(dir,stem*"_profile.csv")
+        replay=joinpath(dir,"primary_cpu_replay.csv")
+        output=joinpath(dir,"dispersive_joint_results.csv")
+        id=(;scene="primary",case="four_material")
+        score=(;id...,train_snr_db=Inf,train_relative=.012,heldout_clean_relative=.015,
+                fitted_band_train_relative=.012)
+        Survey.csv(metrics,[score])
+        write(model,"x,y,eps\n1,1,5.0\n")
+        write(profile,"fixed_sigma_Spm,free_loss\n0.005,0.000216\n")
+        r=(;id...,fitted_frequencies_hz="100000000+500000000+900000000",fitted_gathers=15,
+            fitted_band_train_relative=.012,all_band_train_position_relative=.012,
+            all_band_clean_heldout_relative=.015,input_sha256=replay_hash(dir,file))
+        Survey.csv(replay,[r])
+        @test aggregate(dir).nmodels==1
+        @test !hasproperty(only(tablerows(output)),:input_sha256)
+        before=read(output)
+        for p in (metrics,model,profile)
+            original=read(p)
+            write(p,replace(String(copy(original)),".0"=>".1"))
+            @test_throws "stale" aggregate(dir)
+            @test read(output)==before
+            write(p,original)
+        end
+        Survey.csv(replay,[merge(r,(;fitted_band_train_relative=.037))])
+        @test_throws "CPU replay score" aggregate(dir)
+        Survey.csv(replay,[r,r])
+        @test_throws "duplicate" aggregate(dir)
+        Survey.csv(replay,[r])
+        @test aggregate(dir).nmodels==1
+    end
+end
+end

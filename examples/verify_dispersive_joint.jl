@@ -48,6 +48,26 @@ function band_errors(model,data,background,bands)
     end
 end
 
+# Keep the identity in the per-scene replay. Aggregation can run separately
+# after a fit has replaced one or more files under the same scene and case.
+function replay_hash(dir,metrics)
+    paths=map(ext->joinpath(dir,replace(metrics,"_metrics.csv"=>"_$ext.csv")),("metrics","model","profile"))
+    hashes=map(p->isfile(p) ? bytes2hex(open(sha256,p)) : "-",paths)
+    return bytes2hex(sha256(join(hashes,":")))
+end
+
+function check_replay(dir,file,r,check)
+    get(check,:input_sha256,"")==replay_hash(dir,file) ||
+        error("stale or unversioned CPU replay for $file; verify the scene again")
+    for (key,reported) in ((:fitted_band_train_relative,:fitted_band_train_relative),
+                           (:all_band_train_position_relative,:train_relative),
+                           (:all_band_clean_heldout_relative,:heldout_clean_relative))
+        hasproperty(r,reported) || continue
+        isapprox(parse(Float64,getproperty(check,key)),parse(Float64,getproperty(r,reported));rtol=2e-8,atol=1e-8) ||
+            error("CPU replay score $key disagrees with $file")
+    end
+end
+
 function check_profiles(path, row, maps, support, train, observed, host, fitted, errors)
     isfile(path) || return
     any(support) || error("conductivity profile has no saved inclusion support")
@@ -111,6 +131,7 @@ function verify(dir,name)
         row=only(tablerows(joinpath(dir,file)))
         row.scene==name || continue
         case=String(row.case)
+        input_sha256=replay_hash(dir,file)
         modelrows=tablerows(joinpath(dir,replace(file,"_metrics.csv"=>"_model.csv")))
         m=map(copy,bg)
         seen=falses(size(mask))
@@ -159,7 +180,7 @@ function verify(dir,name)
                       fitted_frequencies_hz=join(round.(Int,frequencies[fitted]),'+'),
                       fitted_gathers=length(fitted)*length(xs),fitted_band_train_relative=average(err[fitted]),
                       all_band_train_position_relative=average(err),all_band_clean_heldout_relative=average(held),
-                      eps_contrast=contrast(1),sigma_contrast_Spm=contrast(4),train_snr_db=snr))
+                      eps_contrast=contrast(1),sigma_contrast_Spm=contrast(4),train_snr_db=snr,input_sha256))
         println("Verified $name $case with native Float64 time stepping")
         flush(stdout)
     end
@@ -172,6 +193,8 @@ function aggregate(dir)
     for f in sort(readdir(dir))
         any(name->f=="$(name)_cpu_replay.csv",SCENES) || continue
         for row in tablerows(joinpath(dir,f))
+            f=="$(row.scene)_cpu_replay.csv" && !haskey(verified,(row.scene,row.case)) ||
+                error("misplaced or duplicate verification of $(row.scene) $(row.case)")
             verified[(row.scene,row.case)]=row
         end
     end
@@ -185,6 +208,7 @@ function aggregate(dir)
         end
         check=get(verified,(r.scene,r.case),nothing)
         isnothing(check) && error("native CPU verification missing for $(r.scene) $(r.case)")
+        check_replay(dir,f,r,check)
         push!(metrics,merge(r,(;check.fitted_frequencies_hz,check.fitted_gathers,
                           check.fitted_band_train_relative,check.all_band_train_position_relative,
                           check.all_band_clean_heldout_relative)))
