@@ -7,6 +7,19 @@ arguments(args, loops=nothing) = withenv("GPR_BLOCK_LOOPS" => loops) do
     checkpoint_block_arguments(args)
 end
 
+@testset "Sampler warms on the small grid before the first full solve" begin
+    sizes = Int[]
+    callbacks = DataType[]
+    work(n) = (push!(sizes, n); n^2)
+    function sample(f)
+        push!(callbacks, typeof(f))
+        return f(), length(callbacks)
+    end
+    @test first_loop_sample(work, 12, 1028, sample) == (1028^2, 2)
+    @test sizes == [12, 1028]
+    @test allequal(callbacks)
+end
+
 @testset "Checkpoint loop selection" begin
     args = ["medium", "blocks.csv", "1", "16"]
     @test last(arguments(args)) == [("window", "ad", "16")]

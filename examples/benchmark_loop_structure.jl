@@ -188,6 +188,18 @@ function compile_problem(p)
             t=constant(p.t), s=constant(p.s), mask, x=e[mask])
 end
 
+# Warm the sampler and its callback on the small problem too. Compiling the
+# sampling task during the first full solve adds unrelated resident pages.
+function first_loop_sample(work::F, small, full, sample::S=with_peak_memory) where {F,S}
+    measure(q) = sample(() -> work(q))
+    measure(small)
+    GC.gc()
+    first_call = @timed measure(full)
+    first_call.compile_time < 0.1 ||
+        error("the first full call compiled for $(first_call.compile_time) s, so its memory is not that of the method")
+    return first_call.value
+end
+
 # mode: forward, hand (hand-derived adjoint) or ad (reverse mode with blocks
 # of `block` steps; block = nt is a single reverse sweep).
 function loop_worker(scale, loops, mode, block, reps, path)
@@ -207,14 +219,11 @@ function loop_worker(scale, loops, mode, block, reps, path)
     # Compile on a small grid with the same types, so that the memory it leaves
     # resident is negligible against the gradient measured next.
     small = compile_problem(p)
-    for f in (work, forward, hand), _ in 1:2
+    work(small)
+    for f in (forward, hand), _ in 1:2
         f(small)
     end
-    GC.gc()
-    first_call = @timed with_peak_memory(() -> work(p))
-    first_call.compile_time < 0.1 ||
-        error("the first full call compiled for $(first_call.compile_time) s, so its memory is not that of the method")
-    first_result, peak_rise = first_call.value
+    first_result, peak_rise = first_loop_sample(work, small, p)
     forward_seconds, hand_seconds = Float64[], Float64[]
     # With a load limit, each timed call waits for a quiet machine and repeats if disturbed.
     rows = map(1:reps) do _
