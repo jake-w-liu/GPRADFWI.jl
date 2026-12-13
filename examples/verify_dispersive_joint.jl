@@ -14,11 +14,24 @@ function tablerows(path)
     return [NamedTuple{Tuple(fields)}(Tuple(split(s,','))) for s in lines[2:end]]
 end
 
-function is_result(dir,f)
-    endswith(f,"_metrics.csv") || return false
-    isfile(joinpath(dir,replace(f,"_metrics.csv"=>"_model.csv"))) || return false
-    cols=split(open(readline,joinpath(dir,f)),',')
-    return all(k->k in cols,("scene","case","train_snr_db","heldout_clean_relative"))
+# Groups can be generated independently. Require both artifacts of every
+# selected case, without assuming that all case groups have been run.
+function result_files(dir,selected=nothing)
+    files=String[]
+    for f in sort(readdir(dir))
+        m=match(r"^(primary_aperture|primary|asymmetric)_(.+)_(model|metrics)\.csv$",f)
+        isnothing(m) && continue
+        scene,case,kind=m.captures
+        isnothing(selected) || selected==scene || continue
+        stem="$(scene)_$(case)"
+        other=kind=="model" ? "metrics" : "model"
+        isfile(joinpath(dir,"$(stem)_$other.csv")) || error("missing $other for $stem")
+        kind=="metrics" || continue
+        row=only(tablerows(joinpath(dir,f)))
+        row.scene==scene && row.case==case || error("scene or case disagrees with $f")
+        push!(files,f)
+    end
+    return files
 end
 
 function band_errors(model,data,background,bands)
@@ -80,6 +93,8 @@ function check_profiles(path, row, maps, support, train, observed, host, fitted,
 end
 
 function verify(dir,name)
+    files=result_files(dir,name)
+    isempty(files) && error("no $name model/metric pairs found in $dir")
     ctx,bg,truth=Survey.scene(name)
     r=first(ctx.configs)
     xs=[c.source.ix for c in ctx.configs]
@@ -92,8 +107,7 @@ function verify(dir,name)
     gathers(a,m)=run_forward_survey(a.configs,a.waves,m...)
     td,tb,vd,vb=gathers(train,truth),gathers(train,bg),gathers(test,truth),gathers(test,bg)
     output=NamedTuple[]
-    for file in sort(readdir(dir))
-        is_result(dir,file) || continue
+    for file in files
         row=only(tablerows(joinpath(dir,file)))
         row.scene==name || continue
         case=String(row.case)
@@ -149,7 +163,6 @@ function verify(dir,name)
         println("Verified $name $case with native Float64 time stepping")
         flush(stdout)
     end
-    isempty(output) && error("no $name model/metric pairs found in $dir")
     Survey.csv(joinpath(dir,"$(name)_cpu_replay.csv"),output)
     return output
 end
@@ -164,8 +177,7 @@ function aggregate(dir)
     end
     metrics=NamedTuple[]
     profiles=NamedTuple[]
-    for f in sort(readdir(dir))
-        is_result(dir,f) || continue
+    for f in result_files(dir)
         r=only(tablerows(joinpath(dir,f)))
         if hasproperty(r,:model_sha256)
             model_path=joinpath(dir,replace(f,"_metrics.csv"=>"_model.csv"))
