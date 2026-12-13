@@ -67,8 +67,8 @@ cost = styled() do
         plot_scatter!(sf, solid.blocks, getproperty(solid, key); row=1, col, mode="lines+markers", marker_symbol="square",
             marker_size=MARKER, color=VERMILION, dash="solid", legend=math(words("3D, AD")), showlegend=col == 1)
     end
-    # The hand adjoints, as dashed lines in the colors of their AD curves.
-    plot_scatter!(sf, extent, [flat.hand, flat.hand]; row=1, col=1, color=BLUE, dash="dash",
+    # The hand costs can nearly coincide. Keep the 2D reference visible in the gaps of the 3D line.
+    plot_scatter!(sf, extent, [flat.hand, flat.hand]; row=1, col=1, color=BLUE, dash="solid",
         legend=math(words("2D, hand adjoint")))
     plot_scatter!(sf, extent, [solid.hand, solid.hand]; row=1, col=1, color=VERMILION, dash="dash",
         legend=math(words("3D, hand adjoint")))
