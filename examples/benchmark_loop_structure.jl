@@ -224,7 +224,10 @@ function loop_worker(scale, loops, mode, block, reps, path)
     first_result, peak_rise = first_loop_sample(work, small, p)
     forward_seconds, hand_seconds = Float64[], Float64[]
     # With a load limit, each timed call waits for a quiet machine and repeats if disturbed.
-    rows = map(1:reps) do _
+    # Only the final fields or gradient enter the comparison. Release earlier
+    # results before the next repetition's collection.
+    last_result = Ref{typeof(first_result)}()
+    rows = map(1:reps) do i
         reference, forward_load = timed_quietly(() -> forward(p))
         push!(forward_seconds, reference.time)
         reference, hand_load = timed_quietly(() -> hand(p))
@@ -234,12 +237,13 @@ function loop_worker(scale, loops, mode, block, reps, path)
             value = work(p)
             (; value, counted=Base.GC_Diff(Base.gc_num(), before))
         end
-        (; seconds=trial.time, bytes=trial.bytes, value=trial.value.value, collector=trial.gctime,
+        i == reps && (last_result[] = trial.value.value)
+        (; seconds=trial.time, bytes=trial.bytes, collector=trial.gctime,
            large_arrays=trial.value.counted.bigalloc, other_load=max(forward_load, hand_load, load))
     end
     # The largest load of the rest of the machine during a timed call of this row.
     other_load = maximum(r.other_load for r in rows)
-    result = last(rows).value
+    result = last_result[]
     schedule = mode != "ad" ? nothing : window ? checkpoint_schedule(p.cfg, p.mask; block_size=span(p)) :
                checkpoint_schedule(p.cfg; block_size=span(p))
     state_bytes = sum(sizeof, first(GPRADFWI._wave_workspace(p.cfg)))
