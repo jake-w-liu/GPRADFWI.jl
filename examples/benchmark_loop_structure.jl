@@ -158,15 +158,13 @@ function gradient_with(step!, p, block_size)
     return (; reverse.misfit, gradient)
 end
 
-# The time loop runs with subnormal numbers flushed to zero, as `run_forward!`
-# and both gradients of the package do, so that a row and its forward solve
-# are timed in the same floating-point mode.
+# Time each method and its reference with the native 2D field arithmetic.
 function forward_with(step!, p)
     G = GPRADFWI
     eps_inf, sigma = G._unpack_material_maps(p.x, p.e, p.s, p.mask, :eps_inf)
     dc = G._forward_coefficients(p.cfg, eps_inf, p.d, p.t, sigma)
     state, profiles = G._wave_workspace(p.cfg)
-    G._flush_subnormals() do
+    G._field_mode_2d(p.cfg.dt) do
         for n in 1:p.cfg.nt
             step!(state, dc, profiles, p.cfg, p.wave[n], dc)
         end

@@ -66,7 +66,7 @@ end
 # receiver residuals. The slot is a zero-based offset in each history array.
 function split_steps!(a, q)
     G = GPRADFWI
-    G._flush_subnormals() do
+    G._field_mode_2d(q.cfg.dt) do
         reset!(a)
         cells = G._ad_window_cells(a.window)
         for n in 1:q.cfg.nt
@@ -92,11 +92,11 @@ function split_worker(scale, reps, path)
         return (; a,
             forward = () -> forward_with(G._wave_step!, q),
             ad_step = () -> split_steps!(a, q),
-            ad_forward = () -> G._flush_subnormals() do
+            ad_forward = () -> G._field_mode_2d(q.cfg.dt) do
                 reset!(a)
                 tape[] = fwd(Enzyme.Const(G._ad_block_loss!), args...)[1]
             end,
-            ad_reverse = () -> G._flush_subnormals() do
+            ad_reverse = () -> G._field_mode_2d(q.cfg.dt) do
                 rev(Enzyme.Const(G._ad_block_loss!), args..., 1.0, tape[])
             end,
             hand_forward = () -> (hand[] = G._hand_shot_forward(q.cfg, q.obs, q.wave, eps_inf, q.d, q.t, sigma, runs, ncells)),

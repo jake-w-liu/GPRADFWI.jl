@@ -3,6 +3,24 @@ module TestBenchmarkSplit
 using Test
 include(joinpath(@__DIR__, "..", "examples", "benchmark_split.jl"))
 
+@testset "2D timing controls preserve the native first arrival" begin
+    # At this spacing the last magnetic update is subnormal in Float64.
+    cfg = create_config(nx=214, ny=11, dx=.005, fc=500e6, npml=4, nt=204,
+                        src_ix=6, src_iy=6, rx_iy=6, rx_ix_list=[209])
+    e = fill(16., cfg.nx, cfg.ny)
+    z = zero(e)
+    mask = falses(size(e))
+    mask[209,6] = true
+    wave = [1e-3; zeros(cfg.nt-1)]
+    q = (; cfg, e, d=z, t=z, s=z, mask, x=e[mask], wave)
+    expected = last(run_forward!(cfg, e, z, z, z, wave))
+    @test abs(expected) > floatmin(Float64)
+    @test forward_with(GPRADFWI._wave_step!, q).Ez[209,6] == expected
+    a = split_arguments(q)
+    split_steps!(a, q)
+    @test a.state.Ez[209,6] == expected
+end
+
 @testset "The isolated step writes a full record at every time" begin
     cfg = create_config(nx=14, ny=12, dx=0.01, fc=650e6, npml=2, nt=8,
                         src_ix=6, src_iy=5, rx_ix_list=[6], rx_iy=5)
@@ -17,7 +35,7 @@ include(joinpath(@__DIR__, "..", "examples", "benchmark_split.jl"))
         @test length(values) == count(mask) * cfg.nt
         @test all(isfinite, values)
     end
-    GPRADFWI._flush_subnormals() do
+    GPRADFWI._field_mode_2d(cfg.dt) do
         GPRADFWI._ad_block_loss!(b.state, b.material, b.rows, b.fixed, b.polarization, b.prof,
                                  cfg, q.wave, zeros(cfg.nt, 1), b.window, b.record, b.receivers,
                                  1, cfg.nt, b.parts, Val(:single))

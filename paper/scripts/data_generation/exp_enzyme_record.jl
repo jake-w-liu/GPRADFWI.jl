@@ -117,7 +117,7 @@ function sweep!(q, active)
     foreach(a -> fill!(a, 0.0), q.dstate)
     foreach(a -> fill!(a, 0.0), q.dmaterial)
     material = active ? Duplicated(q.material, q.dmaterial) : Const(q.material)
-    G._flush_subnormals() do
+    G._field_mode_2d(q.cfg.dt) do
         autodiff(Reverse, G._wave_block_loss!, Active, Const(G._wave_step!), Duplicated(q.state, q.dstate), material,
                  Const(q.polarization), Const(q.profiles), Const(q.cfg), Const(q.wave), Const(q.obs), Const(1),
                  Const(q.cfg.nt), Const(q.parts))
