@@ -21,7 +21,7 @@ gpu="${GPR_GPU_PROJECT:-$default_gpu}"
 # GPR_DATA redirects the outputs, as for the experiment scripts (common.jl).
 data="${GPR_DATA:-$here/../../data}"
 logs="$data/logs"
-mkdir -p "$logs"
+mkdir -p "$logs" || exit 1
 # GPR_JULIA names the juliaup channel of every Julia process (default 1.13.5, the
 # version of the manuscript), so that an update of a channel cannot mix versions.
 julia_channel="+${GPR_JULIA:-1.13.5}"
@@ -29,9 +29,10 @@ julia_channel="+${GPR_JULIA:-1.13.5}"
 failed=0
 run() {
   name="$1"; threads="$2"; project="$3"; shift 3
+  rm -f "$logs/$name.exit" || exit 1
   julia "$julia_channel" --startup-file=no --threads="$threads" --project="$project" "$@" >"$logs/$name.log" 2>&1
   status=$?
-  printf '%s\n' "$status" >"$logs/$name.exit.part" && mv "$logs/$name.exit.part" "$logs/$name.exit"
+  printf '%s\n' "$status" >"$logs/$name.exit.part" && mv "$logs/$name.exit.part" "$logs/$name.exit" || exit 1
   [ "$status" -eq 0 ] || failed=$((failed + 1))
 }
 for group in "$@"; do

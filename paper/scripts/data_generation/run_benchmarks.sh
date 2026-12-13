@@ -27,7 +27,7 @@ scripts="${GPR_BENCH_SCRIPTS:-$pkg/examples}"
 data="${GPR_DATA:-$here/../../data}"
 out="$data/bench"
 logs="$data/logs"
-mkdir -p "$out" "$logs"
+mkdir -p "$out" "$logs" || exit 1
 export GPR_BENCH_CPUS="${GPR_BENCH_CPUS:-19,18,9,8,7}"
 export GPR_BENCH_LOGS="$logs"
 # GPR_JULIA names the juliaup channel of every Julia process (default 1.13.5, the
@@ -80,6 +80,8 @@ join_ad3d() {
 [ "$#" -gt 0 ] || set -- loops blocks fine gradients split scatter window threads record cylinder cylinder_blocks extruded cylinder_together ad3d
 failed=0
 for stage in "$@"; do
+  [[ "$stage" =~ ^[a-z0-9_]+$ ]] || { echo "invalid stage name" >&2; exit 1; }
+  rm -f "$logs/bench_$stage.exit" || exit 1
   case "$stage" in
     loops)     julia_run "$scripts/benchmark_loop_structure.jl" primary "$out/loops_primary.csv" 7 ;;
     fine)      julia_run "$scripts/benchmark_loop_structure.jl" fine "$out/loops_fine.csv" 5 ;;
@@ -100,7 +102,7 @@ for stage in "$@"; do
     *)         echo "unknown stage $stage"; false ;;
   esac >"$logs/bench_$stage.log" 2>&1
   status=$?
-  printf '%s\n' "$status" >"$logs/bench_$stage.exit.part" && mv "$logs/bench_$stage.exit.part" "$logs/bench_$stage.exit"
+  printf '%s\n' "$status" >"$logs/bench_$stage.exit.part" && mv "$logs/bench_$stage.exit.part" "$logs/bench_$stage.exit" || exit 1
   [ "$status" -eq 0 ] || failed=$((failed + 1))
 done
 echo "finished; failed stages: $failed"
