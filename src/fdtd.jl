@@ -598,12 +598,31 @@ end
 function _native_survey_misfit(forward, x, configs, observations, waves, eps_bg, physics,
                               sigma_bg, mask, kind)
     eps_inf, sigma = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind)
-    shots = collect(zip(configs, observations, waves))
-    # Every shot builds its own fields and only reads the material maps.
-    losses = _map_shots(length(shots)) do k
-        config, obs, wave = shots[k]
-        synthetic = forward(config, eps_inf, physics..., sigma, wave)
-        return _accumulate_receiver_loss((0.0,0.0), synthetic, obs)
+    n = length(configs)
+    key = _device_grid_key(first(configs))
+    losses = if n > 1 && all(c -> _device_grid_key(c) == key, configs)
+        # Coefficients are read-only. Each worker owns its fields and consumes
+        # each gather before the next shot. Reduce in the original shot order.
+        dc = _device_coefficients(first(configs), eps_inf, physics..., sigma, first(waves))
+        deps, tau = length(physics) == 2 ? physics :
+                    (view(physics[1].deps,:,:,1), view(physics[1].tau,:,:,1))
+        for k in 2:n
+            _validate_forward_inputs(configs[k], eps_inf, deps, tau, sigma, waves[k])
+        end
+        parts_by_shot = Vector{Tuple{Float64,Float64}}(undef,n)
+        workers = min(n, _shot_pool()[2])
+        _map_shots(workers) do j
+            ids = ((j-1)*n ÷ workers+1):(j*n ÷ workers)
+            _native_shots!(configs, waves, ids, dc) do k, synthetic
+                parts_by_shot[k] = _accumulate_receiver_loss((0.0,0.0), synthetic, observations[k])
+            end
+        end
+        parts_by_shot
+    else
+        _map_shots(n) do k
+            synthetic = forward(configs[k], eps_inf, physics..., sigma, waves[k])
+            _accumulate_receiver_loss((0.0,0.0), synthetic, observations[k])
+        end
     end
     parts = (0.0, 0.0)
     for shot_parts in losses

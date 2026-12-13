@@ -520,7 +520,9 @@ function _forward_survey(configs, waves, eps_inf, physics, sigma, forward, deps,
         k = first(ids)
         dc = _device_coefficients(configs[k], eps_inf, physics..., sigma, waves[k])
         if isnothing(backend)
-            _native_gathers!(gathers, configs, waves, ids, dc)
+            _native_shots!(configs, waves, ids, dc) do k, synthetic
+                gathers[k] = synthetic
+            end
         else
             _device_group(backend,configs,nothing,waves,ids,dc,nothing,:eps_inf,
                           batch_size,precision,gathers)
@@ -529,21 +531,22 @@ function _forward_survey(configs, waves, eps_inf, physics, sigma, forward, deps,
     return gathers
 end
 
-function _native_gathers!(gathers, configs, waves, ids, dc)
+function _native_shots!(consume::F, configs, waves, ids, dc) where F
     c = configs[first(ids)]
     np = size(dc.cp, 3)
     shape = dc isa DebyeCoeffs ? (c.nx, c.ny) : (c.nx, c.ny, np)
     state, profiles = _wave_workspace(c, shape)
     for k in ids
         k == first(ids) || foreach(a -> fill!(a, 0.0), state)
-        gathers[k] = if dc isa DebyeCoeffs
+        synthetic = if dc isa DebyeCoeffs
             _flush_subnormals(_forward_traces, configs[k], dc, waves[k], state, profiles)
         else
             _flush_subnormals(_multipole_traces, configs[k], waves[k], state, profiles, dc,
                               np == 2 ? Val(2) : np)
         end
+        consume(k, synthetic)
     end
-    return gathers
+    return nothing
 end
 
 function _device_survey(backend, x, configs, observations, waveforms, eps_bg, physics,

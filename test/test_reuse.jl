@@ -709,3 +709,33 @@ end
     # Seven of the twelve steps use a memory from which older pairs were dropped.
     @test value(x) < 1e-8 * value(zeros(n))
 end
+
+@testset "Native objective shares compatible coefficients but resets every shot" begin
+    nx,ny = 64,48
+    cs = [create_config(;nx,ny,nt=15,dx=.005,fc=500e6,npml=4,src_ix=20+i,
+                        src_iy=16,rx_ix_list=[21,24,24],rx_iy=16) for i in 1:5]
+    waves = [[.01;zeros(14)] for _ in cs]
+    waves[end] .= 0.
+    obs = [fill(.02i,15,3) for i in eachindex(cs)]
+    e,d,t,s = map(v -> fill(v,nx,ny), (4.,1.5,.3e-9,.004))
+    mask = falses(nx,ny)
+    mask[20:25,16:18] .= true
+    x = e[mask]
+    medium = MultiPoleDebyeMedium(cat(d,d;dims=3),cat(t,2t;dims=3))
+    for (forward,physics) in ((run_forward!,(d,t)),(run_forward_multipole!,(medium,)))
+        loss() = GPRADFWI._native_survey_misfit(forward,x,cs,obs,waves,e,physics,s,mask,:eps_inf)
+        direct() = foldl(+, (compute_misfit(forward(c,e,physics...,s,w),o)
+                             for (c,w,o) in zip(cs,waves,obs)))
+        @test loss() == direct() > 0
+        # Sharing the five or more coefficient maps of five shots saves at
+        # least ten map allocations after allowing for packing and tasks.
+        @test warmed_bytes(direct) - warmed_bytes(loss) >= 10sizeof(e)
+        waves[end][1] = NaN
+        @test_throws ArgumentError loss()
+        waves[end][1] = 0.
+        c = cs[3]
+        cs[3] = FDTDConfig(nx,ny,c.dx,c.dy,.7c.dt,c.nt,c.cpml,c.source,c.rx_ix,c.rx_iy)
+        @test loss() == direct()
+        cs[3] = c
+    end
+end
