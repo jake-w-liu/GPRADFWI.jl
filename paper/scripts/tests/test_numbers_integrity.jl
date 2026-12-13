@@ -24,6 +24,18 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         a = merge(ad, (; iteration_cap=300, stop_reason="line_search"))
         b = merge(hand, (; iteration_cap=300, stop_reason="line_search"))
         @test check_primary(a, b, h, maps) == (maps.in_window .== 1)
+        @test_nowarn check_primary(a, b, h, subset(maps, reverse(eachindex(maps.i))))
+        @test_throws "primary target summary" check_primary(
+            merge(a, (; contrast_recovery_pct=-a.contrast_recovery_pct)), b, h, maps)
+        @test_throws "primary target summary" check_primary(
+            a, merge(b, (; target_extreme=b.target_mean)), h, maps)
+        duplicate_cell = deepcopy(maps)
+        duplicate_cell.i[1] = duplicate_cell.i[2]
+        duplicate_cell.x_m[1] = duplicate_cell.x_m[2]
+        @test_throws "primary map coordinates" check_primary(a, b, h, duplicate_cell)
+        shifted = deepcopy(maps)
+        shifted.depth_m[1] += 0.005
+        @test_throws "primary map coordinates" check_primary(a, b, h, shifted)
         @test_throws "iteration sequence" check_primary(a, b, subset(h, 1:2), maps)
         duplicate = deepcopy(h)
         duplicate.iteration[2] = first(h.iteration)

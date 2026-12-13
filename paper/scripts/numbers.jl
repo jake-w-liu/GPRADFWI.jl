@@ -110,10 +110,29 @@ function check_primary(ad, hand, h, m)
         error("primary hand adjoint has an inconsistent stop_reason")
     # The stored gradient is unprojected. Unit scaling and interior
     # endpoints make its norm equal to the optimizer's stopping norm.
-    window = m.in_window .== 1
-    count(window) == ad.parameters == hand.parameters || error("primary window size disagrees with summary")
+    # Independent geometry of the primary problem, including the cells outside
+    # the window shown in the acquisition panel. File order is immaterial.
+    length(m.i) == 200 * 170 && allunique(zip(m.i, m.j)) &&
+        all(in(1:200), m.i) && all(in(1:170), m.j) &&
+        all(k -> m.x_m[k] == (m.i[k] - 0.5) * 0.005 &&
+                 m.depth_m[k] == (m.j[k] - 25) * 0.005, eachindex(m.i)) ||
+        error("invalid primary map coordinates")
+    window = in.(m.i, Ref(75:125)) .& in.(m.j, Ref(85:125))
+    m.in_window == window && count(window) == ad.parameters == hand.parameters ||
+        error("primary window disagrees with the map or summary")
     for field in (m.eps_host, m.eps_ad, m.eps_hand)
         all(x -> 1 < x < 25, field[window]) || error("primary endpoint at or outside the bounds")
+    end
+    disk = (m.i .- 100).^2 .+ (m.j .- 105).^2 .<= 100
+    all(==(4), m.eps_host[window]) && all(==(15), m.eps_true[disk]) &&
+        (m.eps_true .!= m.eps_host) == disk || error("invalid primary target or host")
+    for (s, field) in ((ad, m.eps_ad), (hand, m.eps_hand))
+        values = field[disk]
+        # The host and the inclusion are uniform. This also checks the sign
+        # and denominator of the target-mean recovery used in the noise plot.
+        agrees(s.target_mean, mean(values)) && s.target_extreme == maximum(values) &&
+            agrees(s.contrast_recovery_pct, 100 * (mean(values) - 4) / (15 - 4)) ||
+            error("primary target summary and map disagree for $(s.gradient)")
     end
     last(h.gradient_norm) > 1e-10 * first(h.gradient_norm) > 0 ||
         error("primary AD reached the projected gradient tolerance")
