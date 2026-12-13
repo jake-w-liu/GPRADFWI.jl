@@ -55,7 +55,7 @@ function table(path)
 end
 comment(path) = first(filter(startswith('#'), readlines(path)))
 "Row `k` of the table `t`."
-at(t, k) = NamedTuple{keys(t)}(Tuple(c[k] for c in t))
+at(t, k) = map(c -> c[k], t)
 "The single row of `t` in which column `key` equals `value`."
 row(t, key, value) = at(t, only(findall(==(value), getproperty(t, key))))
 only_row(t) = at(t, only(eachindex(first(t))))
