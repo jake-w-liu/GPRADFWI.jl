@@ -561,10 +561,10 @@ function _native_shots!(consume::F, configs, waves, ids, dc) where F
     for k in ids
         k == first(ids) || foreach(a -> fill!(a, 0.0), state)
         synthetic = if dc isa DebyeCoeffs
-            _flush_subnormals(_forward_traces, configs[k], dc, waves[k], state, profiles)
+            _field_mode_2d(_forward_traces, c.dt, configs[k], dc, waves[k], state, profiles)
         else
-            _flush_subnormals(_multipole_traces, configs[k], waves[k], state, profiles, dc,
-                              np == 2 ? Val(2) : np)
+            _field_mode_2d(_multipole_traces, c.dt, configs[k], waves[k], state, profiles, dc,
+                           np == 2 ? Val(2) : np)
         end
         consume(k, synthetic)
     end

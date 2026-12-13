@@ -260,19 +260,18 @@ function run_forward_multipole!(config::FDTDConfig,
                                 medium::MultiPoleDebyeMedium,
                                 sigma::AbstractMatrix{<:Real},
                                 src_waveform::AbstractVector{<:Real})
-    # As `_run_forward_multipole!` below, with the checks and the coefficients in the
-    # caller's floating-point mode (see `run_forward!`) and the time loop flushed.
+    # As in `run_forward!`, build coefficients before entering the time loop.
     nx, ny, npoles = config.nx, config.ny, size(medium.deps, 3)
     _validate_forward_inputs(config, eps_inf, @view(medium.deps[:, :, 1]), @view(medium.tau[:, :, 1]),
                              sigma, src_waveform)
     dc = init_multipole_coeffs(eps_inf, medium, sigma, config.dt, nx, ny)
     _validate_material_cfl(config, minimum(@view eps_inf[2:nx-1, 2:ny-1]))
     state, profiles = _wave_workspace(config, (nx, ny, npoles))
-    # As in the unflushed path, select the concrete loop before differentiation.
+    # Select the concrete loop before differentiation.
     if npoles == 2
-        return _flush_subnormals(_multipole_traces, config, src_waveform, state, profiles, dc, Val(2))
+        return _field_mode_2d(_multipole_traces, config.dt, config, src_waveform, state, profiles, dc, Val(2))
     end
-    return _flush_subnormals(_multipole_traces, config, src_waveform, state, profiles, dc, npoles)
+    return _field_mode_2d(_multipole_traces, config.dt, config, src_waveform, state, profiles, dc, npoles)
 end
 
 # The time loop of `run_forward_multipole!` without the switch of the subnormal

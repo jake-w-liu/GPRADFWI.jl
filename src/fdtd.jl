@@ -143,7 +143,7 @@ function run_forward!(config::FDTDConfig,
     state, profiles = _wave_workspace(config)
     # Keep the constant waveform and the active coefficient maps in separate
     # arguments when Enzyme differentiates a call to the public solver.
-    return _flush_subnormals(_forward_traces, config, dc, src_waveform, state, profiles)
+    return _field_mode_2d(_forward_traces, config.dt, config, dc, src_waveform, state, profiles)
 end
 
 # `run_forward!` without the switch of the subnormal mode: `forward_misfit`,
@@ -411,10 +411,11 @@ function run_forward_snapshots(config::FDTDConfig,
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
     _validate_snapshot_steps(snap_steps, config.nt)
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
-    return _snapshot_traces(config, dc, src_waveform, snap_steps, _wave_workspace(config))
+    return _field_mode_2d(_snapshot_traces, config.dt, config, dc, src_waveform, snap_steps,
+                          _wave_workspace(config))
 end
 
-@_flushing function _snapshot_traces(config::FDTDConfig, dc, src_waveform, snap_steps, workspace)
+function _snapshot_traces(config::FDTDConfig, dc, src_waveform, snap_steps, workspace)
     state, profiles = workspace
     rec_data = Matrix{Float64}(undef, config.nt, length(config.rx_ix))
     snapshots = Vector{Matrix{Float64}}(undef, length(snap_steps))

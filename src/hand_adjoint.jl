@@ -211,8 +211,12 @@ function _hand_cell_runs(mask::AbstractMatrix{Bool})
 end
 
 # The workspace argument is evaluated in the caller's mode, as in run_forward!.
-@_flushing function _hand_forward_traces(config, dc, source, runs, ncells, workspace=_wave_workspace(config);
+function _hand_forward_traces(config, dc, source, runs, ncells, workspace=_wave_workspace(config);
                               traces=Matrix{Float64}(undef, ncells, config.nt + 1))
+    return _field_mode_2d(_hand_forward_traces!, config.dt, config, dc, source, runs, workspace, traces)
+end
+
+function _hand_forward_traces!(config, dc, source, runs, workspace, traces)
     state, profiles = workspace
     fill!(view(traces, :, 1), 0.0)
     synthetic = Matrix{Float64}(undef, config.nt, length(config.rx_ix))
@@ -658,18 +662,12 @@ end
 # Returns the permittivity and conductivity sums over the selected cells. The
 # vector of a parameter that is not requested is empty.
 function _hand_pullback(config, dc, state, profiles, residual, traces, runs, ncells, param_type)
-    # The time loop flushes subnormal products. A sum of such products can
-    # still give a normal gradient. Scale the linear transpose by an exact
-    # power of two and restore its units in the caller's floating-point mode.
+    # Scale uniformly small residuals to retain precision in their products.
+    # Even an ordinary residual can attenuate on its way back to the source.
     small = 0 < maximum(abs, residual) < 0x1p-450
-    if !small && any(r -> 0 < abs(r) < 0x1p-450, residual)
-        # A large residual may be independent of a weak derivative. Keep
-        # gradual underflow for mixed channels without amplifying the peak.
-        return _hand_transpose(config, dc, state, profiles, residual, traces, runs, ncells, param_type)
-    end
     seed = small ? residual .* 0x1p128 : residual
-    ge, gs = _flush_subnormals(_hand_transpose, config, dc, state, profiles, seed,
-                               traces, runs, ncells, param_type)
+    ge, gs = _field_mode_2d(_hand_transpose, config.dt, config, dc, state, profiles, seed,
+                            traces, runs, ncells, param_type)
     if small
         ge .*= 0x1p-128
         gs .*= 0x1p-128

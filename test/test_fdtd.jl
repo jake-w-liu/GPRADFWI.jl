@@ -520,8 +520,7 @@ end
 end
 
 @testset "Forward solves and misfit check a subnormal relaxation time alike" begin
-    # The time loop flushes subnormal numbers, the checks of the inputs do not: a relaxation time
-    # of 5e-324 s is a stiff pole for every entry point, and not an instantaneous one for some.
+    # The input checks must treat 5e-324 s as a stiff pole at each entry point.
     cfg = create_config(nx=30, ny=28, dx=0.01, fc=600e6, npml=5, src_ix=15, src_iy=9, rx_iy=9,
                         rx_ix_list=[10, 20], nt=40)
     w = create_source(cfg)
@@ -536,7 +535,7 @@ end
     @test_throws DomainError forward_misfit(low[mask], cfg, obs, w, low, deps, tau, sigma, mask, :eps_inf)
     @test_throws DomainError hand_adjoint_gradient(low[mask], cfg, obs, w, low, deps, tau, sigma, mask)
     @test_throws DomainError GPRADFWI.run_forward_multipole!(cfg, low, medium(deps, tau), sigma, w)
-    # Above it, the flushed drivers return the traces of the loop that the misfit differentiates.
+    # Above it, the drivers return the traces of the loop that the misfit differentiates.
     e = fill(4.0, cfg.nx, cfg.ny)
     traces = run_forward!(cfg, e, deps, tau, sigma, w)
     @test traces == GPRADFWI._run_forward!(cfg, e, deps, tau, sigma, w)
@@ -573,4 +572,64 @@ end
         @test other.eps_inf_est[mask] == kept.eps_inf_est[mask]
         @test other.loss_history[end] ≈ kept.loss_history[end] rtol=1e-12   # two transposes of the same steps
     end
+end
+
+@testset "Normal 2D fields after a subnormal magnetic update" begin
+    distance = 203
+    c = create_config(nx=distance+11,ny=11,dx=.005,fc=500e6,npml=4,nt=distance+1,
+                      src_ix=6,src_iy=6,rx_iy=6,rx_ix_list=[6+distance])
+    e = fill(16.,c.nx,c.ny)
+    z = zero(e)
+    mask = falses(size(e))
+    mask[6,6] = mask[6+distance,6] = true
+    w = zeros(c.nt)
+    w[1] = .001
+    obs = zeros(c.nt,1)
+    obs[end] = 4.
+    # On the unique shortest path the first arrival contains one inverse
+    # permittivity per node. The final H can be subnormal even though
+    # both the received E and its two endpoint gradients are normal.
+    h, D, area = big(c.dt), 16big(eps0), big(c.dx)^2
+    field = h*w[1]/(D*area) * (h^2/(D*big(mu0)*area))^distance
+    gradient = Float64((obs[end]-field)*field/16)
+    @test min(Float64(field),gradient) > floatmin(Float64)
+    medium = MultiPoleDebyeMedium(zeros(c.nx,c.ny,2),zeros(c.nx,c.ny,2))
+    for (physics, forward) in (((z,z),run_forward!),((medium,),run_forward_multipole!))
+        syn = forward(c,e,physics...,z,w)
+        # Allow roundoff over 203 updates. Only the final sample is nonzero.
+        @test iszero(@view syn[1:end-1])
+        @test syn[end] ≈ Float64(field) rtol=4e-13
+        @test run_forward_survey([c,c],[w,-w],e,physics...,z) == [syn,-syn]
+        for block_size in (29,c.nt)
+            traces = similar(obs)
+            r = checkpointed_gradient(e[mask],c,obs,w,e,physics...,z,mask;block_size,traces)
+            @test isequal(traces,syn)
+            @test all(isapprox.(r.gradient,gradient;rtol=4e-13))
+        end
+    end
+    syn, snaps = run_forward_snapshots(c,e,z,z,z,w,[c.nt])
+    @test syn[end] == only(snaps)[6+distance,6]
+    @test syn[end] ≈ Float64(field) rtol=4e-13
+    for diagnostics in (false,true)
+        r = hand_adjoint_gradient(c,obs,w,e,z,z,z,mask;diagnostics,return_value=true)
+        @test all(isapprox.(r.gradient,gradient;rtol=4e-13))
+    end
+end
+
+@testset "A weak Float32 source gives a normal Float64 trace" begin
+    c = create_config(nx=34,ny=16,dx=.01,fc=500e6,npml=3,nt=82,src_ix=7,src_iy=6,
+                      rx_iy=6,rx_ix_list=[7,23])
+    e,d,t,s = map(v -> fill(v,c.nx,c.ny), (4.,1.25,.2e-9,.006))
+    medium = MultiPoleDebyeMedium(cat(d,.4d;dims=3),cat(t,2t;dims=3))
+    w = zeros(Float32,c.nt)
+    w[1] = ldexp(1f0,-128)
+    # Conversion to Float64 is exact. The CPU paths must preserve the
+    # sample even when the Float32 input is subnormal.
+    for (physics, forward) in (((d,t),run_forward!),((medium,),run_forward_multipole!))
+        expected = forward(c,e,physics...,s,Float64.(w))
+        @test maximum(abs,expected[:,2]) > floatmin(Float64)
+        @test forward(c,e,physics...,s,w) == expected
+        @test run_forward_survey([c,c],[w,-w],e,physics...,s) == [expected,-expected]
+    end
+    @test first(run_forward_snapshots(c,e,d,t,s,w,[1])) == run_forward!(c,e,d,t,s,Float64.(w))
 end

@@ -115,18 +115,15 @@ end
 
 # Field values ahead of a wavefront decay through the subnormal range, and
 # subnormal arithmetic is many times slower on x86 processors (3D forward in
-# Float32: 2.35x). The time stepping of the forward and adjoint solvers on the
-# processor therefore runs with subnormal results and inputs flushed to zero, a
-# change below floatmin of the precision (1.2e-38 in Float32, 2.2e-308 in
-# Float64). The mode belongs to the thread: it is set for the call and the
-# previous mode is restored. A flushed region must not wait for other tasks:
+# Float32: 2.35x). The 3D processor kernels therefore flush subnormal
+# results and inputs. Each thread restores its previous mode after the call.
+# A flushed region must not wait for other tasks:
 # the thread could then run unrelated code in that mode, or the task could
 # resume on another thread and restore the wrong one. Threaded steps therefore
 # set the mode inside every task. Residuals, misfits and bound checks of the
 # drivers keep the caller's mode, since flushed inputs would read a subnormal
 # bound such as nextfloat(0.0) as zero and flushed results would lose a misfit
-# below floatmin. (The block objective of a reverse-mode sweep is formed inside
-# the flushed region; it keeps tiny residuals in a scaled sum for that reason.)
+# below floatmin. The block objective accumulates tiny residuals in a scaled sum.
 # The switch is a foreign call, so code that Enzyme differentiates must not
 # contain it.
 @inline function _flush_subnormals(f::F,args::Vararg{Any,N}) where {F,N}
@@ -139,11 +136,11 @@ end
     end
 end
 
-# Run the body of a method under `_flush_subnormals`.
-macro _flushing(def)
-    Meta.isexpr(def, :function) || throw(ArgumentError("@_flushing expects a long-form method definition"))
-    def.args[2] = :(_flush_subnormals(() -> $(def.args[2])))
-    return esc(def)
+# In 2D a subnormal magnetic field or polarization can drive a normal
+# electric field. Keep the caller's arithmetic for both directions of
+# propagation. Preserve the existing flush mode for a subnormal time step.
+@inline function _field_mode_2d(f::F, dt::Float64, args::Vararg{Any,N}) where {F,N}
+    return issubnormal(dt) ? _flush_subnormals(f, args...) : f(args...)
 end
 
 # Nonnegative Float64 values are ordered by their bit patterns. Bisect these

@@ -787,9 +787,8 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
                    schedule, scratch=nothing; kind=Val(:single), step=_wave_step!, traces=nothing, high_seed=false)
     window = _ad_window(config, mask)
     cells = _ad_window_cells(window)
-    # These scales belong to the time step. The native step evaluates them
-    # inside the flushed region, unlike the initial CPML coefficients.
-    prof = _flush_subnormals(() -> _ad_profiles(config, profiles))
+    # Evaluate these scales in the same arithmetic as the native step.
+    prof = _field_mode_2d(_ad_profiles, config.dt, config, profiles)
     nx = config.nx
     npoles = kind isa Val{:single} || kind isa Val{:poles} ? 1 : typeof(kind).parameters[1]
     boundary_polarization = isnothing(polarization) ? material : polarization
@@ -814,7 +813,7 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     shift, replayed_steps = if high_seed || peak <= 0x1p256
         (128, 0)
     elseif peak > 0x1p450 || any(x -> 0 < abs(x) < 0x1p-450, waveform)
-        choice = _flush_subnormals() do
+        choice = _field_mode_2d(config.dt) do
             amplitude = 0.0
             for n in eachindex(waveform)
                 step(state, material, profiles, config, waveform[n], boundary_polarization)
@@ -834,7 +833,7 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
         (0, 0)
     end
     checkpoints = Vector{typeof(state)}(undef, schedule.checkpoints)
-    _flush_subnormals() do
+    _field_mode_2d(config.dt) do
         for b in eachindex(checkpoints)
             for n in ((b - 1) * schedule.block_size + 1):(b * schedule.block_size)
                 step(state, material, profiles, config, waveform[n], boundary_polarization)
@@ -852,7 +851,7 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     loss_parts = (0.0, 0.0)
     block_parts = zeros(2)
     # The coefficient cotangents multiply a field by a residual. At extreme
-    # amplitudes this product can flush to zero, or its division by the
+    # amplitudes this product can underflow, or its division by the
     # material denominator can overflow. Keep one binary scale across all
     # blocks, including their terminal cotangents, through the material VJP.
     seed_scale = ldexp(1.0, shift)
@@ -866,7 +865,7 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
         end
         lo = (b - 1) * schedule.block_size + 1
         hi = lo + min(schedule.block_size - 1, config.nt - lo)
-        _flush_subnormals() do
+        _field_mode_2d(config.dt) do
             Enzyme.autodiff(
                 Enzyme.Reverse, _ad_block_loss!, Enzyme.Active,
                 Enzyme.Duplicated(start, dstate), Enzyme.Duplicated(material, dmaterial),

@@ -744,7 +744,7 @@ function run_fwi_multisource(input_configs::Vector{FDTDConfig},
             # trial leaves all eight CPML memories populated.
             foreach(a -> fill!(a, 0.0), first(workspace))
             if !record
-                syn = _flush_subnormals(() -> _forward_traces(c, dc, wave, workspace...))
+                syn = _field_mode_2d(_forward_traces, c.dt, c, dc, wave, workspace...)
                 return _accumulate_receiver_loss((0.0, 0.0), syn, obs)
             end
             runs, ncells = hand_cache.runs

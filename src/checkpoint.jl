@@ -277,7 +277,7 @@ function _checkpoint_blocks(step!, state, material, polarization, profiles, conf
     foreach(a -> fill!(a, 0.0), dstate)
     foreach(a -> fill!(a, 0.0), dmaterial)
     checkpoints = Vector{typeof(state)}(undef, schedule.checkpoints)
-    _flush_subnormals() do
+    _field_mode_2d(config.dt) do
         for b in eachindex(checkpoints)
             for n in ((b - 1) * schedule.block_size + 1):(b * schedule.block_size)
                 step!(state, material, profiles, config, waveform[n], polarization)
@@ -306,7 +306,7 @@ function _checkpoint_blocks(step!, state, material, polarization, profiles, conf
         end
         lo = (b - 1) * schedule.block_size + 1
         hi = lo + min(schedule.block_size - 1, config.nt - lo)
-        _flush_subnormals() do
+        _field_mode_2d(config.dt) do
             Enzyme.autodiff(
                 Enzyme.Reverse, _wave_block_loss!, Enzyme.Active,
                 Enzyme.Const(step!),
