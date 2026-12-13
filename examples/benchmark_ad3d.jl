@@ -205,13 +205,13 @@ function ad3d_trial(scale,method)
     # The block-length sweep of the inversion grid is timed as medians like the other rows;
     # only the extruded grid, whose shots take minutes, is timed once.
     single = scale in (:extruded,:extruded_short)
-    function evaluate(q,steps,span,part=segment)
-        w,data = q.w[1:steps],q.data[1:steps,:]
-        method=="forward" && return forward3d(q.g,q.m,q.src,q.rx,w)
-        method=="forward_cell_tests" && return cell_test_forward(q,steps)
-        hand && return gradient3d(q.g,q.m,q.src,q.rx,w,data;q.mask,pole_gradients=poles)
-        method=="one_block_cell_tests" && return cell_test_gradient(q,steps)
-        return ad_gradient3d(q.g,q.m,q.src,q.rx,w,data;q.mask,block_size=min(span,steps),
+    # Both the six-step compile problem and the measurement own complete inputs.
+    function evaluate(q,span,part=segment)
+        method=="forward" && return forward3d(q.g,q.m,q.src,q.rx,q.w)
+        method=="forward_cell_tests" && return cell_test_forward(q)
+        hand && return gradient3d(q.g,q.m,q.src,q.rx,q.w,q.data;q.mask,pole_gradients=poles)
+        method=="one_block_cell_tests" && return cell_test_gradient(q)
+        return ad_gradient3d(q.g,q.m,q.src,q.rx,q.w,q.data;q.mask,block_size=min(span,length(q.w)),
                              segment_size=part,pole_gradients=poles)
     end
     # The references of the row: the forward solve with the loops of the method and the hand-derived adjoint.
@@ -222,7 +222,7 @@ function ad3d_trial(scale,method)
     coefficient_storage(small) == coefficient_storage(p) ||
         error("the compile problem has another coefficient storage than the measured problem")
     for _ in 1:2
-        isnothing(segment) ? evaluate(small,6,block>=nt ? 6 : min(block,3)) : evaluate(small,6,2,4)
+        isnothing(segment) ? evaluate(small,block>=nt ? 6 : min(block,3)) : evaluate(small,2,4)
         own_forward(small)
         reference(small)
     end
@@ -237,7 +237,7 @@ function ad3d_trial(scale,method)
     # stays quiet, so it waits too. Without a limit no call waits.
     single && wait_for_quiet()
     machine = machine_times()
-    first_call = @timed with_peak_memory(() -> evaluate(p,nt,block))
+    first_call = @timed with_peak_memory(() -> evaluate(p,block))
     first_load = busy_processors(machine,machine_times()) - 1
     first_call.compile_time < 0.1 ||
         error("the first full call compiled for $(first_call.compile_time) s, so its memory is not that of the method")
@@ -264,7 +264,7 @@ function ad3d_trial(scale,method)
             push!(allocs,first_call.bytes)
             push!(loads,first_load)
         else
-            run = timed!(times,() -> evaluate(p,nt,block))
+            run = timed!(times,() -> evaluate(p,block))
             result = run.value
             push!(allocs,run.bytes)
         end
