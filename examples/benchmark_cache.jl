@@ -17,7 +17,26 @@
 using GPRADFWI, Enzyme, Statistics
 include(joinpath(@__DIR__, "benchmark_loop_structure.jl"))
 
+# An inlined call can keep its returned state or gradient live on the stack
+# across the next collection in timed_quietly. Let each call return first.
+@noinline function cache_warmup(call)
+    call()
+    return nothing
+end
+
+@noinline function cache_sample(call)
+    run, load = timed_quietly(call)
+    return run.time, load
+end
+
+function cache_samples(call, reps)
+    cache_warmup(call)
+    return [cache_sample(call) for _ in 1:reps]
+end
+
 function cache_series(path, reps, kmax_gradient)
+    reps > 0 || throw(ArgumentError("repetitions must be positive"))
+    other_load_limit()  # Validate the setting before opening the output file.
     cpu = bind_processor()
     base = loop_problem("primary")
     bound = isnothing(cpu) ? "" : " bound to logical processor $cpu"
@@ -32,11 +51,11 @@ function cache_series(path, reps, kmax_gradient)
             nx, ny, nt = p.cfg.nx, p.cfg.ny, p.cfg.nt
             cells_steps = nx * ny * nt
             function row(mode, block, call)
-                call()
-                timed = [timed_quietly(call) for _ in 1:reps]
-                t, other_load = [first(r).time for r in timed], maximum(last, timed)
+                samples = cache_samples(call, reps)
+                t, other_load = first.(samples), maximum(last, samples)
+                typical = median(t)
                 println(io, join((k, nx, ny, nt, 9 * nx * ny * sizeof(Float64), mode, block, reps,
-                                  median(t), minimum(t), 1e9 * median(t) / cells_steps, round(other_load; digits=2)), ','))
+                                  typical, minimum(t), 1e9 * typical / cells_steps, round(other_load; digits=2)), ','))
                 flush(io)
             end
             row("forward", 0, () -> forward_with(GPRADFWI._wave_step!, p))
