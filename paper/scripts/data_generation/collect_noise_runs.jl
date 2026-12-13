@@ -21,11 +21,13 @@ for file in files
     push!(rows, last(data))
 end
 path = joinpath(DATA, "noise_summary.csv")
-open(path * ".part", "w") do io
+mktemp(DATA) do temporary, io
     println(io, "# The ", length(files), " runs of data/noise_runs in the order of their file names (collect_noise_runs.jl).")
     foreach(comment -> println(io, comment), comments)
     println(io, header)
     foreach(row -> println(io, row), rows)
+    close(io)
+    # Never remove an existing destination on a failed rename.
+    Base.Filesystem.rename(temporary, path)
 end
-mv(path * ".part", path; force=true)
 println("wrote ", length(rows), " rows to ", path)
