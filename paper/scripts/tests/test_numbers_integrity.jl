@@ -161,6 +161,22 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         end
     end
 
+    @testset "CSV columns preserve empty and mixed fields" begin
+        mktempdir() do dir
+            file = joinpath(dir, "sample.csv")
+            write(file, "# study\nx,y,z,empty\n1,03,-0.0,\n,4,Inf,\n2,label,NaN,\n")
+            t = table(file)
+            @test isequal(t.x, [1.0, NaN, 2.0])
+            @test t.y == ["03", "4", "label"]
+            @test isequal(t.z, [-0.0, Inf, NaN])
+            @test t.empty == ["", "", ""]
+            write(file, "i,j\n1,2\n2\n")
+            @test_throws "missing field" table(file)
+            write(file, "i,j\n1,2,3\n")
+            @test_throws "extra field" table(file)
+        end
+    end
+
     @testset "Benchmark parts and the historical schedule" begin
         sweep = previous3d("cylinder_blocks")
         @test_throws "3D methods" check_scale(subset(sweep, 1:2), "cylinder_blocks")

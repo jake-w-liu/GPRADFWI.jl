@@ -23,13 +23,33 @@ const OUT = joinpath(PAPER, "numbers.tex")
 function table(path)
     lines = filter(l -> !startswith(l, '#') && !isempty(strip(l)), readlines(path))
     names = Symbol.(split(first(lines), ','))
-    cells = [split(l, ',') for l in lines[2:end]]
-    # A column is numeric when its filled cells are numbers; an empty cell is then NaN.
+    # Split directly into columns. Keep the source tokens for mixed columns
+    # and parse each filled numeric field only once.
+    cells = [Vector{SubString{String}}(undef, length(lines) - 1) for _ in names]
+    for k in 2:length(lines)
+        width = 0
+        for (j, value) in enumerate(eachsplit(lines[k], ','; keepempty=true))
+            j <= length(names) || error("extra field in data row $(k-1) of $path")
+            cells[j][k-1] = value
+            width = j
+        end
+        width == length(names) || error("missing field in data row $(k-1) of $path")
+    end
     function column(k)
-        v = [c[k] for c in cells]
-        filled = filter(!isempty, v)
-        numeric = !isempty(filled) && all(x -> tryparse(Float64, x) !== nothing, filled)
-        return numeric ? [isempty(x) ? NaN : parse(Float64, x) for x in v] : String.(v)
+        tokens = cells[k]
+        values = Vector{Float64}(undef, length(tokens))
+        filled = false
+        for (j, token) in enumerate(tokens)
+            if isempty(token)
+                values[j] = NaN
+            else
+                value = tryparse(Float64, token)
+                isnothing(value) && return String.(tokens)
+                values[j] = value
+                filled = true
+            end
+        end
+        return filled ? values : String.(tokens)
     end
     return NamedTuple{Tuple(names)}(Tuple(column(k) for k in eachindex(names)))
 end
