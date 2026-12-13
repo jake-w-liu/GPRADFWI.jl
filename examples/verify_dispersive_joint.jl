@@ -68,20 +68,25 @@ function check_replay(dir,file,r,check)
     end
 end
 
+function profile_tolerance(train,observed,host,bands)
+    # The propagated complete field can be much larger than the scattered
+    # signal used for normalization. Allow one Float64 roundoff per time step
+    # on that field, capped by the waveform replay tolerance used below.
+    work = Float64[]
+    rounded = map(bands) do ids
+        total = sum(i -> sum(abs2,observed[i]),ids)
+        scattered = sum(i -> Survey.difference_energy!(work,observed[i],host[i]),ids)
+        maximum(train.configs[i].nt for i in ids) * eps(Float64) * sqrt(total/scattered)
+    end
+    return min(1e-8, norm(rounded))
+end
+
 function check_profiles(path, row, maps, support, train, observed, host, fitted, errors)
     isfile(path) || return
     any(support) || error("conductivity profile has no saved inclusion support")
     bands = train.bands[fitted]
     free_norm = norm(errors[fitted])
-    # The propagated complete field can be much larger than the scattered
-    # signal used for normalization. Allow one Float64 roundoff per time step
-    # on that field, capped by the waveform replay tolerance used below.
-    rounded = map(bands) do ids
-        total = sum(i -> sum(abs2,observed[i]),ids)
-        scattered = sum(i -> sum(abs2,observed[i] - host[i]),ids)
-        maximum(train.configs[i].nt for i in ids) * eps(Float64) * sqrt(total/scattered)
-    end
-    absolute_error = min(1e-8, norm(rounded))
+    absolute_error = profile_tolerance(train,observed,host,bands)
     for profile in tablerows(path)
         conditional = map(copy, maps)
         props = (profile.eps, profile.deps, profile.tau_s, profile.fixed_sigma_Spm)

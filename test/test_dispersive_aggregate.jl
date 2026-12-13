@@ -3,6 +3,20 @@ using Test
 include(joinpath(@__DIR__,"..","examples","verify_dispersive_joint.jl"))
 using .DispersiveJointVerification: aggregate, replay_hash, Survey, tablerows
 
+@testset "Profile replay uses one difference buffer for all shots" begin
+    tolerance=DispersiveJointVerification.profile_tolerance
+    train=(;configs=[(;nt=n) for n in (512,512,173,173,128,128)])
+    observed=[ones(c.nt,12) for c in train.configs]
+    host=[fill(.5,size(o)) for o in observed]
+    bands=[1:2,3:4,5:6]
+    # Every scattered trace has half the amplitude of the incident plus scattered trace.
+    @test tolerance(train,observed,host,bands) ≈ 2eps(Float64)*sqrt(512^2+173^2+128^2)
+    @test tolerance(train,observed,host,bands[2:2]) == 2eps(Float64)*173
+    @test @allocated(tolerance(train,observed,host,bands)) < sum(sizeof,observed)
+    foreach(h->fill!(h,prevfloat(1.)),host)
+    @test tolerance(train,observed,host,bands) == 1e-8
+end
+
 @testset "Joint summaries reject a stale replay with the same case name" begin
     mktempdir() do dir
         stem="primary_four_material"
