@@ -657,7 +657,22 @@ end
 # `state` is a wave workspace whose bulk arrays become the adjoint fields.
 # Returns the permittivity and conductivity sums over the selected cells. The
 # vector of a parameter that is not requested is empty.
-@_flushing function _hand_pullback(config, dc, state, profiles, residual, traces, runs, ncells, param_type)
+function _hand_pullback(config, dc, state, profiles, residual, traces, runs, ncells, param_type)
+    # The time loop flushes subnormal products. A sum of such products can
+    # still give a normal gradient. Scale the linear transpose by an exact
+    # power of two and restore its units in the caller's floating-point mode.
+    small = 0 < maximum(abs, residual) < 0x1p-450
+    seed = small ? residual .* 0x1p128 : residual
+    ge, gs = _flush_subnormals(_hand_transpose, config, dc, state, profiles, seed,
+                               traces, runs, ncells, param_type)
+    if small
+        ge .*= 0x1p-128
+        gs .*= 0x1p-128
+    end
+    return ge, gs
+end
+
+function _hand_transpose(config, dc, state, profiles, residual, traces, runs, ncells, param_type)
     nx, ny, p = config.nx, config.ny, config.cpml.npml
     g = (; nx, ny, p, regions=p == 0 || min(nx, ny) >= 2p + 2)
     f = _hand_reverse_workspace(config, state, g.regions)

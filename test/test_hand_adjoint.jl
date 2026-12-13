@@ -272,3 +272,18 @@ end
         @test all(isfinite, g_hand)
     end
 end
+
+@testset "A normal hand gradient can sum subnormal terms" begin
+    c = create_config(nx=3, ny=3, dx=0.01, fc=500e6, npml=0, nt=16,
+                      src_ix=2, src_iy=2, rx_iy=2, rx_ix_list=[2])
+    e = fill(4.0,3,3)
+    z = zero(e)
+    mask = falses(3,3)
+    mask[2,2] = true
+    grad(w) = hand_adjoint_gradient([4.0,0.0], c, zeros(c.nt,1), w, e, z, z, z, mask, :both)
+    # With zero observations a binary change of source amplitude enters
+    # twice, once through E and once through the receiver residual.
+    expected = ldexp.(grad(ones(c.nt)), -1048)
+    @test all(v -> abs(v) > floatmin(Float64), expected)
+    @test grad(fill(0x1p-524,c.nt)) == expected
+end
