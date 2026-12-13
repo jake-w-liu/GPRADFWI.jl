@@ -350,6 +350,11 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
     end
 
     @testset "Benchmark parts and the historical schedule" begin
+        r = row(previous3d("cylinder"), :method, "two_level")
+        @test_nowarn check_3d_time(r)
+        @test_throws "paired cost" check_3d_time(merge(r, (; paired_over_forward=100.0)))
+        e = row(table(joinpath(BENCH, "ad3d_extruded.csv")), :method, "two_level")
+        @test_throws "3D hand reference" check_3d_time(merge(e, (; hand_adjoint_minimum_seconds=e.hand_adjoint_seconds / 2)))
         sweep = previous3d("cylinder_blocks")
         @test_throws "3D methods" check_scale(subset(sweep, 1:2), "cylinder_blocks")
         @test_throws "3D methods" check_scale(subset(sweep, 1:length(sweep.method)-1), "cylinder_blocks")

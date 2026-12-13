@@ -1313,10 +1313,43 @@ const REQUIRED_3D = (
     extruded = ("forward", "hand_adjoint", "two_level"),
     cylinder_together = ("forward_x5", "hand_adjoint_x5", "two_level_x5"))
 
+# A joined observation and its source can contain the same stale field.
+# Compare times within the row before using them across processes.
+function check_3d_time(r)
+    low, mid = r.minimum_seconds, r.median_seconds
+    n = r.repeats
+    0 < low <= mid < Inf && isinteger(n) && n > 0 && (n != 1 || low == mid) ||
+        error("inconsistent 3D minimum, median or repetition count for $(r.method)")
+    isinteger(r.peak_memory_rise_bytes) && 0 <= r.peak_memory_rise_bytes <= r.process_high_water_bytes ||
+        error("invalid 3D memory rise")
+    r.scale == "cylinder_together" && return  # No paired times across workers.
+    # For an even count each median averages the two middle values.
+    # Bound four normal-range roundings. Odd counts need no slack.
+    slack = isodd(Int(n)) ? 0.0 : 4eps(Float64)
+    for (kind, fastest, typical, paired) in (
+            ("forward", r.own_forward_minimum_seconds, r.own_forward_seconds, r.paired_over_forward),
+            ("hand", r.hand_adjoint_minimum_seconds, r.hand_adjoint_seconds, r.paired_over_hand))
+        kind == "hand" && startswith(r.method, "forward") && continue
+        0 < fastest <= typical < Inf && (n != 1 || fastest == typical) ||
+            error("inconsistent 3D $kind reference for $(r.method)")
+        # Median(1 / reference) >= 1 / median(reference). For a single
+        # call the bounds coincide and give the exact measured ratio.
+        0 < paired < Inf && (1 - slack) * (low / typical) <= paired <= (1 + slack) * (mid / fastest) ||
+            error("impossible 3D paired cost against $kind for $(r.method)")
+        if startswith(r.method, kind)
+            (fastest, typical, paired) == (low, mid, 1) || error("inconsistent 3D $kind self-reference")
+        end
+    end
+end
+
 function check_scale(t, scale)
     all(==(scale), t.scale) && allunique(t.method) &&
         all(in(t.method), getproperty(REQUIRED_3D, Symbol(scale))) ||
         error("incomplete, duplicate or mislabeled 3D methods for $scale")
+    wanted = getproperty(REQUIRED_3D, Symbol(scale))
+    ids = findall(in(wanted), t.method)
+    allequal(t.repeats[ids]) || error("mixed 3D repetition counts for $scale")
+    foreach(k -> check_3d_time(at(t, k)), eachindex(t.method))
     if scale == "cylinder_blocks"
         for k in eachindex(t.method)
             b, s = t.block_size[k], t.segment_size[k]
