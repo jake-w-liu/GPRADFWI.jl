@@ -133,6 +133,16 @@ end
                                fit_poles=false,iterations=3,refinement_steps=8,widths=(.9,.32))
     @test count(h->h.stage==:boundary && h.iteration==0,b.history) >= 2
     @test b.support == target
+    # Identical residual weights must rank the same cells even when a
+    # weight squared in the caller's integer type would wrap to zero.
+    weighted_fit(a) = fit_dispersive_inclusion(shots[1:2],plain_obs,sources[1:2],bg...,mask,init;
+        shot_weights=[a,a],fit_poles=false,iterations=3,refinement_steps=8,widths=(.9,.32))
+    reference = weighted_fit(2.0^32)
+    counts = weighted_fit(Int64(2)^32)
+    @test any(h -> h.stage == :boundary,reference.history)
+    @test counts.support == reference.support
+    @test counts.history == reference.history
+    @test counts.material == reference.material
     @test b.material[[1,4]] ≈ [6.,.008] rtol=1e-6
     @test_throws ArgumentError fit(;fixed_support=Int.(target))
     @test_throws ArgumentError fit(;sigma_profile=[-0.1])

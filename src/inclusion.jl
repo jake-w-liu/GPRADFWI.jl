@@ -171,6 +171,9 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     n == length(waveforms) == length(observations) == length(shot_weights) ||
         throw(DimensionMismatch("each shot requires a waveform, observation and residual weight"))
     all(x -> isfinite(x) && x>0, shot_weights) || throw(ArgumentError("shot weights must be finite and positive"))
+    # Square the residual weights in the precision of the trace fit. Integer
+    # multiplication can wrap to zero before the result reaches a gradient.
+    squared_weights = map(w -> Float64(w)^2, shot_weights)
     iterations >= 1 && refinement_steps >= 0 || throw(ArgumentError("invalid iteration limits"))
     isfinite(ridge) && ridge>0 || throw(ArgumentError("ridge must be finite and positive"))
     length(scales) == length(bounds) == 4 || throw(DimensionMismatch("four property scales and bounds are required"))
@@ -303,7 +306,7 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
                                       scratch=debye_scratch).gradient
                 for f in active
                     @inbounds for i in eachindex(cells)
-                        g[i] += shot_weights[k]^2 * bars[f][i] * (material[f] - bg[f][cells[i]])
+                        g[i] += squared_weights[k] * bars[f][i] * (material[f] - bg[f][cells[i]])
                     end
                 end
             else
@@ -314,7 +317,7 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
                                     m...,mask,:both;precision).gradient
                 end
                 for (a,f) in enumerate(active)
-                    @views g .+= shot_weights[k]^2 .* grad[a:2:end] .* (material[f] .- bg[f][cells])
+                    @views g .+= squared_weights[k] .* grad[a:2:end] .* (material[f] .- bg[f][cells])
                 end
             end
         end
