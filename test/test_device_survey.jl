@@ -207,10 +207,39 @@ function test_device_survey(backend; precisions=(Float64, Float32))
             end
         end
     end
+    backend isa KA.CPU && test_float32_batch_storage()
     test_float32_survey_fd(backend)
     test_2d_device_range(backend)
     test_batched_receiver_scales(backend)
     test_device_ampere_range(backend)
+end
+
+function test_float32_batch_storage()
+    @testset "Float32 survey storage follows the largest batch" begin
+        c = create_config(nx=9,ny=7,dx=.01,nt=16,npml=2,fc=6e8,src_ix=3,src_iy=4,
+                          rx_iy=4,rx_ix_list=repeat([3,4,3,5],128))
+        w = [1e-5; zeros(c.nt-1)]
+        e,z = fill(3.,9,7),zeros(9,7)
+        mask = falses(9,7)
+        mask[3,4] = true
+        obs = fill(.02,c.nt,length(c.rx_ix))
+        solve(n,grad) = device_survey(KA.CPU(),[3.],fill(c,n),fill(obs,n),fill(w,n),
+            e,z,z,z,mask,:eps_inf;precision=Float32,batch_size=2,gradient=grad)
+        bytes(n,grad) = @allocated solve(n,grad)
+        for grad in (false,true)
+            single, many = solve(1,grad), solve(5,grad)
+            @test many.misfit ≈ 5single.misfit rtol=8eps(Float64)
+            if grad
+                @test !iszero(single.gradient)
+                @test many.gradient ≈ 5single.gradient rtol=8eps(Float64)
+            end
+            # Two additional batches fit in the same buffers. Allow the
+            # bookkeeping to use up to one extra Float64 gather.
+            bytes(2,grad)
+            bytes(5,grad)
+            @test bytes(5,grad)-bytes(2,grad) < sizeof(obs)
+        end
+    end
 end
 
 function test_device_ampere_range(backend)

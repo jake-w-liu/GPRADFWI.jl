@@ -286,6 +286,10 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
     ebar!, hbar! = _device_e_bar!(backend,(32,4,1)), _device_h_bar!(backend,(32,4,1))
     gradient = nc == 0 ? nothing : zeros(_parameter_stride(kind) * nc)
     shifts = zeros(Int,width)
+    # A Float32 transpose needs the residual in Float64 only until that
+    # shot's peak is known. Reuse one gather across lanes and batches.
+    scratch = T === Float32 && nc > 0 ?
+              Matrix{Float64}(undef,nt,maximum(s -> length(configs[s].rx_ix), ids)) : nothing
     loss_parts = (0.0, 0.0)
     for batch in batches
         channels = _load_device_shots!(buf, configs, waveforms, batch, T)
@@ -300,16 +304,16 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
         end
         KA.synchronize(backend)
         host_records = _host_columns(buf.rec, channels)
-        records = T === Float64 ? host_records : Float64.(host_records)
         if isnothing(observations)
-            all(isfinite,records) || throw(DomainError(extrema(records),"nonfinite 2D receiver fields"))
-            # The caller owns each returned gather, including a short last batch.
-            single = length(batch) == 1 && records isa Matrix
-            isnothing(gathers) && return single ? records : copy(records)
+            all(isfinite,host_records) || throw(DomainError(extrema(host_records),"nonfinite 2D receiver fields"))
+            # Convert directly into each owned gather. A single downloaded
+            # matrix already belongs to this shot, but a host view does not.
+            isnothing(gathers) && return convert(Matrix{Float64},host_records)
             offset = 0
             for s in batch
                 nr = length(configs[s].rx_ix)
-                gathers[s] = single ? records : records[:,offset+1:offset+nr]
+                shot = length(batch) == 1 ? host_records : view(host_records,:,offset+1:offset+nr)
+                gathers[s] = convert(Matrix{Float64},shot)
                 offset += nr
             end
             continue
@@ -317,18 +321,18 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
         offset = 0
         for (lane,s) in enumerate(batch)
             obs = observations[s]
+            cols = offset+1:offset+size(obs,2)
+            residual = isnothing(scratch) ? view(host_records,:,cols) : view(scratch,:,1:size(obs,2))
             shot_parts = (0.0, 0.0)
             @inbounds for r in axes(obs, 2), n in axes(obs, 1)
-                v = _receiver_residual(records[n,offset+r],obs[n,r])
-                records[n,offset+r] = v
+                v = _receiver_residual(Float64(host_records[n,offset+r]),obs[n,r])
+                nc == 0 || (residual[n,r] = v)
                 shot_parts = _add_receiver_loss(shot_parts, v)
             end
             loss_parts = map(+, loss_parts, shot_parts)
             if nc != 0 && T !== Float64
                 # Independent shots can have very different residual scales. Keep each
                 # peak in [1,2) before casting its channels to the transpose precision.
-                cols = offset+1:offset+size(obs,2)
-                residual = @view records[:,cols]
                 peak = maximum(abs,residual)
                 shifts[lane] = isfinite(peak) && peak > 0 ? -exponent(peak) : 0
                 @views host_records[:,cols] .= ldexp.(residual,shifts[lane])
@@ -336,7 +340,7 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
             offset += size(obs, 2)
         end
         nc == 0 && continue
-        all(isfinite,host_records) || throw(DomainError(extrema(records),"receiver residual exceeds the adjoint precision"))
+        all(isfinite,host_records) || throw(DomainError(extrema(host_records),"receiver residual exceeds the adjoint precision"))
         buf.rec isa Matrix || copyto!(buf.rec, 1, host_records, 1, length(host_records))
         _zero_device_fields!(state)
         adj = buf.reverse
