@@ -55,6 +55,12 @@ function split_thunks(a, q)
     return forward, reverse, args
 end
 
+function timed_split_part(f, k)
+    # The first reverse uses the timed forward. Each retry needs clean shadows and a new tape.
+    on_retry = k === :ad_reverse ? f.ad_forward : nothing
+    return timed_quietly(getproperty(f, k); on_retry)
+end
+
 function split_worker(scale, reps, path)
     processor = bind_processor()
     G = GPRADFWI
@@ -108,7 +114,7 @@ function split_worker(scale, reps, path)
     seconds = Dict(k => Float64[] for k in order)
     load = Dict(k => 0.0 for k in order)
     for _ in 1:reps, k in order
-        run, other = timed_quietly(getproperty(f, k))
+        run, other = timed_split_part(f, k)
         push!(seconds[k], run.time)
         load[k] = max(load[k], other)
     end

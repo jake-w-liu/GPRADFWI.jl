@@ -135,16 +135,17 @@ function wait_for_quiet(limit; window=5.0, windows=3)
 end
 
 """
-    timed_quietly(f)
+    timed_quietly(f; on_retry=nothing)
 
 `@timed f()` after a collection, with the processors that the rest of the machine kept busy during
 the call. With a limit in GPR_BENCH_MAX_OTHER_LOAD the call waits for a quiet machine and is repeated
 while that load exceeded the limit. The calling thread computes on one processor. The load is taken
 over at least one second, since the processor times of the system advance in steps of several
 milliseconds. After a call that the machine left undisturbed, the next call waits for one quiet
-second only.
+second only. After each rejected sample, `on_retry()` can restore inputs before the next
+collection, quiet check and timing interval.
 """
-function timed_quietly(f)
+function timed_quietly(f; on_retry=nothing)
     limit = other_load_limit()
     while true
         GC.gc()
@@ -160,6 +161,7 @@ function timed_quietly(f)
         LAST_CALL_WAS_QUIET[] = !isnothing(limit) && load <= limit
         (isnothing(limit) || load <= limit) && return run, load
         @info "Other work on the machine disturbed a timed call, which is repeated" other_load_processors=round(load; digits=2) limit seconds=round(run.time; digits=3)
+        isnothing(on_retry) || on_retry()
     end
 end
 const LAST_CALL_WAS_QUIET = Ref(false)
