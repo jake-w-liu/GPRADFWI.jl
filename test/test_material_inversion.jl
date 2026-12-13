@@ -58,6 +58,81 @@ import KernelAbstractions
     end
 end
 
+@testset "Inclusion residuals are formed before host subtraction or weighting" begin
+    c = create_config(nx=8,ny=8,dx=.01,fc=400e6,npml=1,nt=1,src_ix=4,src_iy=4,
+                      rx_iy=4,rx_ix_list=[4])
+    w = [1e13]
+    mask = falses(8,8)
+    mask[4,4] = true
+    bg = map(v -> fill(v,8,8), (1.,2.,.22e-9,.004))
+    m = map(copy,bg)
+    m[1][mask] .= 16.
+    y = only(run_forward!(c,m...,w))
+    @test y > 2.0^53 && only(run_forward!(c,bg...,w)) > 10y
+    for sample in (Int64(y)+1, BigFloat(y)+.25, nextfloat(y))
+        obs = fill(sample,1,1)
+        delta = Float64(BigFloat(sample)-BigFloat(y))
+        fit = fit_dispersive_inclusion([c],[obs],[w],bg...,mask,m[1];fixed_support=mask,
+                                       fit_poles=false,shot_weights=[.75],sigma_profile=[.004])
+        expected = (.75delta)^2/2
+        @test first(fit.history).loss == expected
+        @test only(fit.profile).loss == expected
+    end
+    # At the first update E = constant / denominator. The one-count
+    # residual gives d(loss)/d(eps_inf) = E * eps0 / denominator.
+    data = GPRADFWI._inclusion_observations(fill(Int64(y)+1,1,1))
+    denominator = eps0*(16+4c.dt/(2*.22e-9+c.dt)) + .5c.dt*.004
+    expected = y*eps0/denominator
+    hand = GPRADFWI._inclusion_hand_gradient(c,data,w,m,mask)
+    poles = debye_gradient(c,data,w,m...,mask)
+    backend = KernelAbstractions.CPU()
+    yd = only(run_forward!(backend,c,m...,w;precision=Float64))
+    device_data = GPRADFWI._inclusion_observations(fill(Int64(yd)+1,1,1))
+    device = device_gradient(backend,[16.,.004],c,device_data,w,m...,mask,:both;precision=Float64)
+    @test hand[1] ≈ expected rtol=32eps()
+    @test only(poles.gradient.eps_inf) ≈ expected rtol=32eps()
+    @test device.gradient[1] ≈ yd*eps0/denominator rtol=32eps()
+    @test poles.misfit == device.misfit == .5
+    fine = BigInt(y) + 1 // (big(2)^300)
+    wide = BigFloat(fine;precision=512)
+    setprecision(32) do
+        for a in (fine,wide)
+            @test y - only(GPRADFWI._inclusion_observations(fill(a,1,1))) == -2.0^-300
+        end
+    end
+    for a in (big"1e400",big"1e-400")
+        @test_throws ArgumentError GPRADFWI._inclusion_observations(fill(a,1,1))
+    end
+end
+
+@testset "One boundary flip depends on fractions of a receiver spacing" begin
+    configs = [create_config(nx=8,ny=8,dx=.01,fc=400e6,npml=1,nt=1,src_ix=i,src_iy=4,
+                             rx_iy=4,rx_ix_list=[i,i]) for i in (3,6)]
+    waves = [[2.0^45] for _ in configs]
+    mask = falses(8,8)
+    mask[2:7,2:7] .= true
+    bg = map(v -> fill(v,8,8),(4.,2.,.22e-9,.004))
+    bg[1][3,4] = nextfloat(6.)
+    image = copy(bg[1])
+    image[4:5,4:5] .= 6.
+    host = run_forward_survey(configs,waves,bg...)
+    flipped = copy(image)
+    flipped[3,4] = 6.
+    step = run_forward!(configs[1],flipped,bg[2:end]...,waves[1])[1,1] - host[1][1,1]
+    @test step > 0
+    obs = [BigFloat.(a) for a in host]
+    obs[1][1,1] += 3step/8
+    obs[1][1,2] += 7step/8
+    for fit_poles in (false,true)
+        r = fit_dispersive_inclusion(configs,obs,waves,bg...,mask,image;
+                                     fit_poles,iterations=1,widths=(.01,),refinement_steps=1)
+        @test first(r.history).loss ≈ 29step^2/64 rtol=8eps()
+        @test last(r.history).stage == :boundary
+        @test last(r.history).loss ≈ 13step^2/64 rtol=8eps()
+        @test r.support[3,4] && count(r.support) == 5
+    end
+end
+
 @testset "Boundary refinement uses the same samples as the trace fit" begin
     c = create_config(nx=8,ny=8,dx=.01,fc=400e6,npml=1,nt=14,src_ix=3,src_iy=3,
                       rx_iy=3,rx_ix_list=[3,4])

@@ -82,15 +82,41 @@ function _inclusion_maps(bg, cells, q, values, active)
     return maps
 end
 
-function _fit_subset(response, observed, x, active, scales, lower, upper, iters, ridge, h)
+function _inclusion_observations(a)
+    eltype(a) <: _ReceiverSample && return convert(Matrix{Float64},a)
+    # A caller's reduced MPFR precision must not round the Float64 field
+    # before the subtraction. Preserve the precision of stored BigFloats.
+    return setprecision(BigFloat,max(precision(BigFloat),106)) do
+        host = a isa Matrix ? a : Matrix(a)
+        high = Matrix{Float64}(host)
+        all(isfinite,high) || throw(ArgumentError("observations exceed the Float64 field range"))
+        all(i -> high[i] == host[i],eachindex(high)) && return high
+        map(high,host) do h,y
+            err = _receiver_residual(h,y)
+            h != y && abs(err) < floatmin(Float64) &&
+                throw(ArgumentError("observation correction is below the normal Float64 range"))
+            _InclusionSample(h,err)
+        end
+    end
+end
+
+function _inclusion_hand_gradient(c,obs,w,m,mask)
+    obs isa Matrix{Float64} && return hand_adjoint_gradient(c,obs,w,m...,mask,:both)
+    # The staged interface subtracts each observation before storing the seed.
+    runs,ncells = _hand_cell_runs(mask)
+    shot = _hand_shot_forward(c,obs,w,m...,runs,ncells)
+    return _hand_shot_reverse(c,shot,runs,ncells,:both)
+end
+
+function _fit_subset(response, reference, x, active, scales, lower, upper, iters, ridge, h)
     function expand(z)
         params = copy(x)
         params[active] = z
         return params
     end
     reduced = z -> response(expand(z))
-    z, history = TraceFit.fit_traces(reduced, observed, x[active], scales[active],
-                                     lower[active], upper[active]; max_iter=iters, ridge, h)
+    z, history = TraceFit.fit_traces(reduced, zero(reference), x[active], scales[active],
+                                     lower[active], upper[active]; max_iter=iters, ridge, h, reference)
     return expand(z), history
 end
 
@@ -131,7 +157,12 @@ move. It stops when no ranked cell lowers the loss. Exterior properties remain
 fixed.
 
 Pass one positive `shot_weights` multiplier per gather to weight the waveform
-residuals (e.g., inverse scattered-signal norm per frequency band). Material
+residuals (e.g., inverse scattered-signal norm per frequency band).
+Predictions and observations are subtracted before weighting. Integer and
+higher-precision observations must have a finite Float64 approximation.
+Any nonzero rounding correction must lie in the normal Float64 range.
+
+Material
 bounds and scales are in physical units in the order `(eps_inf, deps, tau, sigma)`.
 The default bounds are `[(1,25), (0.05,30), (0.05e-9,2e-9), (0,0.08)]`.
 `fit_poles=false` holds the original local pole maps. In this case the
@@ -206,18 +237,18 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     end
     precision in (Float32,Float64) && (!isnothing(backend) || precision === Float64) ||
         throw(ArgumentError("CPU compiler kernels use Float64; devices accept Float32 or Float64"))
-    # The boundary gradients use dense host arrays. Convert views and lower
-    # precision traces once, and use those same samples throughout the fit.
-    data = map(a -> convert(Matrix{Float64},a),observations)
+    data = map(_inclusion_observations,observations)
     waves = map(a -> convert(Vector{Float64},a),waveforms)
     h = precision === Float32 ? cbrt(Float64(eps(Float32))) : 2e-4
     forward(m) = run_forward_survey(configs,waves,m...;backend,precision,batch_size)
     base = forward(bg)
-    weighted(gathers) = reduce(vcat,[shot_weights[k] .* vec(gathers[k] .- base[k]) for k in 1:n])
-    observed = weighted(data)
-    traces(m) = weighted(forward(m))
+    # Differencing two large scattered fields can erase a small mismatch.
+    # Use the background only for stopping scales and the material Jacobian.
+    weighted(gathers,target) = reduce(vcat,[shot_weights[k] .* vec(gathers[k] .- target[k]) for k in 1:n])
+    observed = weighted(base,data)
+    traces(m) = weighted(forward(m),data)
     function loss(m)
-        residual_norm=norm(traces(m) .- observed)
+        residual_norm=norm(traces(m))
         return (0.5*residual_norm)*residual_norm
     end
     active = fit_poles ? [1,2,3,4] : [1,4]
@@ -311,7 +342,7 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
                 end
             else
                 grad = if isnothing(backend)
-                    hand_adjoint_gradient(configs[k],data[k],waves[k],m...,mask,:both)
+                    _inclusion_hand_gradient(configs[k],data[k],waves[k],m,mask)
                 else
                     device_gradient(backend,packed,configs[k],data[k],waves[k],
                                     m...,mask,:both;precision).gradient
@@ -360,7 +391,7 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     reduced(z) = begin
         m = copy(final_material)
         m[active] = z
-        responses(final_support,m)
+        weighted(forward(model(final_support,m)),base)
     end
     _,J = TraceFit.trace_jacobian(reduced, material[active], pscale[active], lower[active], upper[active];h)
     singular_values = svdvals(J)

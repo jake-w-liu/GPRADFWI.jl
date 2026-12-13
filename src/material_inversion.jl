@@ -1,5 +1,15 @@
 include("trace_fit.jl")
 
+# For a sample between two Float64 numbers, store the signed rounding
+# error as well as the rounded value. Only Float64 arithmetic enters AD.
+struct _InclusionSample
+    high::Float64
+    error::Float64
+end
+Base.isfinite(y::_InclusionSample) = isfinite(y.high) && isfinite(y.error)
+@inline Base.:-(x::Float64, y::_InclusionSample) = (x - y.high) + y.error
+@inline _receiver_residual(x::Float64, y::_InclusionSample) = x - y
+
 # All five local coefficients vary when both relaxation parameters are active.
 @inline function _dispersive_step!(state, coefficients, profiles, config, sample, unused)
     _wave_step!(state, coefficients, profiles, config, sample, coefficients)
@@ -35,7 +45,8 @@ polarization and new field, and the default `block_size` is that of
 `scratch::Vector{Any}` keeps the restart, record and shadow arrays for the next call;
 a scratch serves one call at a time, and a call refuses one that another call holds.
 """
-function debye_gradient(config::FDTDConfig, observed::Matrix{Float64}, waveform::Vector{Float64},
+function debye_gradient(config::FDTDConfig, observed::Union{Matrix{Float64},Matrix{_InclusionSample}},
+                        waveform::Vector{Float64},
                         eps_inf::Matrix{Float64}, deps::Matrix{Float64}, tau::Matrix{Float64},
                         sigma::Matrix{Float64}, mask::BitMatrix;
                         block_size::Union{Nothing,Int}=nothing, scratch=nothing)

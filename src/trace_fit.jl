@@ -55,7 +55,8 @@ function trace_jacobian(predict, x, scales, lower, upper; h=2e-4, prediction=not
     return prediction, J
 end
 
-function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, ridge=1e-3, h=2e-4)
+function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, ridge=1e-3, h=2e-4,
+                    reference=nothing)
     max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
     isfinite(ridge) && ridge > 0 || throw(ArgumentError("ridge must be finite and positive"))
     x = collect(Float64,x0)
@@ -76,7 +77,10 @@ function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, rid
     halfsquare(n) = (0.5*n)*n
     history = [halfsquare(residual_norm*unit)]
     isfinite(first(history)) || throw(DomainError(first(history),"initial trace loss exceeds Float64 range"))
-    exact_fit = (sqrt(2.)*16eps(Float64))*norm(data ./ unit)
+    # A caller fitting residuals to zero can retain the original data scale
+    # for the relative stopping criterion.
+    signal = isnothing(reference) ? data : _check_trace(reference,length(data))
+    exact_fit = (sqrt(2.)*16eps(Float64))*norm(signal ./ unit)
     for _ in 1:max_iter
         residual_norm <= exact_fit && break
         differences, J = trace_jacobian(residual, x, scales, lower, upper; h, prediction=differences)
