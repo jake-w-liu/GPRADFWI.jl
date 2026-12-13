@@ -14,33 +14,19 @@
 # a step) cylinder cylinder_blocks
 # extruded cylinder_together (five shots at once), and ad3d, which joins the 3D tables. Further stages: cache, small and
 # extruded_short. The exit status of each stage is written next to its log.
-here="$(cd "$(dirname "$0")" && pwd)"
-# GPR_PACKAGE names another checkout of the package, for example a frozen copy.
-# Without it the package is the repository that holds these scripts, or the
-# checkout next to them.
-if [ -f "$here/../../../Project.toml" ]; then default_pkg="$here/../../.."; else default_pkg="$here/../../GPRADFWI.jl"; fi
-pkg="${GPR_PACKAGE:-$default_pkg}"
+set -euo pipefail
+source "$(dirname "$0")/run_all.sh"
+lock_output benchmarks
+mkdir -p "$data/bench"
 # GPR_BENCH_SCRIPTS names the folder of the benchmark scripts (default: the examples of the
 # package), so that the scripts of one version can measure another version of the package.
 scripts="${GPR_BENCH_SCRIPTS:-$pkg/examples}"
-# GPR_DATA redirects the outputs, as for the experiment scripts (common.jl).
-data="${GPR_DATA:-$here/../../data}"
-out="$data/bench"
-logs="$data/logs"
-mkdir -p "$out" "$logs" || exit 1
 export GPR_BENCH_CPUS="${GPR_BENCH_CPUS:-19,18,9,8,7}"
-export GPR_BENCH_LOGS="$logs"
-# GPR_JULIA names the juliaup channel of every Julia process (default 1.13.5, the
-# version of the manuscript), so that an update of a channel cannot mix versions.
-julia_channel="+${GPR_JULIA:-1.13.5}"
-julia_run() { julia "$julia_channel" --startup-file=no --threads=1 --project="$pkg" "$@"; }
-# Keep the first part's provenance and require the same column order in every part.
-join_ad3d() {
-  local parts=() scale
-  for scale in cylinder cylinder_blocks extruded cylinder_together; do
-    [ -s "$out/ad3d_$scale.csv" ] || { echo "no table of the scale $scale"; return 1; }
-    parts+=("$out/ad3d_$scale.csv")
-  done
+export GPR_BENCH_LOGS="$data/logs"
+julia_run() { GPR_DATA="${work%"$smoke"}" julia "$julia_channel" --startup-file=no --threads=1,1 --project="$pkg" "$@"; }
+# Validate single replacements as well as the complete join. Only the first
+# part supplies provenance. All parts must agree on column order.
+read_ad3d() {
   awk -F, '
     function reject(reason) { print FILENAME ": " reason > "/dev/stderr"; failed=1; exit 1 }
     BEGIN {
@@ -54,12 +40,14 @@ join_ad3d() {
       if (NR != 1 && !rows) reject("preceding part has no rows")
       rows=0; seen_header=0
       scale=FILENAME; sub(/^.*\/ad3d_/, "", scale); sub(/\.csv$/, "", scale)
+      included[scale]=1
     }
     { sub(/\r$/, "") }
     /^#/ { if (FILENAME == ARGV[1]) print; next }
     !NF { next }
+    { for (i=1; i<=NF; i++) if ($i ~ /^[[:space:]]*$/) reject("empty column") }
     !seen_header {
-      if ($1 != "scale" || $2 != "method") reject("missing scale and method header")
+      if (NF < 3 || $1 != "scale" || $2 != "method") reject("missing scale and method header")
       if (!columns) { header=$0; columns=NF; print }
       else if ($0 != header) reject("different column names or order")
       seen_header=1; next
@@ -69,19 +57,26 @@ join_ad3d() {
     { print; rows++ }
     END {
       if (!rows || failed) exit 1
-      for (part in needed) {
+      for (part in included) {
         n=split(needed[part], methods, " ")
         for (i=1; i<=n; i++) if (!seen[part,methods[i]]) reject("missing " part "/" methods[i])
       }
     }
-  ' "${parts[@]}" >"$out/ad3d.csv.part" &&
-    mv "$out/ad3d.csv.part" "$out/ad3d.csv"
+  ' "$@"
 }
-[ "$#" -gt 0 ] || set -- loops blocks fine gradients split scatter window threads record cylinder cylinder_blocks extruded cylinder_together ad3d
-failed=0
-for stage in "$@"; do
-  [[ "$stage" =~ ^[a-z0-9_]+$ ]] || { echo "invalid stage name" >&2; exit 1; }
-  rm -f "$logs/bench_$stage.exit" || exit 1
+join_ad3d() {
+  local scale path parts=()
+  if (( parts_failed )); then echo "a requested scale failed, skipping join"; return 1; fi
+  for scale in cylinder cylinder_blocks extruded cylinder_together; do
+    path="$out/ad3d_$scale.csv"
+    [[ -f $path ]] || path="$data/bench/ad3d_$scale.csv"
+    [[ -s $path ]] || { echo "no table of the scale $scale"; return 1; }
+    parts+=("$path")
+  done
+  read_ad3d "${parts[@]}" >"$out/ad3d.csv"
+}
+run_stage() {
+  local stage=$1
   case "$stage" in
     loops)     julia_run "$scripts/benchmark_loop_structure.jl" primary "$out/loops_primary.csv" 7 ;;
     fine)      julia_run "$scripts/benchmark_loop_structure.jl" fine "$out/loops_fine.csv" 5 ;;
@@ -92,18 +87,62 @@ for stage in "$@"; do
     # One process, bound to the first processor of the list.
     cache)     GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" julia_run "$scripts/benchmark_cache.jl" "$out/cache_primary.csv" 5 4 ;;
     scatter)   GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" julia_run "$scripts/benchmark_scatter.jl" "$out/scatter_primary.csv" 9 ;;
-    window)    GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" GPR_DATA="$data" GPR_BENCH_REPS=7 julia_run "$here/exp_window_cost.jl" ;;
+    window)    GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" GPR_BENCH_REPS=7 julia_run "$here/exp_window_cost.jl" ;;
     # One process per thread setting, each bound to the first processor of the list.
-    threads)   GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" GPR_DATA="$data" julia_run "$here/exp_threads.jl" 3 ;;
-    record)    GPR_DATA="$data" julia_run "$here/exp_enzyme_record.jl" ;;
-    small|cylinder|cylinder_blocks|extruded_short|extruded|cylinder_together)
+    threads)   GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" julia_run "$here/exp_threads.jl" 3 ;;
+    record)    julia_run "$here/exp_enzyme_record.jl" ;;
+    small|extruded_short)
                julia_run "$scripts/benchmark_ad3d.jl" "$out/ad3d_$stage.csv" "$stage" ;;
-    ad3d)      join_ad3d ;;
-    *)         echo "unknown stage $stage"; false ;;
-  esac >"$logs/bench_$stage.log" 2>&1
-  status=$?
-  printf '%s\n' "$status" >"$logs/bench_$stage.exit.part" && mv "$logs/bench_$stage.exit.part" "$logs/bench_$stage.exit" || exit 1
-  [ "$status" -eq 0 ] || failed=$((failed + 1))
+    cylinder|cylinder_blocks|extruded|cylinder_together)
+               local part="$out/ad3d_$stage.csv"
+               rm -f -- "$part" || return 1
+               julia_run "$scripts/benchmark_ad3d.jl" "$part" "$stage" || return $?
+               [[ -s $part ]] && read_ad3d "$part" >/dev/null ;;
+    *)         echo "unknown stage $stage"; return 1 ;;
+  esac
+}
+[ "$#" -gt 0 ] || set -- loops blocks fine gradients split scatter window threads record cylinder cylinder_blocks extruded cylinder_together ad3d
+failed=0
+parts_failed=0
+join=no
+for stage in "$@"; do
+  [[ "$stage" =~ ^[a-z0-9_]+$ ]] || { echo "invalid stage name" >&2; exit 1; }
+  case "$stage" in
+    ad3d) join=yes ;;
+    cylinder|cylinder_blocks|extruded|cylinder_together)
+      # A retained aggregate must follow its parts when just one is rerun.
+      if [[ -f "$data/bench/ad3d.csv" ]]; then join=yes; fi ;;
+  esac
 done
+if [[ $join == yes ]]; then
+  rm -f -- "$data/logs/bench_ad3d.exit"
+  new_stage
+  joined=$work
+  mkdir "$joined/bench"
+fi
+for stage in "$@"; do
+  case "$stage" in
+    ad3d) continue ;;
+    cylinder|cylinder_blocks|extruded|cylinder_together)
+      if [[ $join == yes ]]; then
+        work=$joined
+        out="$work/bench"
+        if ! run_logged "bench_$stage" no run_stage "$stage"; then
+          parts_failed=1
+          ((failed+=1))
+        fi
+        continue
+      fi ;;
+  esac
+  new_stage
+  out="$work/bench"
+  mkdir "$out"
+  run_logged "bench_$stage" yes run_stage "$stage" || ((failed+=1))
+done
+if [[ $join == yes ]]; then
+  work=$joined
+  out="$work/bench"
+  run_logged bench_ad3d yes join_ad3d || ((failed+=1))
+fi
 echo "finished; failed stages: $failed"
-[ "$failed" -eq 0 ]
+(( failed == 0 ))

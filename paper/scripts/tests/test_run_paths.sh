@@ -14,20 +14,34 @@ cat >bin/julia <<'SH'
 set -eu
 [[ -f "$5" && "$4" == --project=* && -d "${4#--project=}" ]]
 case "$5" in
+    */exp_3d.jl) [[ "$3" == --threads=1,5 ]] ;;
+    *) [[ "$3" == --threads=1,1 ]] ;;
+esac
+case "$5" in
     */exp_window_cost.jl)
-        [[ ! -e "$GPR_DATA/logs/bench_window.exit" ]] || exit 19
-        [[ "${GPR_BENCH_CPU:-}" == 10 && "$GPR_BENCH_REPS" == 7 ]] ;;
-    */exp_joint.jl) [[ "$6" == true_model_sigma ]] ;;
+        [[ ! -e "output/logs/bench_window.exit" ]] || exit 19
+        [[ "${GPR_BENCH_CPU:-}" == 10 && "$GPR_BENCH_REPS" == 7 ]]
+        echo window >"$GPR_DATA/bench/window_cost_primary.csv" ;;
+    */exp_joint.jl)
+        [[ "$6" == true_model_sigma ]]
+        mkdir -p "$GPR_DATA/joint_runs"
+        echo sigma >"$GPR_DATA/joint_runs/joint_true_model_sigma.csv" ;;
     */exp_3d.jl)
-        [[ ! -e "$GPR_DATA/logs/exp3d_ad_lambda0.001_50.exit" ]] || exit 19
-        [[ "$6" == ad ]] ;;
-    */exp_noise.jl) [[ "$6" == 60 && "$7" == 1 ]] ;;
-    */collect_noise_runs.jl) [[ $# -eq 5 ]] ;;
+        [[ ! -e "output/logs/exp3d_ad_lambda0.001_50.exit" ]] || exit 19
+        [[ "$6" == ad ]]
+        echo ad >"$GPR_DATA/inversion3d_ad_lambda0.001_50_summary.csv" ;;
+    */exp_noise.jl)
+        [[ "$6" == 60 && "$7" == 1 ]]
+        mkdir -p "$GPR_DATA/noise_runs"
+        echo seed >"$GPR_DATA/noise_runs/noise_60dB_seed_1.csv" ;;
+    */collect_noise_runs.jl)
+        [[ $# -eq 5 ]]
+        cat "$GPR_DATA"/noise_runs/*.csv >"$GPR_DATA/noise_summary.csv" ;;
     *) exit 2 ;;
 esac
 SH
 chmod +x bin/julia
-unset GPR_BENCH_CPU
+unset GPR_BENCH_CPU GPR_MAX_ITER GPR_SMOKE
 export GPR_BENCH_CPUS=10,11 GPR_PACKAGE=frozen GPR_DATA=output
 failed=0
 mkdir -p output/logs
@@ -39,8 +53,10 @@ bash "$here/run_all.sh" 1 "exp_joint.jl true_model_sigma" || failed=1
 [[ ! -e output/logs/collect_noise_runs_jl.exit ]] || failed=1
 # A run with noisy inversions gathers them for Fig. 5; a run without them does not.
 bash "$here/run_all.sh" 1 "exp_noise.jl 60 1" || failed=1
-[[ -f output/logs/collect_noise_runs_jl.exit ]] || failed=1
+[[ -f output/logs/collect_noise_runs_jl.exit && $(<output/noise_summary.csv) == seed ]] || failed=1
 bash "$here/run_3d.sh" ad || failed=1
+[[ $(<output/bench/window_cost_primary.csv) == window ]] || failed=1
+[[ $(<output/inversion3d_ad_lambda0.001_50_summary.csv) == ad ]] || failed=1
 for name in bench_window exp3d_ad_lambda0.001_50; do
     [[ "$(cat "output/logs/$name.exit")" == 0 ]] || failed=1
     rm -f "output/logs/$name.exit"
