@@ -446,6 +446,26 @@ end
     @test per_iteration <= 16
 end
 
+@testset "Active-set resets reuse the five L-BFGS pairs" begin
+    n = 7200
+    a = collect(range(1.0,1000.0; length=n))
+    b = sin.(1:n)
+    function terms(x)
+        v = 0.5 * sum(i -> a[i]*(x[i]-b[i])^2, eachindex(x))
+        return (total=v, data=v, reg_eps=0.0, reg_sigma=0.0)
+    end
+    gradient(x) = a .* (x .- b)
+    x0, lo, hi = zeros(n), fill(-0.5,n), fill(0.75,n)
+    solve() = GPRADFWI._projected_lbfgs(terms,gradient,x0,lo,hi; max_iter=80,verbose=false)
+    result = solve()
+    @test length(result.loss_history) == 81
+    @test all(lo .<= result.x .<= hi)
+    @test all(diff(result.loss_history) .< 0)
+    # 81 gradients, scale, six work vectors and at most ten history vectors.
+    # Allow four extra vector payloads for headers, masks and scalar histories.
+    @test warmed_bytes(solve) <= (81 + 1 + 6 + 10 + 4) * sizeof(x0)
+end
+
 @testset "L-BFGS beyond its memory of five pairs" begin
     # A strictly convex quadratic far inside wide bounds. The reference is the textbook two-loop
     # recursion with the last five pairs and unit steps, which the test requires the solver to accept.

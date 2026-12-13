@@ -87,6 +87,8 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
     isfinite(initial_norm) || throw(DomainError(initial_norm, "projected gradient exceeds the coordinate scale"))
     projected_norm = initial_norm
     @. scaled_g = ifelse(active, 0.0, scaled_g)
+    # Only the first length(rho) pairs are active. A reset leaves the
+    # remaining buffers available for the next accepted curvature pairs.
     s_hist = Vector{Vector{Float64}}()
     y_hist = Vector{Vector{Float64}}()
     rho = Float64[]
@@ -106,10 +108,11 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
             axpy!(-a[j], y_hist[j], q)
         end
         if !isempty(rho)
-            sy = dot(s_hist[end], y_hist[end])
-            yy = dot(y_hist[end], y_hist[end])
+            last_pair = length(rho)
+            sy = dot(s_hist[last_pair], y_hist[last_pair])
+            yy = dot(y_hist[last_pair], y_hist[last_pair])
             if iszero(yy) || !isfinite(yy)
-                ynorm = norm(y_hist[end])
+                ynorm = norm(y_hist[last_pair])
                 last_gamma = (sy / ynorm) / ynorm
             else
                 last_gamma = sy / yy
@@ -140,8 +143,6 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
             # straight to the restart, which forms its step safely.
             attempt == 1 && !all(isfinite, direction) && continue
             if attempt == 2
-                empty!(s_hist)
-                empty!(y_hist)
                 empty!(rho)
                 direction .= .-scaled_g .* scale
                 # One unit in scaled coordinates along the steepest descent, which does
@@ -199,8 +200,6 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
         isfinite(projected_norm) || throw(DomainError(projected_norm, "projected gradient exceeds the coordinate scale"))
         @. scaled_g = ifelse(next_active, 0.0, scaled_g)
         if active != next_active
-            empty!(s_hist)
-            empty!(y_hist)
             empty!(rho)
         else
             @. q = displacement / scale
@@ -215,6 +214,10 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
                     push!(s_hist, q)
                     push!(y_hist, direction)
                     q, direction = spare_s, spare_y
+                elseif length(rho) < length(s_hist)
+                    k = length(rho) + 1
+                    copyto!(s_hist[k], q)
+                    copyto!(y_hist[k], direction)
                 else
                     push!(s_hist, copy(q))
                     push!(y_hist, copy(direction))
