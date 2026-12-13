@@ -6,6 +6,22 @@ warmed_count(f) = (f(); @allocations f())
 
 include("test_staged_trajectory.jl")
 
+@testset "Mixed scalar and map poles use local values without per-voxel allocations" begin
+    g=YeeGrid3D(20,21,22;spacing=.01)
+    t=fill(3e-10,size(g))
+    t[2]=0.
+    d=fill(1.2,size(g))
+    d[2]=0.4
+    model=DebyeModel3D(4.,.003;strengths=(d,0.7),relaxation_times=(t,1e-9))
+    dense=DebyeModel3D(4.,.003;strengths=(d,fill(.7,size(g))),relaxation_times=(t,fill(1e-9,size(g))))
+    @test GPRADFWI._yee3_instant_eps(model,2)==4.4
+    @test GPRADFWI._yee3_instant_eps(model,1)==4.
+    @test warmed_bytes(()->GPRADFWI._yee3_validate_model(g,model)) < length(t)
+    sens(m,indices)=GPRADFWI._r3_pole_sens(g,m,indices,GPRADFWI.KA.CPU(),Float64,true)
+    @test sens(model,3:length(t))==sens(dense,3:length(t))
+    @test_throws DomainError sens(model,1:3)
+end
+
 @testset "Standalone 3D gradients can borrow a dense gather, inversion plans own it" begin
     grid=YeeGrid3D(6,6,6;spacing=.01)
     p=YeePoint3D(3,3,3,:Ez)

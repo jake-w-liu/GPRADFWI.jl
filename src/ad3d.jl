@@ -232,8 +232,11 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
         throw(ArgumentError("segment_size must be a positive multiple of block_size"))
     npoles = length(model.strengths)
     if pole_gradients
-        for p in 1:npoles, i in cells
-            _r3_active_pole(model,p,i)
+        for i in cells
+            site = _yee3_site_properties(model,i)
+            for p in 1:npoles
+                _r3_active_pole(site,p)
+            end
         end
     end
     # Permittivity and conductivity enter only ca, cb and cp. The pole

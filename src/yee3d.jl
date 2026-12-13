@@ -167,10 +167,12 @@ _yee3_uniform(model) = model.eps_inf isa Real && model.sigma isa Real &&
     all(x -> x isa Real,model.strengths) && all(x -> x isa Real,model.relaxation_times)
 
 @inline function _yee3_instant_eps(model,i)
-    ei = _yee3_sample(model.eps_inf,i)
-    for p in eachindex(model.strengths)
-        if iszero(_yee3_sample(model.relaxation_times[p],i))
-            ei += _yee3_sample(model.strengths[p],i)
+    # Sampling the tuple before indexing it keeps scalar/map mixtures concrete.
+    site = _yee3_site_properties(model,i)
+    ei = site.eps_inf
+    for p in eachindex(site.strengths)
+        if iszero(site.relaxation_times[p])
+            ei += site.strengths[p]
         end
     end
     return ei

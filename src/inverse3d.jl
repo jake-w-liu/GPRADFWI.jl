@@ -547,29 +547,33 @@ function _r3_domain(grid,mask,backend)
     return (;cells,device_cells=_yee3_upload(backend,cells),slots=_yee3_upload(backend,slots))
 end
 
-function _r3_active_pole(model,p,I)
-    de=_yee3_sample(model.strengths[p],I)
-    tau=_yee3_sample(model.relaxation_times[p],I)
+@inline function _r3_active_pole(site,p)
+    tau=site.relaxation_times[p]
     tau>0 || throw(DomainError(tau,"pole gradients require positive relaxation times at selected voxels"))
-    return de,tau
+    return site.strengths[p],tau
 end
 
 function _r3_pole_sens(grid,model,cells,backend,T,requested)
     np=requested ? length(model.strengths) : 0
     a_t,old,new,old_t,new_t=ntuple(_->Matrix{Float64}(undef,length(cells),np),5)
-    for p in 1:np, (k,I) in pairs(cells)
-        de,tau=_r3_active_pole(model,p,I)
-        a,_,o,w=_yee3_relaxation(grid.dt,tau)
-        old[k,p],new[k,p]=o,w
-        if _yee3_stiff(grid.dt,tau)
-            a_t[k,p]=0.0
-            old_t[k,p]=de/grid.dt
-            new_t[k,p]=-old_t[k,p]
-        else
-            ra=(grid.dt/tau)*a
-            a_t[k,p]=ra/tau
-            old_t[k,p]=de*((o-ra)/tau)
-            new_t[k,p]=-de*(o/tau)
+    if np>0
+        for (k,I) in pairs(cells)
+            site=_yee3_site_properties(model,I)
+            for p in 1:np
+                de,tau=_r3_active_pole(site,p)
+                a,_,o,w=_yee3_relaxation(grid.dt,tau)
+                old[k,p],new[k,p]=o,w
+                if _yee3_stiff(grid.dt,tau)
+                    a_t[k,p]=0.0
+                    old_t[k,p]=de/grid.dt
+                    new_t[k,p]=-old_t[k,p]
+                else
+                    ra=(grid.dt/tau)*a
+                    a_t[k,p]=ra/tau
+                    old_t[k,p]=de*((o-ra)/tau)
+                    new_t[k,p]=-de*(o/tau)
+                end
+            end
         end
     end
     # The weights multiply the stored fields. Those of the relaxation time are of the order
@@ -875,14 +879,15 @@ function _r3_cfl_bounds!(lower,initial,grid,cells,stride)
         (_yee3_eactive(Val(1),i,j,l,dims) || _yee3_eactive(Val(2),i,j,l,dims) ||
          _yee3_eactive(Val(3),i,j,l,dims)) || continue
         floor = required
-        for p in eachindex(initial.strengths)
-            if iszero(_yee3_sample(initial.relaxation_times[p],cell))
-                floor -= _yee3_sample(initial.strengths[p],cell)
+        site = _yee3_site_properties(initial,cell)
+        for p in eachindex(site.strengths)
+            if iszero(site.relaxation_times[p])
+                floor -= site.strengths[p]
             end
         end
         # Rounding at the limit must not exclude the validated initial model.
         slot = (k-1)*stride+1
-        lower[slot] = max(lower[slot],min(floor,_yee3_sample(initial.eps_inf,cell)))
+        lower[slot] = max(lower[slot],min(floor,site.eps_inf))
     end
     return lower
 end
