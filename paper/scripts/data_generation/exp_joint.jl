@@ -57,17 +57,8 @@ if fixed === :image
     contrast(eps_start, host[1]) == reported || error("the image of $(c.image) does not give the eps_inf contrast of its table")
 end
 trace = NamedTuple[]
-function record(state)
-    eps_now, sigma_now = copy(eps_start), copy(host[4])
-    if fixed_eps
-        sigma_now[ctx.param_mask] .= state.params
-    else
-        eps_now[ctx.param_mask] .= state.params[1:2:end]
-        sigma_now[ctx.param_mask] .= state.params[2:2:end]
-    end
-    push!(trace, (; iteration=state.iteration, data=state.loss_data,
-                    eps_contrast=contrast(eps_now, host[1]), sigma_contrast=contrast(sigma_now, host[4])))
-end
+include("joint_record.jl")
+record = joint_recorder(trace, ctx.param_mask, target, eps_start, host[1], host[4], fixed_eps)
 seconds = @elapsed r = run_fwi_multisource(ctx.configs, ctx.obs_datas_clean, ctx.src_waveforms,
     eps_start, poles..., host[4], ctx.param_mask; max_iter=iterations, param_type,
     gradient_backend=:checkpointed, lambda=1.0, lambda_sigma=c.lambda_sigma, eps_scale=1.0,
