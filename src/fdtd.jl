@@ -483,11 +483,13 @@ end
 _copy_material_map(a::Matrix{Float64}) = copy(a)
 _copy_material_map(a::AbstractMatrix{<:Real}) = Matrix{Float64}(a)
 
-function _unpack_material_maps(params_flat, eps_inf_bg, sigma_bg, param_mask, param_type)
-    # Both maps must have independent mutable storage under reverse AD, even
-    # when only one physical parameter is selected at runtime.
-    eps_inf = _copy_material_map(eps_inf_bg)
-    sigma = _copy_material_map(sigma_bg)
+function _unpack_material_maps(params_flat, eps_inf_bg, sigma_bg, param_mask, param_type;
+                               borrow_fixed=false)
+    # Direct differentiation needs independent mutable storage for both
+    # maps. A shot that differentiates the coefficients separately can
+    # read the fixed map in place. Only the active maps are written below.
+    eps_inf = borrow_fixed && param_type === :sigma ? eps_inf_bg : _copy_material_map(eps_inf_bg)
+    sigma = borrow_fixed && param_type === :eps_inf ? sigma_bg : _copy_material_map(sigma_bg)
     idx = 1
     @inbounds for k in eachindex(param_mask)
         if param_mask[k]

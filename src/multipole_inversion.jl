@@ -49,7 +49,7 @@ function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matr
         nx, ny = config.nx, config.ny
         npoles = size(medium.deps, 3)
         schedule = checkpoint_schedule(config, mask; block_size, npoles)
-        eps_inf, sigma = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind)
+        eps_inf, sigma = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind; borrow_fixed=true)
         # Validate the material values (in the coefficients) before the stability check.
         dc = init_multipole_coeffs(eps_inf, medium, sigma, config.dt, nx, ny)
         _validate_material_cfl(config, minimum(@view eps_inf[2:nx-1, 2:ny-1]))

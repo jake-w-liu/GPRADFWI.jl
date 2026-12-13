@@ -160,7 +160,8 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
     _claim_scratch(scratch)
     try
         schedule = checkpoint_schedule(config, mask; block_size)
-        eps_inf, sigma = _unpack_material_maps(params_flat, eps_bg, sigma_bg, mask, param_type)
+        eps_inf, sigma = _unpack_material_maps(params_flat, eps_bg, sigma_bg, mask, param_type;
+                                               borrow_fixed=true)
         dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
         material = (; dc.ca, dc.cb, dc.cp)
         polarization = (; dc.c1, dc.c2)

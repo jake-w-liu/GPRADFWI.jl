@@ -212,6 +212,25 @@ end
     @test GPRADFWI._pullback_inputs(mask,fields,bars)===(fields,mask,bars)
 end
 
+@testset "Only a fixed 2D map may share the input storage" begin
+    m = falses(16,12)
+    m[3,2] = m[9,5] = true
+    bg = fill(3.0,size(m))
+    # Even if the two input maps alias, inserting a parameter must change
+    # only its channel. Direct AD always gets two independent copies.
+    for kind in (:eps_inf,:sigma,:both)
+        x = kind === :both ? [4.0,0.01,5.0,0.02] : [4.0,5.0]
+        args = (x,bg,bg,m,kind)
+        e,s = GPRADFWI._unpack_material_maps(args...;borrow_fixed=true)
+        direct = GPRADFWI._unpack_material_maps(args...)
+        @test e !== s && (e,s) == direct
+        @test (e === bg) == (kind === :sigma)
+        @test (s === bg) == (kind === :eps_inf)
+        @test all(a -> a !== bg, direct)
+        @test all(==(3.0),bg)
+    end
+end
+
 @testset "2D record capacity across unequal shots" begin
     for (npoles, properties) in ((1,false), (2,false), (1,true))
         scratch = Any[]

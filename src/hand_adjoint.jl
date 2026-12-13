@@ -788,7 +788,8 @@ function hand_adjoint_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
                                mask::AbstractMatrix{Bool}, param_type::Symbol=:eps_inf; kwargs...)
     _validate_objective_inputs(params_flat, config, obs, wave, eps_inf_bg, deps, tau,
                                sigma_bg, mask, param_type)
-    eps_inf, sigma = _unpack_material_maps(params_flat, eps_inf_bg, sigma_bg, mask, param_type)
+    eps_inf, sigma = _unpack_material_maps(params_flat, eps_inf_bg, sigma_bg, mask, param_type;
+                                           borrow_fixed=true)
     return hand_adjoint_gradient(config, obs, wave, eps_inf, deps, tau, sigma,
                                  mask, param_type; kwargs...)
 end
