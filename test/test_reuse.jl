@@ -6,6 +6,23 @@ warmed_count(f) = (f(); @allocations f())
 
 include("test_staged_trajectory.jl")
 
+@testset "Standalone 3D gradients can borrow a dense gather, inversion plans own it" begin
+    grid=YeeGrid3D(6,6,6;spacing=.01)
+    p=YeePoint3D(3,3,3,:Ez)
+    wave=[1e-7,0.,0.]
+    data=reshape([1.,2.,3.],:,1)
+    plan(obs;kwargs...)=GPRADFWI._r3_plan(grid,p,[p],wave,obs,GPRADFWI.KA.CPU(),Float64;kwargs...)
+    saved=plan(data)
+    @test saved.observed !== data
+    @test plan(data;borrow=true).observed === data
+    @test plan(Float32.(data);borrow=true).observed == data
+    before=copy(data)
+    gradient3d(grid,DebyeModel3D(4.,0.),p,[p],wave,data)
+    @test data==before
+    fill!(data,0.)
+    @test saved.observed==before
+end
+
 @testset "Sparse 3D host masks use storage proportional to selected cells" begin
     grid=YeeGrid3D(100,80,64;spacing=.01,npml=4)
     mask=falses(size(grid))

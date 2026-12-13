@@ -506,7 +506,7 @@ function _r3_inputs(grid,source,rx,waveform,observed)
     return _yee3_point(grid,source;source=true),map(r->_yee3_point(grid,r),rx)
 end
 
-function _r3_plan(grid,source,rx,waveform,observed,backend,T)
+function _r3_plan(grid,source,rx,waveform,observed,backend,T;borrow=false)
     src,specs=_r3_inputs(grid,source,rx,waveform,observed)
     lin=LinearIndices((grid.nx,grid.ny,grid.nz))
     nodes=[lin[r[1],r[2],r[3]] for r in specs]
@@ -522,7 +522,9 @@ function _r3_plan(grid,source,rx,waveform,observed,backend,T)
     push!(starts,length(rx)+1)
     upload(x)=_yee3_upload(backend,x)
     density=_yee3_density(waveform,prod(grid.spacing),T)
-    return (;src,density,points=specs,observed=Array{Float64}(observed),nodes=upload(nodes),
+    # Only a standalone gradient finishes reading the data before any user callback.
+    data=borrow && observed isa Matrix{Float64} ? observed : Matrix{Float64}(observed)
+    return (;src,density,points=specs,observed=data,nodes=upload(nodes),
              components=upload(components),order=upload(indices),group_start=upload(starts))
 end
 
@@ -854,7 +856,7 @@ function gradient3d(grid::YeeGrid3D,model::DebyeModel3D,source::YeePoint3D,recei
     bk=isnothing(backend) ? KA.CPU() : backend
     prepared=_yee3_prepare(grid,model,backend,precision;compact=true)
     domain=_r3_domain(grid,mask,backend)
-    plan=_r3_plan(grid,source,receivers,waveform,observed,bk,precision)
+    plan=_r3_plan(grid,source,receivers,waveform,observed,bk,precision;borrow=true)
     sens=_r3_pole_sens(grid,model,domain.cells,bk,precision,pole_gradients)
     result=_r3_shot(grid,prepared,plan,domain,sens,precision)
     return (;result.misfit,result.gradient,result.stats)
