@@ -758,8 +758,12 @@ function _hand_shot_forward(config, obs, wave, eps_inf, deps, tau, sigma, runs, 
                             traces=Matrix{Float64}(undef, ncells, config.nt + 1))
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, wave)
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
+    return _hand_record_shot(config, obs, wave, dc, runs, ncells, _wave_workspace(config), traces)
+end
+
+function _hand_record_shot(config, obs, wave, dc, runs, ncells, workspace, traces)
     # The history is overwritten from column two; the reverse stage only reads it.
-    synthetic, traces, state, profiles = _hand_forward_traces(config, dc, wave, runs, ncells; traces)
+    synthetic, traces, state, profiles = _hand_forward_traces(config, dc, wave, runs, ncells, workspace; traces)
     parts = _accumulate_receiver_loss((0.0, 0.0), synthetic, obs)
     synthetic .-= obs
     return (; parts, dc, residual=synthetic, traces, state, profiles)

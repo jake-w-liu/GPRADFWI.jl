@@ -219,7 +219,8 @@ end
     stage = GPRADFWI._hand_stage_bytes(shots[1],count(mask))
     trajectory = sizeof(Float64)*count(mask)*(nt+1)
     @test trajectory < stage < trajectory + 10*sizeof(Float64)*nx*ny + sizeof(Float64)*nt*9
-    @test same(fit(;max_iter=2,keep_forward_bytes=2stage),fit(;max_iter=2,keep_forward_bytes=2stage-1))
+    budget = 2stage - 5*sizeof(eps_bg)  # common time step, one coefficient set
+    @test same(fit(;max_iter=2,keep_forward_bytes=budget),fit(;max_iter=2,keep_forward_bytes=budget-1))
     @test_throws ArgumentError fit(;max_iter=0,keep_forward_bytes=-1)
     # Live memory after the first objective and gradient. Without kept stages it
     # does not grow with the number of shots; with them every further shot adds
@@ -236,6 +237,40 @@ end
     per_shot(;kw...) = (live(2;kw...); live(6;kw...); (live(6;kw...) - live(2;kw...))/4)
     @test per_shot(;keep_forward_bytes=0) < 0.5trajectory
     @test 0.6trajectory < per_shot() < 1.6trajectory
+end
+
+@testset "Hand trials reuse fields and share only time-step-compatible coefficients" begin
+    nx,ny=128,96
+    configs=[create_config(;nx,ny,nt=32,dx=.005,fc=5e8,npml=5,src_ix=61+k,src_iy=46,
+                           rx_ix_list=[64,64,66,69],rx_iy=48) for k in 1:5]
+    waves=[sin.(.18 .* (1:c.nt)) .* exp.(-((1:c.nt) .- 10).^2 ./ 60) for c in configs]
+    e=fill(4.,nx,ny); d=fill(1.2,nx,ny); t=fill(0.3e-9,nx,ny); s=fill(.003,nx,ny)
+    truth=copy(e); truth[61:68,47:52].=6
+    obs=[run_forward!(c,truth,d,t,s,w) for (c,w) in zip(configs,waves)]
+    mask=falses(nx,ny); mask[55:74,39:58].=true
+    fit(it; kw...)=run_fwi_multisource(configs,obs,waves,e,d,t,s,mask;max_iter=it,lambda=1e-3,
+                                     verbose=false,gradient_backend=:adjoint,kw...)
+    result=fit(3)
+    @test result.n_iter == 3
+    @test all(iszero,result.line_search_backtracks)
+    # One new material pair and five coefficient maps per trial. Even with
+    # receiver, optimizer and reverse scratch, the growth must stay below
+    # the twenty bulk field maps alone that five fresh shots would need.
+    extra=warmed_bytes(()->fit(3))-warmed_bytes(()->fit(0))
+    @test extra < 3*5*4*sizeof(e)
+    for mixed in (false,true)
+        if mixed
+            c=first(configs)
+            configs[1]=FDTDConfig(nx,ny,c.dx,c.dy,.8c.dt,c.nt,c.cpml,c.source,c.rx_ix,c.rx_iy)
+        end
+        kept=fit(4;param_type=:both,sigma_scale=.005)
+        plain=fit(4;param_type=:both,sigma_scale=.005,keep_forward_bytes=0)
+        @test all(k->isequal(getproperty(kept,k),getproperty(plain,k)),propertynames(kept))
+    end
+    # The callback may reuse its vector of configurations for a new survey.
+    reference=fit(2)
+    change(state) = (configs[1]=configs[2])
+    @test fit(2;callback=change).loss_history == reference.loss_history
 end
 
 @testset "Trace output cannot overwrite gradient inputs" begin

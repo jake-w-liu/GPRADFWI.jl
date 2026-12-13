@@ -427,7 +427,8 @@ traces for the whole survey. The `:adjoint` gradient on the processor keeps the
 forward stage of every source between an objective evaluation and its gradient,
 which saves one forward solve per source and iteration. A stage holds the
 electric field of the selected cells at every step, the final fields, the
-coefficient maps and the residual. The stages are kept when all sources
+coefficient maps and the residual. If every shot uses the same time step,
+the stages share one set of coefficient maps. The stages are kept when all sources
 together need at most `keep_forward_bytes` (default 4 GiB). With
 `keep_forward_bytes=0` none is kept: the peak memory is then that of one source
 with one thread, and with several threads that of the shots that run at the
@@ -638,14 +639,44 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
     # iterations accept that first trial, and its gradient then runs only the
     # reverse stages. Backtracking trials run plain forward solves, since the
     # history costs more than it saves when several trials are rejected.
-    # The stages of all shots are held together, so they are kept only within
-    # the caller's budget. The history buffers stay for the whole inversion;
-    # the fields, coefficients and residuals of a stage end with its gradient.
-    keep_stages = gradient_backend === :adjoint && backend === nothing &&
-        sum(c -> _hand_stage_bytes(c, n_cells), configs) <= keep_forward_bytes
-    hand_cache = keep_stages ?
-        (; x=Float64[], shots=Any[], valid=Ref(false), record=Ref(true), runs=_hand_cell_runs(param_mask),
-           histories=Vector{Matrix{Float64}}(undef, length(configs))) : nothing
+    # Each shot owns its fields, profiles and history. The coefficient maps
+    # are read-only and depend on the shot only through dt on the common grid.
+    hand_cache = if gradient_backend === :adjoint && backend === nothing
+        shared = all(c -> c.dt == configs[1].dt, configs)
+        bytes = sum(c -> _hand_stage_bytes(c, n_cells), configs)
+        shared && (bytes -= (nsrc - 1) * 5 * nx * ny * sizeof(Float64))
+        if bytes <= keep_forward_bytes
+            (; x=Float64[], shots=Ref{Any}(nothing), record=Ref(true), runs=_hand_cell_runs(param_mask),
+               shared, configs=copy(configs), workspaces=map(_wave_workspace, configs),
+               histories=Vector{Matrix{Float64}}(undef, nsrc))
+        end
+    end
+    function hand_trial(x)
+        eps_inf, sigma = _unpack_material_maps(x, eps_inf_init, sigma_init, param_mask, param_type)
+        common = hand_cache.shared ? _forward_coefficients(hand_cache.configs[1], eps_inf, deps_map, tau_map, sigma) : nothing
+        function propagate(k, record)
+            # Use the configuration that sized this workspace, even when a
+            # callback replaces an entry of the caller's configuration list.
+            c, wave, obs = hand_cache.configs[k], src_waveforms[k], obs_datas[k]
+            _validate_forward_inputs(c, eps_inf, deps_map, tau_map, sigma, wave)
+            dc = common === nothing ? _forward_coefficients(c, eps_inf, deps_map, tau_map, sigma) : common
+            workspace = hand_cache.workspaces[k]
+            # The transpose overwrites the bulk fields, and even a rejected
+            # trial leaves all eight CPML memories populated.
+            foreach(a -> fill!(a, 0.0), first(workspace))
+            if !record
+                syn = _flush_subnormals(() -> _forward_traces(c, dc, wave, workspace...))
+                return _accumulate_receiver_loss((0.0, 0.0), syn, obs)
+            end
+            runs, ncells = hand_cache.runs
+            histories = hand_cache.histories
+            if !isassigned(histories, k)
+                histories[k] = Matrix{Float64}(undef, ncells, c.nt + 1)
+            end
+            return _hand_record_shot(c, obs, wave, dc, runs, ncells, workspace, histories[k])
+        end
+        return propagate
+    end
     # The checkpointed gradients of the first trials (`_ADFirstTrial`), within the same
     # budget. With several threads the forward solves of an objective run concurrently
     # and the reverse-mode shots one after another, so the objective solves them.
@@ -662,30 +693,20 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
             end
             misfit === nothing || return misfit
         end
-        hand_cache === nothing || (hand_cache.valid[] = false)
-        if hand_cache !== nothing && hand_cache.record[]
+        if hand_cache !== nothing
+            record = hand_cache.record[]
             hand_cache.record[] = false
-            eps_inf, sigma = _unpack_material_maps(x, eps_inf_init, sigma_init, param_mask, param_type)
-            runs, ncells = hand_cache.runs
-            histories = hand_cache.histories
-            shots = _map_shots(length(configs)) do k
-                # A history buffer serves every recorded trial of its shot.
-                history = isassigned(histories, k) ? histories[k] :
-                          Matrix{Float64}(undef, ncells, configs[k].nt + 1)
-                _hand_shot_forward(configs[k], obs_datas[k], src_waveforms[k], eps_inf, deps_map,
-                                   tau_map, sigma, runs, ncells; traces=history)
-            end
-            for (k, shot) in enumerate(shots)
-                histories[k] = shot.traces
-            end
+            hand_cache.shots[] = nothing
+            propagate = hand_trial(x)
+            shots = _map_shots(k -> propagate(k, record), nsrc)
             parts = (0.0, 0.0)
             for shot in shots
-                parts = map(+, parts, shot.parts)
+                parts = map(+, parts, record ? shot.parts : shot)
             end
-            resize!(hand_cache.x, length(x)) .= x
-            empty!(hand_cache.shots)
-            append!(hand_cache.shots, shots)
-            hand_cache.valid[] = true
+            if record
+                resize!(hand_cache.x, length(x)) .= x
+                hand_cache.shots[] = shots
+            end
             return _receiver_loss(parts)
         end
         return _native_survey_misfit(run_forward!, x, configs, obs_datas, src_waveforms,
@@ -761,31 +782,19 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
             if hand_cache !== nothing
                 # The next objective evaluation is the first trial of a line search.
                 hand_cache.record[] = true
-                # Each name below is assigned once: the shot closures capture them.
                 runs, ncells = hand_cache.runs
-                stored = hand_cache.valid[] && hand_cache.x == x
-                hand_cache.valid[] = false
-                if stored
-                    # The forward stages of this point are stored; each serves one gradient.
-                    stages = copy(hand_cache.shots)
-                    empty!(hand_cache.shots)
-                    return _sum_shot_gradients!(g, length(configs)) do k
-                        _hand_shot_reverse(configs[k], stages[k], runs, ncells, param_type)
+                stages = hand_cache.shots[]
+                hand_cache.shots[] = nothing
+                if stages !== nothing && hand_cache.x == x
+                    return _sum_shot_gradients!(g, nsrc) do k
+                        _hand_shot_reverse(hand_cache.configs[k], stages[k], runs, ncells, param_type)
                     end
                 end
-                # No stage is stored for this point (the first trial was rejected). Both
-                # stages run in the history buffers that the recorded trials use, in the
-                # order of `hand_adjoint_gradient`, whose gradient they reproduce bit for bit.
-                empty!(hand_cache.shots)
-                eps_inf, sigma = _unpack_material_maps(x, eps_inf_init, sigma_init, param_mask, param_type)
-                histories = hand_cache.histories
-                return _sum_shot_gradients!(g, length(configs)) do k
-                    history = isassigned(histories, k) ? histories[k] :
-                              Matrix{Float64}(undef, ncells, configs[k].nt + 1)
-                    stage = _hand_shot_forward(configs[k], obs_datas[k], src_waveforms[k], eps_inf, deps_map,
-                                               tau_map, sigma, runs, ncells; traces=history)
-                    histories[k] = stage.traces
-                    _hand_shot_reverse(configs[k], stage, runs, ncells, param_type)
+                # An accepted backtracking trial has no recorded history.
+                propagate = hand_trial(x)
+                return _sum_shot_gradients!(g, nsrc) do k
+                    stage = propagate(k, true)
+                    _hand_shot_reverse(hand_cache.configs[k], stage, runs, ncells, param_type)
                 end
             end
             # The shots share only inputs that they read. Their sum keeps the shot order.
