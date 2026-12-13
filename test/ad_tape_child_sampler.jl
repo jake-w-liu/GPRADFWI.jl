@@ -20,10 +20,11 @@ function rise_during(f)
         end
         max(peak, resident_bytes())
     end
-    while !started[]
-        yield()
-    end
     try
+        while !started[]
+            istaskdone(sampler) && fetch(sampler)
+            yield()
+        end
         f()
     finally
         done[] = true

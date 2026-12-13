@@ -34,13 +34,14 @@ function with_peak_memory(f; interval=0.001)
         return max(peak, resident_bytes())
     end
     monitor = here === :interactive ? (Threads.@spawn :default sample()) : (Threads.@spawn :interactive sample())
-    # Wait until the sampler runs on its thread before the measured call starts.
-    waited = time()
-    while samples[] == 0
-        time() - waited < 10 || error("the memory sampler did not start")
-        yield()
-    end
     value = try
+        # A late sampler must see the stop flag even if startup times out.
+        waited = time()
+        while samples[] == 0
+            istaskdone(monitor) && fetch(monitor)
+            time() - waited < 10 || error("the memory sampler did not start")
+            yield()
+        end
         f()
     finally
         done[] = true
