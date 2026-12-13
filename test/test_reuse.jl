@@ -6,6 +6,36 @@ warmed_count(f) = (f(); @allocations f())
 
 include("test_staged_trajectory.jl")
 
+@testset "Sparse 3D host masks use storage proportional to selected cells" begin
+    grid=YeeGrid3D(100,80,64;spacing=.01,npml=4)
+    mask=falses(size(grid))
+    mask[28:73,24:57,22:44].=true
+    cells=findall(vec(mask))
+    for m in (mask,Array(mask),view(mask,:,:,:))
+        @test GPRADFWI._r3_mask_cells(grid,m)==cells
+    end
+    @test warmed_bytes(()->GPRADFWI._r3_mask_cells(grid,mask)) < 2*sizeof(cells)
+    @test warmed_bytes(()->GPRADFWI._r3_domain(grid,mask,nothing)) < 2*sizeof(cells)
+    device=GPRADFWI._r3_domain(grid,mask,GPRADFWI.KA.CPU())
+    @test device.slots[cells]==eachindex(cells)
+    @test all(iszero,device.slots[.!mask])
+    fill!(mask,false)
+    @test device.cells==cells==device.device_cells
+    @test_throws ArgumentError GPRADFWI._r3_mask_cells(grid,mask)
+end
+
+@testset "Pole gradients own their columns and restore Float32 scales" begin
+    for T in (Float32,Float64)
+        data=T[1 2; -3 4; 5 -6]
+        shifts=T===Float32 ? [2 -2; 0 4; -1 3] : nothing
+        columns=GPRADFWI._r3_pole_gradient(data,shifts,2)
+        fill!(data,0)
+        expected=T===Float32 ? ([4.,-3.,2.5],[0.5,64.,-48.]) : ([1.,-3.,5.],[2.,4.,-6.])
+        @test columns==expected
+        @test columns isa NTuple{2,Vector{Float64}}
+    end
+end
+
 # Workspaces reused between shots or evaluations must reproduce a fresh call
 # exactly: every reused array is reset or overwritten before it is read.
 @testset "Reused 3D Enzyme workspace" begin

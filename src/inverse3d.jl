@@ -520,7 +520,7 @@ function _r3_plan(grid,source,rx,waveform,observed,backend,T)
         end
     end
     push!(starts,length(rx)+1)
-    upload(x)=_upload(backend,Int,x)
+    upload(x)=_yee3_upload(backend,x)
     density=_yee3_density(waveform,prod(grid.spacing),T)
     return (;src,density,points=specs,observed=Array{Float64}(observed),nodes=upload(nodes),
              components=upload(components),order=upload(indices),group_start=upload(starts))
@@ -529,18 +529,20 @@ end
 function _r3_mask_cells(grid,mask)
     size(mask)==(grid.nx,grid.ny,grid.nz) || throw(DimensionMismatch("the 3D mask must match the grid"))
     eltype(mask)===Bool || throw(ArgumentError("the 3D mask must be boolean"))
-    cells=findall(vec(Array(mask)))
+    host=mask isa Union{Array,BitArray} ? mask : Array(mask)
+    cells=findall(vec(host))
     isempty(cells) && throw(ArgumentError("the 3D mask must include at least one voxel"))
     return cells
 end
 
 function _r3_domain(grid,mask,backend)
     cells=_r3_mask_cells(grid,mask)
+    # Native sweeps traverse runs. Only the device transpose needs a slot per voxel.
+    isnothing(backend) && return (;cells,runs=_r3_cell_runs(cells))
     index_type=length(cells)<=typemax(Int32) ? Int32 : Int
     slots=zeros(index_type,size(mask))
     slots[cells]=eachindex(cells)
-    return (;cells,runs=_r3_cell_runs(cells),device_cells=_upload(backend,Int,cells),
-             slots=_upload(backend,index_type,slots))
+    return (;cells,device_cells=_yee3_upload(backend,cells),slots=_yee3_upload(backend,slots))
 end
 
 function _r3_active_pole(model,p,I)
@@ -576,15 +578,29 @@ function _r3_pole_sens(grid,model,cells,backend,T,requested)
     # weights is therefore divided by its own power of two, which is exact, so that its
     # largest member lies in [1,2), and `_r3_shot` restores the powers on the Float64 copy of
     # the sums. All four gradients then keep their accuracy over the same range of fields.
-    strength_shift,time_shift=zeros(Int,length(cells),np),zeros(Int,length(cells),np)
-    if T!==Float64
+    if T===Float64
+        strength_shift=time_shift=nothing
+    else
+        strength_shift,time_shift=similar(old,Int),similar(a_t,Int)
         for p in 1:np, k in eachindex(cells)
             strength_shift[k,p]=_r3_take_power!((old,new),k,p)
             time_shift[k,p]=_r3_take_power!((a_t,old_t,new_t),k,p)
         end
     end
     # The kernels read `weights`; the shifts stay on the host.
-    return (;weights=map(x->_upload(backend,T,x),(;a_t,old,new,old_t,new_t)),strength_shift,time_shift)
+    weights=map(x->_yee3_upload(backend,convert(Matrix{T},x)),(;a_t,old,new,old_t,new_t))
+    return (;weights,strength_shift,time_shift)
+end
+
+# Copy each returned vector once so it outlives the next use of the shot buffer.
+_r3_host(a::Array)=a
+_r3_host(a)=Array(a)
+function _r3_pole_gradient(values,shifts,np)
+    data=_r3_host(values)
+    return ntuple(np) do p
+        column=view(data,:,p)
+        isnothing(shifts) ? copy(column) : ldexp.(Float64.(column),view(shifts,:,p))
+    end
 end
 
 # Divide entry (k,p) of each array by the power of two of the largest of these entries and
@@ -792,10 +808,9 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
         end
     end
     KA.synchronize(bk)
-    de=ldexp.(Float64.(Array(grad.de)),sens.strength_shift)
-    tau=ldexp.(Float64.(Array(grad.tau)),sens.time_shift)
-    gradient=(eps_inf=Float64.(Array(grad.e)),sigma=Float64.(Array(grad.s)),
-              strengths=ntuple(p->de[:,p],np_grad),relaxation_times=ntuple(p->tau[:,p],np_grad))
+    gradient=(eps_inf=Float64.(_r3_host(grad.e)),sigma=Float64.(_r3_host(grad.s)),
+              strengths=_r3_pole_gradient(grad.de,sens.strength_shift,np_grad),
+              relaxation_times=_r3_pole_gradient(grad.tau,sens.time_shift,np_grad))
     _r3_rescale_gradient!(gradient,weight,shift)
     all(a -> all(isfinite,a),(gradient.eps_inf,gradient.sigma,gradient.strengths...,gradient.relaxation_times...)) ||
         throw(DomainError(misfit,"nonfinite 3D material gradient"))
@@ -838,7 +853,7 @@ function gradient3d(grid::YeeGrid3D,model::DebyeModel3D,source::YeePoint3D,recei
     precision in (Float32,Float64) || throw(ArgumentError("field precision must be Float32 or Float64"))
     bk=isnothing(backend) ? KA.CPU() : backend
     prepared=_yee3_prepare(grid,model,backend,precision;compact=true)
-    domain=_r3_domain(grid,mask,bk)
+    domain=_r3_domain(grid,mask,backend)
     plan=_r3_plan(grid,source,receivers,waveform,observed,bk,precision)
     sens=_r3_pole_sens(grid,model,domain.cells,bk,precision,pole_gradients)
     result=_r3_shot(grid,prepared,plan,domain,sens,precision)
@@ -1024,7 +1039,7 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
         receivers
     end
     bk=isnothing(backend) ? KA.CPU() : backend
-    domain=_r3_domain(grid,mask,bk)
+    domain=gradient_backend===:enzyme ? (;cells=_r3_mask_cells(grid,mask)) : _r3_domain(grid,mask,backend)
     cells=domain.cells
     _yee3_validate_model(grid,initial)
     full(a)=a isa Real ? fill(Float64(a),size(grid)) : a
