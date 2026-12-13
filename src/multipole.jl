@@ -154,7 +154,10 @@ function discrete_debye_susceptibility(deps::AbstractVector{<:Real},
 
     # z - 1 computed from cis(theta) loses the real part near DC. Also,
     # 1 - c1 can round to zero even for finite positive relaxation times.
-    inverse_z_minus_one = expm1(-im * Float64(omega * dt))
+    # Form the phase in at least Float64. Integer multiplication can wrap
+    # and a Float32 product can cross the Nyquist frequency before conversion.
+    frequency, step, _ = promote(omega, dt, 1.0)
+    inverse_z_minus_one = expm1(-im * Float64(frequency * step))
     chi = 0.0 + 0.0im
     for p in eachindex(deps, tau)
         de = Float64(deps[p])

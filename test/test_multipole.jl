@@ -53,6 +53,19 @@ const MP = GPRADFWI
         @test trace_two == trace_one
     end
 
+    @testset "Susceptibility uses the unrounded phase of the supplied samples" begin
+        # The Float32 pair is just below Nyquist. The Int8 product wraps to -128.
+        for (omega,dt) in ((Float32(296376664064),Float32(1.06e-11)), (Int8(64),Int8(2)))
+            tau = 3.2 * Float64(dt)
+            a = (big(tau) - big(dt)/2) / (big(tau) + big(dt)/2)
+            z = cis(BigFloat(omega)*BigFloat(dt))
+            expected = ComplexF64(2 * (1-a) * z / (z-a))
+            actual = discrete_debye_susceptibility([2.0], [tau], omega, dt)
+            @test actual ≈ expected rtol=8eps() # complex arithmetic and rounded coefficients
+            @test imag(actual) < 0
+        end
+    end
+
     @testset "two-pole constitutive frequency oracle" begin
         deps = [2.5, 1.5]
         tau = [0.15e-9, 1.2e-9]
