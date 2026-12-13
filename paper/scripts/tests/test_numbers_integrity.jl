@@ -291,6 +291,21 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         end
     end
 
+    @testset "Thread cost uses each repetition once and its own forward time" begin
+        trials = table(joinpath(BENCH, "threads_primary.csv"))
+        @test_nowarn check_thread_repetitions(subset(trials, reverse(eachindex(trials.repetition))))
+        ids = findall(==(2), trials.default_threads)
+        duplicate = collect(eachindex(trials.repetition))
+        duplicate[last(ids)] = first(ids)
+        @test_throws "complete set" check_thread_repetitions(subset(trials, duplicate))
+        shifted = deepcopy(trials)
+        shifted.repetition[ids] .+= 1
+        @test_throws "complete set" check_thread_repetitions(shifted)
+        wrong = deepcopy(trials)
+        wrong.forward_seconds[first(ids)] *= 2
+        @test_throws "paired times" check_thread_ratios(wrong)
+    end
+
     @testset "CSV columns preserve empty and mixed fields" begin
         mktempdir() do dir
             file = joinpath(dir, "sample.csv")

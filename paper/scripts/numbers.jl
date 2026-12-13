@@ -1169,14 +1169,26 @@ end
 # is the ratio of the medians of the paired costs in forward solves; the atomic additions in the
 # generated code are a count that does not depend on the load. The load of these runs is a macro of
 # its own: it does not enter numLoadHigh, which covers the timings of the cost tables.
+function check_thread_repetitions(t)
+    one = (t.default_threads .== 1) .& (t.interactive_threads .== 1)
+    two = (t.default_threads .== 2) .& (t.interactive_threads .== 1)
+    n = count(one)
+    n >= 3 && 2n == length(t.repetition) && sort(t.repetition[one]) == 1:n &&
+        sort(t.repetition[two]) == 1:n ||
+        error("the thread table needs the same complete set of at least three repetitions for both settings")
+    return one, two
+end
+function check_thread_ratios(t)
+    all(k -> isfinite(t.ad_seconds[k]) && t.ad_seconds[k] > 0 &&
+        isfinite(t.forward_seconds[k]) && t.forward_seconds[k] > 0 &&
+        t.ad_over_forward[k] == t.ad_seconds[k] / t.forward_seconds[k], eachindex(t.repetition)) ||
+        error("the paired times and ratios disagree")
+end
 from("numThreadFactor", "numThreadAtomicAdds", "numThreadLoadHigh") do
     path = joinpath(BENCH, "threads_primary.csv")
     toolchain(path) == toolchain(joinpath(DATA, "primary_summary.csv")) || error("the thread table names another toolchain")
     t = table(path)
-    one = (t.default_threads .== 1) .& (t.interactive_threads .== 1)
-    two = (t.default_threads .== 2) .& (t.interactive_threads .== 1)
-    count(one) >= 3 && count(two) >= 3 && count(one) + count(two) == length(t.repetition) ||
-        error("the thread table needs three repetitions or more with one and with two default threads")
+    one, two = check_thread_repetitions(t)
     loops = table(joinpath(BENCH, "loops_primary.csv"))
     ad = at(loops, first(findall(k -> loops.loops[k] == "window" && loops.mode[k] == "ad", eachindex(loops.mode))))
     all(==(ad.nt), t.nt) && all(==(ad.block_size), t.block_size) && all(==(ad.record_bytes), t.record_bytes) ||
@@ -1188,6 +1200,7 @@ from("numThreadFactor", "numThreadAtomicAdds", "numThreadLoadHigh") do
         error("Enzyme's code has atomic additions with one default thread or none with two; revise the text on threads")
     factor = median(t.ad_over_forward[two]) / median(t.ad_over_forward[one])
     factor > 1.2 || error("two default threads do not slow the AD gradient; revise the text on threads")
+    check_thread_ratios(t)
     define("numThreadFactor", sig(factor, 2))
     define("numThreadAtomicAdds", count_text(only(atomics)))
     define("numThreadLoadHigh", count_text(ceil(maximum(t.other_load_processors))))
