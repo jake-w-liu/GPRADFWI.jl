@@ -307,6 +307,17 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         end
     end
 
+    @testset "Paired 2D timing bounds apply to the sweep and fine grid" begin
+        for file in ("blocks_primary.csv", "loops_fine.csv")
+            t = table(joinpath(BENCH, file))
+            r = at(t, first(findall(==("window"), t.loops)))
+            @test_nowarn check_2d_time(r)
+            high = r.median_seconds / r.own_forward_minimum_seconds
+            @test_throws "paired times" check_2d_time(merge(r, (; paired_over_forward=nextfloat(high))))
+            @test_throws "2D minimum" check_2d_time(merge(r, (; minimum_seconds=2r.median_seconds)))
+        end
+    end
+
     @testset "Thread cost uses each repetition once and its own forward time" begin
         trials = table(joinpath(BENCH, "threads_primary.csv"))
         @test_nowarn check_thread_repetitions(subset(trials, reverse(eachindex(trials.repetition))))

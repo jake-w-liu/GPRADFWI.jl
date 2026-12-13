@@ -906,9 +906,33 @@ end
 # rest of the machine kept busy during its timed calls; the Method section gives the largest such
 # load of the rows quoted in the text (numLoadHigh, at the end of this file).
 const TIMING_LOADS = Float64[]
+
+# Median(time / ref) >= min(time) * median(1 / ref) >= min(time) / median(ref).
+# For even counts the latter inequality is the arithmetic-harmonic mean
+# inequality on the middle pair. Division by min(ref) gives the upper bound.
+function check_2d_time(r)
+    lo, mid = r.minimum_seconds, r.median_seconds
+    0 < lo <= mid < Inf || error("inconsistent 2D minimum and median")
+    isinteger(r.peak_memory_rise_bytes) && 0 <= r.peak_memory_rise_bytes <= r.process_high_water_bytes ||
+        error("invalid 2D memory rise")
+    # Even counts also round the two middle values and their average.
+    # Bound four normal-range roundings. Published odd counts stay exact.
+    slack = isodd(Int(r.repetitions)) ? 0.0 : 4eps(Float64)
+    for (paired, ratio, fastest, typical) in (
+            (r.paired_over_forward, r.time_over_own_forward, r.own_forward_minimum_seconds, r.own_forward_seconds),
+            (r.paired_over_hand, r.time_over_hand_adjoint, r.hand_adjoint_minimum_seconds, r.hand_adjoint_seconds))
+        0 < fastest <= typical < Inf && ratio == mid / typical && 0 < paired < Inf ||
+            error("invalid 2D paired time or reference at $(r.block_size) steps")
+        (1 - slack) * (lo / typical) <= paired <= (1 + slack) * (mid / fastest) ||
+            error("the speed-up does not follow from the paired times for $(r.loops) at $(r.block_size) steps")
+        r.repetitions == 1 && (lo != mid || fastest != typical) && error("inconsistent single 2D timing")
+    end
+end
+
 "The row `r` of a timing table; its load enters the largest load named in the text."
 function timed(r)
     hasproperty(r, :other_load_processors) || error("the timing table does not give the load of the machine")
+    hasproperty(r, :loops) && check_2d_time(r)
     push!(TIMING_LOADS, r.other_load_processors)
     return r
 end
@@ -992,18 +1016,9 @@ from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreemen
     speedup > 1 || error("the AD step is not faster than the forward step as it stands; revise Section 3.1")
     ad.peak_memory_rise_bytes < min(region_blocks.peak_memory_rise_bytes, region_sweep.peak_memory_rise_bytes) ||
         error("the AD step does not need less memory than the forward step as it stands; revise Section 3.1")
-    # For odd sample counts at least half of the reference times are
-    # at most their median. The ratio of the minimum to that median bounds
-    # the paired median from below. Interchange the roles for the upper bound.
-    for r in (region_blocks, region_sweep, window..., hand, cell_sweep, cell_blocks)
+    for r in (forward, cell_forward, region_blocks, region_sweep, window..., hand, cell_sweep, cell_blocks)
         r.repetitions == ad.repetitions && isodd(Int(r.repetitions)) && r.repetitions > 0 ||
             error("inconsistent repetition count for the paired 2D timings")
-        for (ratio, median_ref, min_ref) in ((over_forward(r), r.own_forward_seconds, r.own_forward_minimum_seconds),
-                                             (over_hand(r), r.hand_adjoint_seconds, r.hand_adjoint_minimum_seconds))
-            lo, hi = r.minimum_seconds / median_ref, r.median_seconds / min_ref
-            0 < lo <= ratio <= hi ||
-                error("the speed-up does not follow from the paired times for $(r.loops) at $(r.block_size) steps")
-        end
     end
     # Use forward solves throughout Table 3. Give the independent comparison
     # with the hand adjoint as reference separately, since load affects them differently.
