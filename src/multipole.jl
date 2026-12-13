@@ -97,8 +97,8 @@ function init_multipole_coeffs(eps_inf::AbstractMatrix{<:Real},
     c1 = Array{Float64,3}(undef, nx, ny, npoles)
     c2 = Array{Float64,3}(undef, nx, ny, npoles)
     cp = Array{Float64,3}(undef, nx, ny, npoles)
-    c2_sum = zeros(nx, ny)
-    ca = Matrix{Float64}(undef, nx, ny)
+    # Accumulate the pole drives in ca until its final value is needed.
+    ca = zeros(nx, ny)
     cb = Matrix{Float64}(undef, nx, ny)
 
     @inbounds for p in 1:npoles, j in 1:ny, i in 1:nx
@@ -118,14 +118,14 @@ function init_multipole_coeffs(eps_inf::AbstractMatrix{<:Real},
             end
             c2[i, j, p] = eps0 * de * relaxation
             cp[i, j, p] = relaxation
-            c2_sum[i, j] += c2[i, j, p]
+            ca[i, j] += c2[i, j, p]
         end
     end
 
     @inbounds for j in 1:ny, i in 1:nx
         dielectric = eps0 * Float64(eps_inf[i, j])
         conduction = Float64(sigma[i, j]) * dt / 2.0
-        denom = dielectric + c2_sum[i, j] + conduction
+        denom = dielectric + ca[i, j] + conduction
         ca[i, j] = (dielectric - conduction) / denom
         cb[i, j] = dt / denom
         for p in 1:npoles

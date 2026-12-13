@@ -81,6 +81,27 @@ const MP = GPRADFWI
         end
     end
 
+    @testset "Multiple pole drives need only the returned coefficient maps" begin
+        nx, ny = 64, 52
+        d = zeros(nx,ny,3)
+        d[:,:,1] .= 1.2
+        d[2:2:end,:,3] .= 0.7
+        m = MultiPoleDebyeMedium(d,fill(3e-10,size(d)))
+        e, s = fill(4.0,nx,ny), fill(0.005,nx,ny)
+        coeffs() = init_multipole_coeffs(e,m,s,1e-11,nx,ny)
+        dc = coeffs()
+        for i in (1,2)
+            b = sum(d[i,1,:]) * eps0 / 30.5
+            expected = (4eps0-2.5e-14)/(4eps0+b+2.5e-14)
+            @test dc.ca[i,1] ≈ expected rtol=4eps()  # rounded pole sum
+        end
+        # Calibrate the five result allocations on this allocator. Leave
+        # room for headers and bookkeeping, less than half another map.
+        allocate() = map(similar, (dc.ca,dc.cb,dc.c1,dc.c2,dc.cp))
+        allocate()
+        @test (@allocated coeffs()) < (@allocated allocate()) + sizeof(e)÷2
+    end
+
     @testset "two-pole full FDTD remains finite" begin
         config = multipole_test_config(nt=300)
         nx, ny = config.nx, config.ny
