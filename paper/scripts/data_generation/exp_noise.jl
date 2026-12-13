@@ -5,13 +5,15 @@
 # The sixty inversions use the hand-derived adjoint: its gradient equals the
 # reverse-mode gradient to rounding error and the two lead to the same model
 # (exp_primary.jl), at a fraction of the cost.
+length(ARGS) >= 2 || error("supply comma-separated noise levels in dB and at least one seed")
+levels = parse.(Int, split(ARGS[1], ','))
+seeds = parse.(Int, ARGS[2:end])
 include("common.jl")
 ctx = Primary.build_full_domain_context()
 host = Primary.build_initial_model(ctx)
 scattered = sum(k -> sum(abs2, ctx.obs_datas_clean[k] .-
     run_forward!(ctx.configs[k], host..., ctx.src_waveforms[k])), eachindex(ctx.configs))
-levels = parse.(Int, split(ARGS[1], ','))
-for seed in parse.(Int, ARGS[2:end]), snr in levels
+for seed in seeds, snr in levels
     rng = MersenneTwister(100_000 * snr + seed)
     pairs = [noisy(d, snr, rng) for d in ctx.obs_datas_clean]
     obs, noise = first.(pairs), last.(pairs)

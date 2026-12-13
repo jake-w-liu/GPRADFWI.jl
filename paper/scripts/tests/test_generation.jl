@@ -23,3 +23,11 @@ end
     @test readlines(path) == ["i,field", "1,3.0", "2,4.0"]
     @test readdir(DATA) == [basename(path)]
 end
+
+@testset "A noise level alone does not start an empty campaign" begin
+    cmd = `$(Base.julia_cmd()) --startup-file=no --threads=1,1 --project=$PKG $(joinpath(inputs,"exp_noise.jl")) 10`
+    output = IOBuffer()
+    failed = run(pipeline(ignorestatus(addenv(cmd,"GPR_DATA"=>sandbox)),stdout=devnull,stderr=output))
+    @test !success(failed)
+    @test occursin("at least one seed", String(take!(output)))
+end
