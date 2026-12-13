@@ -69,8 +69,7 @@ function _radial_distances(cells, aspect, p)
     end
 end
 
-function _inclusion_maps(bg, cells, q, values, active)
-    maps = map(copy,bg)
+function _inclusion_maps!(maps, bg, cells, q, values, active)
     for f in active
         @inbounds for k in eachindex(cells)
             I = cells[k]
@@ -277,6 +276,11 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
         return (0.5*residual_norm)*residual_norm
     end
     active = fit_poles ? [1,2,3,4] : [1,4]
+    # Each trial overwrites every active cell from the original background.
+    # Forward and gradient calls finish before the next trial. The final
+    # evaluation restores the accepted model after any profile probes.
+    trial_maps = map(copy,bg)
+    model(q, props) = _inclusion_maps!(trial_maps,bg,cells,q,props,active)
     material = Float64[median(m[mask]) for m in bg]
     pscale = Float64[scales...]
     records = NamedTuple[]
@@ -303,7 +307,7 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
         for w in widths
             function soft_response(x)
                 q = (1 .+ tanh.(_radial_distances(cells,aspect,x) ./ w)) ./ 2
-                return traces(_inclusion_maps(bg,cells,q,@view(x[10:13]),active))
+                return traces(model(q,@view(x[10:13])))
             end
             p,hist = _fit_subset(soft_response, observed,p,indices,scale,lo,hi,iterations,ridge,h)
             record!(:smooth,w,hist)
@@ -322,7 +326,7 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
         # `let` gives the closure its own binding; a captured variable that is
         # reassigned later would be boxed.
         support = let props = material
-            argmin(q->loss(_inclusion_maps(bg,cells,q,props,active)),candidates)
+            argmin(q->loss(model(q,props)),candidates)
         end
     else
         fixed_support isa AbstractMatrix{Bool} || throw(ArgumentError("fixed support must be boolean"))
@@ -333,7 +337,6 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
         material[1] = mean(initial_image[fixed_support])
     end
     material[active] = clamp.(material[active],lower[active],upper[active])
-    model(q, props) = _inclusion_maps(bg,cells,q,props,active)
     responses(q, props) = traces(model(q,props))
     fit_properties(q,p) = _fit_subset(z->responses(q,z), observed,p,active,pscale,
                                       lower,upper,max(20,iterations),ridge,h)

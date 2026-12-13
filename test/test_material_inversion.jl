@@ -298,6 +298,25 @@ end
     @test all(==(x),gathers[1]) && all(isone,target[2])
 end
 
+@testset "Inclusion trials restore all active cells from the host" begin
+    bg = map(v -> fill(v,96,80),(4.,2.,.3e-9,.005))
+    cells = CartesianIndex.([(7,8),(3,11),(5,15)])
+    maps = map(copy,bg)
+    props = [8.,4.,.6e-9,.007]
+    for active in ([1,4],[1,2,3,4])
+        trial(q) = GPRADFWI._inclusion_maps!(maps,bg,cells,q,props,active)
+        trial(ones(3))
+        q = [0.,.5,1.]
+        result = trial(q)
+        for f in 1:4
+            host = bg[f]
+            @test result[f][cells] == (f in active ? [host[1],host[1]+.5*(props[f]-host[1]),props[f]] : host[cells])
+            @test result[f][2,3] == host[1] && !Base.mightalias(result[f],host)
+        end
+        @test (@allocated trial(q)) < sizeof(bg[1]) ÷ 2
+    end
+end
+
 @testset "Ranked boundary groups and individual trials" begin
     for n in 0:33
         sizes = unique(min.(n,(16,8,4,2,1)))
