@@ -15,6 +15,15 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
 @testset "Complete experiment inputs" begin
     @test isempty(MISSING)
 
+    @testset "A penalty sweep cannot combine one trace with another map" begin
+        low = convergence("primary_lambda0.1")
+        m = table(joinpath(DATA, "primary_lambda0.1_convergence_maps.csv"))
+        high = table(joinpath(DATA, "primary_lambda10.0_convergence_maps.csv"))
+        @test low_penalty_peak(low, subset(m, reverse(eachindex(m.i)))) == maximum(m.eps_est)
+        @test_throws "map and final iterate" low_penalty_peak(low, high)
+        @test_throws "window" low_penalty_peak(low, subset(m, 2:length(m.i)))
+    end
+
     @testset "Primary termination and history" begin
         t = table(joinpath(DATA, "primary_summary.csv"))
         ad = legacy(row(t, :gradient, "checkpointed_ad"))

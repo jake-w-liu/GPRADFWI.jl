@@ -393,13 +393,30 @@ function convergence(label, root=DATA)
     return (; t, iterations, parameters=number("parameters"),
               gradient=match(r"gradient=(\w+)", note)[1])
 end
+# The low-penalty profile and its peak come from the same iterate as the trace.
+function low_penalty_peak(low, m)
+    length(m.i) == low.parameters == 51 * 41 && allunique(zip(m.i, m.j)) &&
+        all(in(75:125), m.i) && all(in(85:125), m.j) ||
+        error("invalid low-penalty window")
+    disk = (m.i .- 100).^2 .+ (m.j .- 105).^2 .<= 100
+    target = m.eps_est[disk]
+    t = low.t
+    m.eps_true == ifelse.(disk, 15, 4) && all(==(4), m.eps_host) &&
+        agrees(window_rmse(m, :eps_est), last(t.rmse)) &&
+        agrees(mean(target), last(t.target_mean)) && maximum(target) == last(t.target_extreme) &&
+        agrees(100 * (mean(target) - 4) / 11, last(t.target_recovery_pct)) ||
+        error("low-penalty map and final iterate disagree")
+    return maximum(m.eps_est)
+end
+
 reduction(t, k=lastindex(t.data)) = 100 * (1 - t.data[k] / first(t.data))
 from("numLambdaLowRecovery", "numLambdaLowRmse", "numLambdaHighRecovery", "numLambdaZeroRecovery",
      "numLambdaZeroBestRmse", "numLambdaZeroBestIter") do
     low, high, zero = convergence("primary_lambda0.1"), convergence("primary_lambda10.0"), convergence("primary_lambda0.0")
     all(c -> c.gradient == "checkpointed", (low, high, zero)) || error("the penalty sweep must use the AD gradient")
     define("numLambdaLowRecovery", pct(last(low.t.target_recovery_pct))); define("numLambdaLowRmse", fixed(last(low.t.rmse), 2))
-    define("numLambdaLowPeak", fixed(maximum(table(joinpath(DATA, "primary_lambda0.1_convergence_maps.csv")).eps_est), 1))
+    low_map = required_table(joinpath(DATA, "primary_lambda0.1_convergence_maps.csv"))
+    define("numLambdaLowPeak", fixed(low_penalty_peak(low, low_map), 1))
     define("numLambdaHighRecovery", pct(last(high.t.target_recovery_pct))); define("numLambdaHighRmse", fixed(last(high.t.rmse), 2))
     define("numLambdaZeroRecovery", pct(last(zero.t.target_recovery_pct))); define("numLambdaZeroRmse", fixed(last(zero.t.rmse), 2))
     best = argmin(zero.t.rmse)
