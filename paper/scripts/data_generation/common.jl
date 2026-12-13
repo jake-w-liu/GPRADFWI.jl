@@ -195,6 +195,11 @@ function write_geometry(ctx)
                comment="cell size $(ctx.grid_dx) m; grid $(ctx.nx) x $(ctx.ny); $(cfg.nt) steps of $(cfg.dt) s; centre frequency $(cfg.source.fc) Hz")
 end
 
+function convergence_label(scene, lambda, iterations)
+    stem = lambda == 1.0 ? scene : "$(scene)_lambda$(lambda)"
+    return iterations == CAMPAIGN_ITERATIONS ? stem : "$(stem)_$(iterations)"
+end
+
 # Each horizontal electric antenna samples the midpoint of its own Yee edge.
 function cylinder_label(mode, lambda, iterations)
     suffix = iterations == CAMPAIGN_ITERATIONS ? "" : "_$(iterations)"

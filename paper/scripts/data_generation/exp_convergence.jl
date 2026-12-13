@@ -36,8 +36,8 @@ seconds = @elapsed r = run_fwi_multisource(
     max_iter=iterations, param_type=:eps_inf, gradient_backend=GRADIENT, lambda,
     verbose=false, callback=record)
 
-# A run with another cap than the common one keeps its own tables.
-label = (lambda == 1.0 ? scene : "$(scene)_lambda$(lambda)") * (iterations == MAX_ITER ? "" : "_$(iterations)")
+# Only the campaign cap uses the unsuffixed tables, even with GPR_MAX_ITER set.
+label = convergence_label(scene, lambda, iterations)
 write_rows(joinpath(DATA, "$(label)_convergence.csv"), rows;
            comment=provenance() * "; gradient=$(GRADIENT); lambda=$(lambda); parameters=$(count(mask)); " *
                    "iterations completed=$(r.n_iter); seconds=$(seconds)")
