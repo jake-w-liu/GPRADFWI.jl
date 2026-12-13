@@ -461,9 +461,12 @@ end
     @test length(result.loss_history) == 81
     @test all(lo .<= result.x .<= hi)
     @test all(diff(result.loss_history) .< 0)
-    # 81 gradients, scale, six work vectors and at most ten history vectors.
-    # Allow four extra vector payloads for headers, masks and scalar histories.
-    @test warmed_bytes(solve) <= (81 + 1 + 6 + 10 + 4) * sizeof(x0)
+    # Measure one gradient on this allocator. Its size class can exceed the
+    # payload, especially for large vectors on macOS. Budget 81 gradients,
+    # scale, six work vectors, ten history vectors and four for overhead.
+    vector_bytes = warmed_bytes(() -> gradient(x0))
+    @test vector_bytes >= sizeof(x0)
+    @test warmed_bytes(solve) <= (81 + 1 + 6 + 10 + 4) * vector_bytes
 end
 
 @testset "L-BFGS beyond its memory of five pairs" begin
