@@ -571,12 +571,10 @@ function _accumulate_receiver_loss(parts, synthetic, observed)
     return parts
 end
 
-# Thread pool and number of threads for the shots of a survey. Reverse-mode
-# shots need a process with one default thread, because Enzyme otherwise
-# makes every update of the reverse pass atomic, which slows them several
-# times (9.5 times for one shot of the primary 2D problem with two default
-# threads, data/bench/threads_primary.csv of the article). A process started with `--threads=1,N` therefore runs its shots on
-# the N interactive threads. Any other process uses its default threads.
+# With multiple default threads Enzyme emits atomic additions in the
+# reverse sweep, even for a single shot. See bench/threads_primary.csv
+# in the article data. With --threads=1,N and N > 1, distribute shots
+# across the interactive threads. Otherwise use the default pool.
 _shot_pool() = Threads.nthreads(:default) == 1 && Threads.nthreads(:interactive) > 1 ?
                (:interactive, Threads.nthreads(:interactive)) : (:default, Threads.nthreads(:default))
 

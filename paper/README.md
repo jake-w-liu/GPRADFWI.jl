@@ -48,6 +48,8 @@ To reuse the archived comparison, run `cp -R data/previous "$GPR_DATA/"` once in
 julia +1.13.5 --threads=1,4 --project=.. scripts/numbers.jl
 ```
 
+In a noise experiment, each seed records both the iteration limit and the number of accepted steps. Generate the full set of seeds in a fresh directory when changing versions or limits. Collecting seeds with different column layouts fails. The summary and the individual seed files must agree.
+
 The launchers write logs and exit codes under `$GPR_DATA/logs`. Each job writes its tables in a temporary directory. A failed job leaves the preceding tables in place. Check the exit status before using them. Run benchmark invocations for the same output directory in sequence. A single invocation can request several stages. The `ad3d` stage checks and joins the four 3D tables. In the 2D launcher, setting `GPR_SMOKE` directs short tests to `$GPR_DATA/smoke`. A nondefault `GPR_MAX_ITER=N` uses `$GPR_DATA/partial/max_iter_N` outside smoke mode.
 
 By default the scripts use this checkout and write tables to `data/`, figures to `figs/` and macros to `out/`. Override these locations with `GPR_PACKAGE`, `GPR_DATA`, `GPR_FIGS` and `GPR_PAPER`. For a package copy without Git metadata, set `GPR_PACKAGE_COMMIT` to its revision. If a GPU experiment uses a different checkout, instantiate its GPU environment first or set `GPR_GPU_PROJECT` to the corresponding environment.
@@ -85,4 +87,4 @@ gives receiver traces that are bitwise identical to those of that commit
 (Float64 on the processor, one and four threads, a 900 MHz Ricker source),
 so the agreement still holds for the current code.
 
-The `joint` group in `run_3d.sh` supplies the primary clean, noisy and fixed-pole results, including the fitted model and the history of the free fit. The numerical macros require those files. The asymmetric scene and the `properties` and `properties_noisy` jobs of `exp_crosstalk.jl` provide additional checks.
+The `joint` group in `run_3d.sh` uses the GPU for the field solves and one default Julia thread for the Enzyme derivatives of the Debye properties at the boundary. It supplies the primary clean, noisy and fixed-pole results, including the fitted model and the history of the free fit. The numerical macros require those files. The `width` column of the object histories measures the transition width in x cells. The history records the training loss at each stage. The profiles also report losses recomputed on the CPU. The asymmetric scene and the `properties` and `properties_noisy` jobs of `exp_crosstalk.jl` provide additional checks.

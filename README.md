@@ -55,7 +55,11 @@ fit.loss_history       # initial loss and each accepted update
 
 Use `:both` to fit permittivity and conductivity together. In 3D, `param_type=:material` also fits each pole's strength and relaxation time. The `on_stop` keyword of `run_fwi` and `run_fwi_multisource` accepts a function that receives the stopping reason once. The possible values are `:projected_gradient`, `:iteration_limit` and `:line_search`. Use `callback` for the initial state and each accepted update.
 
-The default 2D CPU gradient, `:checkpointed`, differentiates the coefficients within the bounding box of the selected cells. Its reverse pass stores 2 + N values per box cell and time step for N poles, plus one value per receiver and time step. The four-property gradient `debye_gradient` stores four values per box cell and time step. If the box values fit in 256 MiB the solver uses one sweep. Otherwise it recomputes blocks of time steps. The separate `:enzyme` option differentiates the full 2D solve in one call.
+The default 2D CPU gradient, `:checkpointed`, differentiates the coefficients within the bounding box of the selected cells. Its reverse pass stores 2 + N values per box cell and time step for N poles, plus one value per receiver and time step. The four-property gradient `debye_gradient` stores four values per box cell and time step. If the box values fit in 256 MiB the solver uses one sweep. Otherwise it recomputes blocks of time steps. The separate `:enzyme` option differentiates the full 2D solve in one call per shot.
+
+For extreme source amplitudes the inversion routines scale the reverse seed and restore the gradient units before combining shots. The checkpointed solver can run an extra partial or full forward sweep to select the scale. Its `stats.replayed_steps` includes that work. The direct solver can propagate two seeds in the same call when a weak pulse precedes a strong one.
+
+For a user-defined scalar objective, `ad_gradient(f, x)` uses a unit seed. With a Float64 objective, `seed_exponent=k` starts the reverse pass at `2^k` and rescales the result. Use this option only when the derivative scale is known. A nonfinite gradient raises `DomainError`. Intermediate underflow can still give a finite result, so check sensitive cases against a directional derivative.
 
 For a 3D gradient, call `gradient3d` for the discrete adjoint or `ad_gradient3d` for Enzyme. The latter stores the box values for each of the three electric components, plus one value per receiver and time step. It chooses blocks in the same way as the 2D checkpointed gradient. Use `segment_size` for a second level of blocks.
 
@@ -78,7 +82,7 @@ traces = forward3d(grid, model, source, receivers, pulse)
 size(traces)  # (180, 2), columns in receiver-list order
 ```
 
-In row `n`, the electric sample is at `n * grid.dt` in V/m and the magnetic sample is at `(n - 0.5) * grid.dt` in A/m. For multiple shots, pass the sources, receiver lists, and waveforms to `forward3d_survey`.
+In row `n`, the electric sample is at `n * grid.dt` in V/m and the magnetic sample is at `(n - 0.5) * grid.dt` in A/m. For multiple shots, pass the sources, receiver lists, and waveforms to `forward3d_survey`. Both `run_forward_survey` in 2D and `forward3d_survey` in 3D return gathers in linear shot order, including for matrix views.
 
 ## CPU and GPU execution
 
