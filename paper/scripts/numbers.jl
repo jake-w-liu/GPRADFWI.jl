@@ -1087,9 +1087,23 @@ from("numFdAgreement", "numHostMemoryGB") do
     define("numHostMemoryGB", sig(first(t.host_physical_bytes) / 1e9, 2))
 end
 # The AD gradient of the primary problem against the block length (window step).
+# A custom checkpoint series can contain a single sweep and a short
+# block without containing the minimum measured by the complete series.
+function check_block_sweep(t)
+    ids = findall(==("ad"), t.mode)
+    sizes = t.block_size[ids]
+    expected = (2, 4, 8, 16, 24, 33, 48, 64, 96, 128, 192, 257, 514, 1028)
+    allunique(sizes) && all(in(sizes), expected) || error("incomplete or repeated 2D block lengths")
+    all(k -> (t.scale[k], t.nx[k], t.ny[k], t.nt[k], t.parameters[k]) == ("primary", 200, 170, 1028, 2091),
+        eachindex(t.mode)) && all(k -> t.loops[k] == "window" &&
+        t.record_bytes[k] == 3 * 8 * t.parameters[k] * t.block_size[k], ids) ||
+        error("the 2D block sweep does not measure the primary window gradient")
+    return ids
+end
+
 from("numBlockModel", "numBlockBest", "numBlockBestMB", "numBlockBestOverForward", "numBlockSweepOverForward", "numBlockReplay", "numRunDifference") do
     t = table(joinpath(BENCH, "blocks_primary.csv"))
-    ad = [timed(at(t, k)) for k in findall(i -> t.mode[i] == "ad", eachindex(t.mode))]
+    ad = [timed(at(t, k)) for k in check_block_sweep(t)]
     sweep = only(filter(r -> r.block_size == r.nt, ad))
     # Repeated time steps count work, independent of the paired timings.
     for r in ad

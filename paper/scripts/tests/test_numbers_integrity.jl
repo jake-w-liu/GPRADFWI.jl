@@ -149,6 +149,19 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         end
     end
 
+    @testset "A partial block sweep cannot select a new memory minimum" begin
+        blocks = table(joinpath(BENCH, "blocks_primary.csv"))
+        @test length(check_block_sweep(subset(blocks, reverse(eachindex(blocks.mode))))) >= 14
+        short = subset(blocks, findall(in((0, 16, 1028)), blocks.block_size))
+        @test_throws "block lengths" check_block_sweep(short)
+        k = findfirst(==(128), blocks.block_size)
+        @test_throws "block lengths" check_block_sweep(subset(blocks, [eachindex(blocks.mode); k]))
+        wrong = deepcopy(blocks)
+        wrong.loops[k] = "regions"
+        @test_throws "primary window" check_block_sweep(wrong)
+        @test_throws "primary window" check_block_sweep(merge(blocks, (; record_bytes=zero(blocks.record_bytes))))
+    end
+
     @testset "Both gradients use the same five-shot finite difference" begin
         g = table(joinpath(BENCH, "gradients_primary.csv"))
         @test survey_error(g) == survey_error(subset(g, reverse(eachindex(g.method))))
