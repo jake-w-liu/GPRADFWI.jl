@@ -256,6 +256,11 @@ function _device_result(loss,gradient,bytes)
     return (;misfit=loss,gradient,trajectory_bytes=bytes)
 end
 
+# The kernels finish before the host reads these columns. Keep a view on
+# the CPU and transfer only the current batch on other devices.
+_host_columns(a::Matrix, n) = view(a, :, 1:n)
+_host_columns(a, n) = Array(@view a[:,1:n])
+
 function _device_group(backend, configs, observations, waveforms, ids, dc_host, mask,
                        kind, batch_size, ::Type{T}, gathers=nothing) where T
     T in (Float64,Float32) || throw(ArgumentError("choose Float64 or Float32 for device fields"))
@@ -290,15 +295,17 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
                 buf.rec,model.slots,buf.tape,n; ndrange=interior)
         end
         KA.synchronize(backend)
-        host_records = Array(@view buf.rec[:,1:channels])
+        host_records = _host_columns(buf.rec, channels)
         records = T === Float64 ? host_records : Float64.(host_records)
         if isnothing(observations)
             all(isfinite,records) || throw(DomainError(extrema(records),"nonfinite 2D receiver fields"))
-            isnothing(gathers) && return records # single-shot entry point
+            # The caller owns each returned gather, including a short last batch.
+            single = length(batch) == 1 && records isa Matrix
+            isnothing(gathers) && return single ? records : copy(records)
             offset = 0
             for s in batch
                 nr = length(configs[s].rx_ix)
-                gathers[s] = length(batch) == 1 ? records : records[:,offset+1:offset+nr]
+                gathers[s] = single ? records : records[:,offset+1:offset+nr]
                 offset += nr
             end
             continue
@@ -326,7 +333,7 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
         end
         nc == 0 && continue
         all(isfinite,host_records) || throw(DomainError(extrema(records),"receiver residual exceeds the adjoint precision"))
-        copyto!(buf.rec, 1, host_records, 1, length(host_records))
+        buf.rec isa Matrix || copyto!(buf.rec, 1, host_records, 1, length(host_records))
         _zero_device_fields!(state)
         adj = buf.reverse
         _zero_device_fields!(adj)
@@ -341,14 +348,14 @@ function _device_group(backend, configs, observations, waveforms, ids, dc_host, 
         # Sum shot gradients in Float64. Independent lanes never atomically
         # accumulate into shared parameter cells.
         if kind !== :sigma
-            ge = Array(@view adj.ge[:,1:length(batch)])
+            ge = _host_columns(adj.ge, length(batch))
             stride = kind === :both ? 2 : 1
             for lane in axes(ge,2), k in 1:nc
                 gradient[(k-1)*stride+1] += ldexp(Float64(ge[k,lane]), -shifts[lane])
             end
         end
         if kind !== :eps_inf
-            gs = Array(@view adj.gs[:,1:length(batch)])
+            gs = _host_columns(adj.gs, length(batch))
             stride = kind === :both ? 2 : 1
             for lane in axes(gs,2), k in 1:nc
                 gradient[k*stride] += ldexp(Float64(gs[k,lane]), -shifts[lane])

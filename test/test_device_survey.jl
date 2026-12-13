@@ -84,6 +84,25 @@ function test_device_survey(backend; precisions=(Float64, Float32))
             end
         end
 
+        if backend isa KA.CPU
+            @testset "Only finished batches can share host columns" begin
+                table = reshape(collect(1.:1024.), 256, 4)
+                active() = GPRADFWI._host_columns(table, 3)
+                @test active() == table[:,1:3]
+                @test Base.mightalias(active(), table)
+                @test (@allocated active()) < sizeof(table) ÷ 4
+                for T in (Float32, Float64), width in (1, 2)
+                    shots, pulses = fill(c1,3), [i .* waves[1] for i in 1:3]
+                    records = run_forward_survey(shots,pulses,eps_bg,deps,tau,sigma;
+                                                 backend,precision=T,batch_size=width)
+                    @test all(x -> x isa Matrix{Float64}, records)
+                    @test all(i -> records[i] == run_forward_survey([c1], [pulses[i]],
+                        eps_bg,deps,tau,sigma;backend,precision=T)[1], 1:3)
+                    @test !Base.mightalias(records[1],records[end])
+                end
+            end
+        end
+
         for physics in ((deps,tau), (medium,))
             raw = [length(physics)==1 ?
                    run_forward_multipole!(configs[k],eps_bg,medium,sigma,waves[k]) :
