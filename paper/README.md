@@ -25,7 +25,7 @@ julia +1.13.5 --threads=1,4 --project=.. scripts/numbers.jl
 julia +1.13.5 --threads=1,4 --project=scripts/plotting scripts/plotting/fig_primary.jl
 ```
 
-To repeat the experiments, use a separate output directory to preserve the archive. The full campaign takes many hours. The GPU stages require CUDA.
+To repeat the experiments, first extract `data.zip` as above. Use a separate output directory to preserve the archive. The full campaign takes many hours. The GPU stages require CUDA.
 
 ```sh
 export GPR_DATA="$PWD/fresh"
@@ -34,9 +34,11 @@ julia +1.13.5 --startup-file=no --threads=1,4 --project=scripts/data_generation/
 bash scripts/data_generation/run_3d.sh
 export GPR_BENCH_REPEATS=5 GPR_BENCH_CPUS=0,1,2,3,4
 bash scripts/data_generation/run_benchmarks.sh
+# The current benchmarks cannot regenerate the timings for Enzyme 0.13.129.
+cp -R data/bench/archive "$GPR_DATA/bench/"
 ```
 
-To reuse the archived comparison, run `cp -R data/previous "$GPR_DATA/"` once in the new directory and skip the subshell below. To repeat the comparison, use the current benchmark scripts and a separate checkout of `3dc07fc`. The subshell keeps the earlier package settings local to this comparison.
+Reuse the archived 3D comparison only when the CPU model and the Julia and Enzyme versions match the new timings. In that case, run `cp -R data/previous "$GPR_DATA/"` from `paper/` and skip the subshell below. To repeat the comparison, use the current benchmark scripts and a separate checkout of `3dc07fc`. The subshell keeps the earlier package settings local to this comparison.
 
 ```sh
 (
@@ -60,6 +62,15 @@ Choose available logical processors in `GPR_BENCH_CPUS`. The cylinder measuremen
 The loop and 3D benchmarks give
 the fastest and median times and the median of the within-repetition ratios to
 each reference timed in the same process (`paired_over_forward`, `paired_over_hand`).
+For the repeated measurements the paper expresses cost in forward solves.
+It compares two gradients by dividing their unrounded costs. The 2D comparison
+of time steps also uses the hand adjoint as a separate reference. Across runs,
+the fastest wall times can have a different order from the paired costs.
+The 3D table reports the fastest reference calls across processes. To check
+the load for a particular AD row, use its own forward times and
+`other_load_processors`. On the extruded grid the paper compares the
+single-shot times directly.
+
 The window benchmark times one forward solve and both gradients in each repetition.
 It reports the fastest forward solve and the median and range of each gradient's
 ratio to its paired forward solve. The rows record the largest observed load from other processes. Compare paired ratios alongside step counts, record sizes and stored states. Resident memory and wall time can vary between runs. Leave `GPR_BENCH_MAX_OTHER_LOAD` unset to run under the current load. The stage `cylinder_together` runs five measuring processes at once,
@@ -69,6 +80,26 @@ PlotlySupply typesets the mathematics through MathJax. The tables in
 `data.zip` were produced on an Intel Core Ultra 7 265K with an NVIDIA RTX PRO
 4000. Summary tables record run conditions in comments. Maps and iteration
 histories can share the conditions of their corresponding summary.
+
+To run all Julia checks from `paper/`, extract the archive and instantiate
+the solver and plotting environments as above. Run each test in a new
+process. The figure tests use the plotting environment. The checks read
+the selected tables and write test outputs in temporary directories.
+
+```sh
+(
+    set -e
+    export GPR_DATA="$PWD/data"
+    unset GPR_SMOKE GPR_MAX_ITER
+    for test in scripts/tests/*.jl; do
+        case "${test##*/}" in
+            test_noise_reference.jl|test_primary_profiles.jl|test_target_outlines.jl) envdir=scripts/plotting ;;
+            *) envdir=.. ;;
+        esac
+        julia +1.13.5 --startup-file=no --threads=1,4 --project="$envdir" "$test"
+    done
+)
+```
 
 Run these examples from the repository root to reproduce the three checks in `benchmarks/results/`. Save the output in a separate directory to preserve the archive.
 
@@ -87,4 +118,18 @@ gives receiver traces that are bitwise identical to those of that commit
 (Float64 on the processor, one and four threads, a 900 MHz Ricker source),
 so the agreement still holds for the current code.
 
-The `joint` group in `run_3d.sh` uses the GPU for the field solves and one default Julia thread for the Enzyme derivatives of the Debye properties at the boundary. It supplies the primary clean, noisy and fixed-pole results, including the fitted model and the history of the free fit. The numerical macros require those files. The `width` column of the object histories measures the transition width in x cells. The history records the training loss at each stage. The profiles also report losses recomputed on the CPU. The asymmetric scene and the `properties` and `properties_noisy` jobs of `exp_crosstalk.jl` provide additional checks.
+The `joint` group in `run_3d.sh` uses the GPU for the field solves and one default Julia thread for the Enzyme derivatives of the Debye properties at the boundary. It supplies the primary clean, noisy and fixed-pole results, including the fitted model and the history of the free fit. The numerical macros require those files. After regenerating a scene, rerun its CPU check before combining scores. Each replay records the identity of its inputs. Recheck older scenes too if the saved replay lacks an input hash. The `width` column of the object histories measures the transition width in x cells. The history records the training loss at each stage. The profiles also report losses recomputed on the CPU. The asymmetric scene and the `properties` and `properties_noisy` jobs of `exp_crosstalk.jl` provide additional checks.
+
+For the two scenes produced by the `joint` stage, run the following from
+`paper/` with `GPR_DATA` pointing to a fresh campaign. Keep the replay
+outputs separate from the extracted article archive.
+
+```sh
+(
+    set -e
+    dir="${GPR_DATA:?set GPR_DATA to the fresh campaign}/dispersive_joint"
+    for step in primary asymmetric aggregate; do
+        julia +1.13.5 --startup-file=no --threads=1,4 --project=.. ../examples/verify_dispersive_joint.jl "$dir" "$step"
+    done
+)
+```
