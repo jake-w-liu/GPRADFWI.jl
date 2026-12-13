@@ -345,7 +345,7 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
     return (; misfit,gradient,stats)
 end
 
-# Largest memory of one Enzyme shot: the states held, the working state and its shadow,
+# Workspace of one Enzyme shot: the states held, the working state and its shadow,
 # the arrays of `_ad3_shadow_bytes`, and the record of one block.
 _ad3_shot_bytes(stats,shadow_bytes) =
     Base.checked_add(Base.checked_mul(stats.checkpoints + 2,stats.state_bytes),shadow_bytes,stats.record_bytes)
@@ -360,6 +360,16 @@ function _ad3_shot_bytes(nt,block,segment,state_bytes,record_step_bytes,shadow_b
     held = cld(nblocks,per)-1 + per-1
     return Base.checked_add(Base.checked_mul(held + 2,state_bytes),shadow_bytes,
                             Base.checked_mul(record_step_bytes,span))
+end
+
+# Allow for a full block of receiver residuals on the Enzyme tape and for
+# every returned gradient channel. The survey already owns the observations.
+function _ad3_batch_bytes(nt,block,segment,state_bytes,record_step_bytes,shadow_bytes,nrx,ncells,nfit)
+    workspace = _ad3_shot_bytes(nt,block,segment,state_bytes,record_step_bytes,shadow_bytes)
+    samples = Base.checked_mul(min(block,nt),nrx)
+    channels = Base.checked_mul(2,Base.checked_add(1,nfit))
+    values = Base.checked_add(samples,Base.checked_mul(channels,ncells))
+    return Base.checked_add(workspace,Base.checked_mul(sizeof(Float64),values))
 end
 
 # Shadows and constant copies of the differentiated coefficients (ca, cb and one cp per

@@ -2,6 +2,17 @@ using Test, LinearAlgebra, GPRADFWI
 
 include("test_ad_schedule_doc.jl")
 
+@testset "3D Enzyme batch memory" begin
+    estimate = GPRADFWI._ad3_batch_bytes
+    # A dense survey with a single active cell, and a block longer than the shot.
+    @test estimate(800,900,nothing,100,72,400,2646,1,0) ==
+          2*100 + 400 + 800*72 + 800*2646*8 + 2*8
+    # Two levels, four blocks in two segments, with a partial final block.
+    @test estimate(11,3,6,100,120,400,7,5,2) ==
+          4*100 + 400 + 3*120 + 3*7*8 + 5*6*8
+    @test_throws OverflowError estimate(2,2,nothing,100,72,400,typemax(Int),1,0)
+end
+
 @testset "3D checkpointed Enzyme gradients" begin
     grid = YeeGrid3D(13,11,10; spacing=(0.012,0.009,0.010),npml=(2,2,1))
     dims = size(grid)

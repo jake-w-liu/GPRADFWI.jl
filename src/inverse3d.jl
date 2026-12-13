@@ -1162,10 +1162,12 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
         end
         # Enzyme also specializes the source update on its coefficient activity.
         shot_variant(k) = (isnothing(seed_cache[k]),_ad3_source_active(ad_window,plans[k].src))
-        shot_memory(k)=_ad3_shot_bytes(length(plans[k].density),
-                                       _ad3_schedule(length(plans[k].density),block_size,segment_size,ad_state_bytes[],
-                                                     ad_record_bytes)...,ad_state_bytes[],ad_record_bytes,
-                                       ad_shadow_bytes)
+        function shot_memory(k)
+            nt=length(plans[k].density)
+            block,segment=_ad3_schedule(nt,block_size,segment_size,ad_state_bytes[],ad_record_bytes)
+            return _ad3_batch_bytes(nt,block,segment,ad_state_bytes[],ad_record_bytes,ad_shadow_bytes,
+                                    length(plans[k].points),length(cells),length(strengths))
+        end
         enzyme_out = use_enzyme ? _concurrent_enzyme_shots(enzyme_shot,findall(!iszero,shot_weights),ns;
                                                            variant=shot_variant,bytes=shot_memory,
                                                            compiled=compiled_variants) : nothing
