@@ -105,11 +105,11 @@ The traces and the gradient count against `keep_forward_bytes`; with
 `keep_forward_bytes=0` every objective evaluation solves the forward problems.
 Neither choice changes the iterates.
 """
-function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
-                           observations::AbstractVector{Matrix{Float64}},
-                           waveforms::AbstractVector{Vector{Float64}},
-                           eps_init::Matrix{Float64}, medium::MultiPoleDebyeMedium,
-                           sigma::Matrix{Float64}, mask::BitMatrix;
+function run_fwi_multipole(input_configs::AbstractVector{FDTDConfig},
+                           input_observations::AbstractVector{Matrix{Float64}},
+                           input_waveforms::AbstractVector{Vector{Float64}},
+                           input_eps_init::Matrix{Float64}, input_medium::MultiPoleDebyeMedium,
+                           input_sigma::Matrix{Float64}, input_mask::BitMatrix;
                            lower_bound::Float64=1.0, upper_bound::Float64=25.0,
                            lambda::Float64=0.0, max_iter::Int=30,
                            verbose::Bool=true, callback=nothing,
@@ -117,7 +117,13 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
                            gradient_backend::Symbol=isnothing(backend) ? :checkpointed : :adjoint,
                            block_size::Union{Nothing,Int}=nothing,
                            keep_forward_bytes::Integer=4 * 2^30)
-    Base.require_one_based_indexing(configs, observations, waveforms)
+    Base.require_one_based_indexing(input_configs, input_observations, input_waveforms)
+    configs, observations, waveforms =
+        _inversion_survey(callback, input_configs, input_observations, input_waveforms)
+    maps = (input_eps_init, input_sigma, input_mask)
+    eps_init, sigma, mask = isnothing(callback) ? maps : map(copy, maps)
+    medium = isnothing(callback) ? input_medium :
+             MultiPoleDebyeMedium(copy(input_medium.deps), copy(input_medium.tau))
     isempty(configs) && throw(ArgumentError("at least one source is required"))
     length(observations) == length(waveforms) == length(configs) ||
         throw(DimensionMismatch("each source needs one observed gather and one waveform"))

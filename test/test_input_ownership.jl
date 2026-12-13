@@ -30,3 +30,52 @@
                                            gradient_backend=:adjoint, verbose=false, bad...)
     end
 end
+
+@testset "2D callbacks can reuse the input survey after the initial evaluation" begin
+    shots = [create_config(nx=12, ny=10, dx=.01, nt=12, fc=500e6, npml=1,
+                           src_ix=i, src_iy=4, rx_iy=4, rx_ix_list=[4, 7]) for i in (4, 7)]
+    waves = [[.001; zeros(11)] for _ in shots]
+    mask = falses(12,10)
+    mask[4:5,4] .= true
+    e, d, t, s = map(v -> fill(v, size(mask)), (4., 1.2, .2e-9, .003))
+    truth = copy(e)
+    truth[mask] .= 5.
+    function solve(multi, reuse, bytes)
+        c, w, m = deepcopy(shots), copy.(waves), copy(mask)
+        initial = copy(e)
+        medium = MultiPoleDebyeMedium(cat(d,d; dims=3), cat(t,2t; dims=3))
+        physics = multi ? (medium,) : (copy(d),t)
+        obs = run_forward_survey(c, w, truth, physics..., s)
+        function reset(state)
+            state.iteration == 0 || return
+            fill!(state.params, NaN)
+            c[1] = c[2]
+            c[2].rx_ix[1] = 5
+            w[1] .= 0.
+            obs[2] .= 0.
+            initial[7,4] = 9.
+            (multi ? medium.deps : physics[1]) .= 0.
+            m[4,4], m[6,4] = false, true
+        end
+        kw = (;max_iter=2, verbose=false, keep_forward_bytes=bytes, callback=reuse ? reset : nothing)
+        if multi
+            return run_fwi_multipole(c,obs,w,initial,medium,s,m;kw...)
+        end
+        return run_fwi_multisource(c,obs,w,initial,physics...,s,m;gradient_backend=:adjoint,kw...)
+    end
+    for multi in (false,true), budget in (0,2^20)
+        control = solve(multi,false,budget)
+        changed = solve(multi,true,budget)
+        @test control.n_iter > 0
+        @test changed.loss_history == control.loss_history
+        @test changed.grad_norm_history == control.grad_norm_history
+        @test changed.eps_inf_est == control.eps_inf_est
+        @test multi ? changed.medium.deps == control.medium.deps : changed.deps_est == control.deps_est
+    end
+    # A termination callback alone can also reuse the initial maps.
+    final = run_fwi(first(shots),zeros(12,2),zeros(12),e,d,t,s,mask;
+                    max_iter=0,verbose=false,gradient_backend=:adjoint,
+                    on_stop=why -> (e[7,4]=8.; d[7,4]=0.))
+    @test final.eps_inf_est[7,4] == 4.
+    @test final.deps_est[7,4] == 1.2
+end

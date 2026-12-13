@@ -410,6 +410,13 @@ function _sum_shot_gradients!(f::F, total, n) where {F}
     return total
 end
 
+# A callback may reuse its survey for a later solve. Keep the receiver lists
+# as well as the outer shot vectors independent of that storage.
+function _inversion_survey(callback, configs, observations, waves)
+    isnothing(callback) && return configs, observations, waves
+    return map(deepcopy, configs), map(copy, observations), map(copy, waves)
+end
+
 """
     run_fwi_multisource(configs, obs_datas, src_waveforms, eps_inf_init,
                         deps_map, tau_map, sigma_init, param_mask;
@@ -496,7 +503,9 @@ threads.
 - `lambda_damp`: permittivity damping toward the initial model
 - `lambda_damp_sigma`: conductivity damping; `-1.0` uses `lambda_damp`
 - `callback`: optional function called at iteration 0 and after every accepted
-  step with a named tuple of the current parameters and diagnostics
+  step with a named tuple of the current parameters and diagnostics.
+  With a callback the solver copies the acquisition, material and mask once
+  so that the caller can reuse them without changing later evaluations.
 - `on_stop`: optional function called once after optimization with
   `:iteration_limit`, `:projected_gradient` or `:line_search`, indicating which
   condition ended the iteration.
@@ -504,14 +513,14 @@ threads.
 # Returns
 - `FWIResult`: the final accepted model and its iteration histories
 """
-function run_fwi_multisource(configs::Vector{FDTDConfig},
-                              obs_datas::Vector{Matrix{Float64}},
-                              src_waveforms::Vector{Vector{Float64}},
-                              eps_inf_init::Matrix{Float64},
-                              deps_map::Matrix{Float64},
-                              tau_map::Matrix{Float64},
-                              sigma_init::Matrix{Float64},
-                              param_mask::BitMatrix;
+function run_fwi_multisource(input_configs::Vector{FDTDConfig},
+                              input_obs_datas::Vector{Matrix{Float64}},
+                              input_src_waveforms::Vector{Vector{Float64}},
+                              input_eps_inf_init::Matrix{Float64},
+                              input_deps_map::Matrix{Float64},
+                              input_tau_map::Matrix{Float64},
+                              input_sigma_init::Matrix{Float64},
+                              input_param_mask::BitMatrix;
                               max_iter::Int = 50,
                               param_type::Symbol = :eps_inf,
                               use_ad::Bool = true,
@@ -534,6 +543,11 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
                               eps_scale::Float64 = 1.0,
                               sigma_scale::Float64 = 1.0,
                               on_stop=nothing, callback::Union{Nothing,Function} = nothing)
+    configs, obs_datas, src_waveforms =
+        _inversion_survey(callback, input_configs, input_obs_datas, input_src_waveforms)
+    maps = (input_eps_inf_init, input_deps_map, input_tau_map, input_sigma_init, input_param_mask)
+    eps_inf_init, deps_map, tau_map, sigma_init, param_mask =
+        isnothing(callback) ? maps : map(copy, maps)
     gradient_backend in (:enzyme, :checkpointed, :adjoint, :finite_difference) ||
         throw(ArgumentError("unknown gradient backend: $gradient_backend"))
     isnothing(backend) || gradient_backend in (:adjoint, :finite_difference) ||
@@ -849,10 +863,14 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
         return g
     end
 
+    # Finish reading the caller's maps before notifying the caller of termination.
+    reason = Ref{Symbol}()
     fit = _projected_lbfgs(objective_terms, multi_gradient, x0, lb_vec, ub_vec;
-                           max_iter, verbose, callback, on_stop, scale)
+                           max_iter, verbose, callback, on_stop=r -> (reason[] = r), scale)
     eps_est, sigma_est = _unpack_material_maps(fit.x, eps_inf_init, sigma_init, param_mask, param_type)
-    return FWIResult(eps_est, copy(deps_map), sigma_est, fit.loss_history, fit.grad_norm_history,
+    deps_est = copy(deps_map)
+    isnothing(on_stop) || on_stop(reason[])
+    return FWIResult(eps_est, deps_est, sigma_est, fit.loss_history, fit.grad_norm_history,
                      fit.loss_data_history, fit.loss_reg_eps_history, fit.loss_reg_sigma_history,
                      fit.step_alpha_history, fit.line_search_backtracks, length(fit.loss_history)-1)
 end
