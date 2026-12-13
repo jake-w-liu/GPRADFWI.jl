@@ -301,3 +301,34 @@ end
     fit = run_fwi(c,data,w,e,z,z,z,mask;gradient_backend=:enzyme,max_iter=0,verbose=false)
     @test only(fit.grad_norm_history) ≈ abs(expected) rtol=2e-13
 end
+
+@testset "A late pulse in the unit-seed range preserves the first arrival" begin
+    distance = 103
+    c = create_config(nx=distance+5,ny=5,dx=.005,fc=500e6,npml=0,nt=distance+1,
+                      src_ix=3,src_iy=3,rx_iy=3,rx_ix_list=[3,3+distance])
+    e = fill(16.,c.nx,c.ny)
+    d,t,s = zero(e),zero(e),zero(e)
+    mask = falses(size(e))
+    mask[3+distance,3] = true
+    d[mask] .= 1.25
+    t[mask] .= .2e-9
+    w = zeros(c.nt)
+    w[1] = 0x1p-15
+    # The final pulse cannot reach the selected receiver. Differentiate
+    # its first arrival through the final electric denominator alone.
+    h, D, area = big(c.dt), 16big(eps0), big(c.dx)^2
+    H = big(.2e-9) + h/2
+    B = D + big(eps0)*1.25h/H
+    E = h*w[1]/(B*area) * (h^2/(D*big(mu0)*area))^distance
+    expected = Float64(E^2*big(eps0)*1.25h/(B*H^2))
+    @test expected > floatmin(Float64)
+    scratch = Any[]
+    for block_size in (15,c.nt), peak in (0x1p257,0x1p320,0x1p450,0x1p256)
+        w[end] = peak
+        r = debye_gradient(c,zeros(c.nt,2),w,e,d,t,s,mask;block_size,scratch)
+        # Allow accumulated rounding along the 103-cell path.
+        @test only(r.gradient.tau) ≈ expected rtol=3e-13
+        replay = r.schedule.replayed_steps
+        @test r.stats.replayed_steps == (peak > 0x1p256 ? c.nt + 2replay : replay)
+    end
+end

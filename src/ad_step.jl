@@ -898,10 +898,11 @@ _ad_components(g::NamedTuple) = values(g)
 function _scaled_ad_gradient(evaluate::F, waveform, schedule) where F
     gradient, blocks = evaluate(false)
     stats = blocks.stats
-    # Propagation can attenuate even an ordinary drive. Test the recovered
-    # derivatives, including zeros. The 2^-450 drive margin squared is
+    # The unit seed can also lose a small coefficient derivative before
+    # the material pullback amplifies it. Include zeros in both checks.
+    # The 2^-450 drive margin squared is
     # 2^-900 in the seeded gradient, or 2^-772 after undoing the 2^-128 seed.
-    if blocks.shift < 0 && any(g -> any(x -> abs(x) < 0x1p-772, g), _ad_components(gradient))
+    if blocks.shift <= 0 && any(g -> any(x -> abs(x) < 0x1p-772, g), _ad_components(gradient))
         sensitive, extra = evaluate(true)
         for (dst, src) in zip(_ad_components(gradient), _ad_components(sensitive))
             @. dst = ifelse(isfinite(src), src, dst)

@@ -136,8 +136,8 @@ number of repeated forward steps. For a source with peak amplitude at most
 The final gradient is in the original units.
 A source above `2^450`, or one with nonzero
 magnitudes below `2^-450` and above `2^256`, can incur up to one extra
-sweep to choose the reverse seed scale. If this scale risks losing a much
-weaker pulse, the solver evaluates the gradient again with a larger seed.
+sweep to choose the reverse seed scale. If a unit or reduced seed risks
+losing a weak derivative, the solver evaluates the gradient again with a larger seed.
 The repeated steps include this second evaluation and its block replays.
 
 Only the coefficients of the window, the bounding box of the selected cells, are
