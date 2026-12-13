@@ -480,9 +480,9 @@ end
 
 Predict a vector of receiver gathers in input shot order. Each gather has
 one row per time step and one column per receiver, including repeated channels.
-With a kernel backend, compatible shots share uploaded coefficients and
-workspaces and at most `batch_size` fields are live together. The native
-CPU method propagates shots sequentially in Float64. Device fields may be
+Shots on the same grid and time axis with identical CPML settings share
+coefficients and workspaces. The native CPU method propagates shots sequentially
+in Float64. A kernel backend propagates up to `batch_size` shots at once in
 Float32 or Float64. The default uses Float64 when the backend supports it,
 and Float32 otherwise. Returned host gathers use Float64 for either precision.
 """
@@ -507,7 +507,7 @@ function _forward_survey(configs, waves, eps_inf, physics, sigma, forward, deps,
     if isnothing(backend)
         batch_size == 1 && precision === Float64 ||
             throw(ArgumentError("batched or Float32 propagation requires a kernel backend"))
-        return [forward(configs[k],eps_inf,physics...,sigma,waves[k]) for k in eachindex(configs)]
+        length(configs) == 1 && return [forward(first(configs),eps_inf,physics...,sigma,first(waves))]
     end
     for k in eachindex(configs)
         _validate_forward_inputs(configs[k],eps_inf,deps,tau,sigma,waves[k])
@@ -516,8 +516,29 @@ function _forward_survey(configs, waves, eps_inf, physics, sigma, forward, deps,
     for ids in _device_shot_groups(configs)
         k = first(ids)
         dc = _device_coefficients(configs[k], eps_inf, physics..., sigma, waves[k])
-        _device_group(backend,configs,nothing,waves,ids,dc,nothing,:eps_inf,
-                      batch_size,precision,gathers)
+        if isnothing(backend)
+            _native_gathers!(gathers, configs, waves, ids, dc)
+        else
+            _device_group(backend,configs,nothing,waves,ids,dc,nothing,:eps_inf,
+                          batch_size,precision,gathers)
+        end
+    end
+    return gathers
+end
+
+function _native_gathers!(gathers, configs, waves, ids, dc)
+    c = configs[first(ids)]
+    np = size(dc.cp, 3)
+    shape = dc isa DebyeCoeffs ? (c.nx, c.ny) : (c.nx, c.ny, np)
+    state, profiles = _wave_workspace(c, shape)
+    for k in ids
+        k == first(ids) || foreach(a -> fill!(a, 0.0), state)
+        gathers[k] = if dc isa DebyeCoeffs
+            _flush_subnormals(_forward_traces, configs[k], dc, waves[k], state, profiles)
+        else
+            _flush_subnormals(_multipole_traces, configs[k], waves[k], state, profiles, dc,
+                              np == 2 ? Val(2) : np)
+        end
     end
     return gathers
 end

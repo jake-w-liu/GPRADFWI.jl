@@ -37,6 +37,13 @@ function test_device_survey(backend; precisions=(Float64, Float32))
                    run_forward_multipole!(configs[k],eps_bg,medium,sigma,waves[k]) :
                    run_forward!(configs[k],eps_bg,deps,tau,sigma,waves[k]) for k in eachindex(configs)]
             @test run_forward_survey(configs,waves,eps_bg,physics...,sigma) == raw
+            silent = copy(waves)
+            silent[end] = zeros(configs[end].nt)
+            clean = run_forward_survey(configs,silent,eps_bg,physics...,sigma)
+            @test clean[1:end-1] == raw[1:end-1]
+            @test iszero(clean[end])
+            silent[end][1] = NaN
+            @test_throws ArgumentError run_forward_survey(configs,silent,eps_bg,physics...,sigma)
             @test_throws DimensionMismatch run_forward_survey(configs,waves[1:end-1],eps_bg,physics...,sigma;backend)
             @test_throws ArgumentError run_forward_survey(configs,waves,eps_bg,physics...,sigma;backend,batch_size=0)
             observations = map(eachindex(configs)) do j
