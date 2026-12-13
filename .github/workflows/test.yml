@@ -14,15 +14,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: julia-actions/setup-julia@v2
         with:
-          version: '1.13'
+          version: '1.13.5'
       - uses: julia-actions/cache@v2
-      - run: julia --startup-file=no --project=. -e "using Pkg; Pkg.instantiate(); Pkg.test()"
-      - run: julia --startup-file=no --project=. examples/experiments.jl
+      - run: julia --startup-file=no --threads=1,4 --project=. -e "using Pkg; Pkg.instantiate(); Pkg.test()"
+      - run: julia --startup-file=no --threads=1,4 --project=. examples/experiments.jl
       - name: Build the README examples and public API reference
         if: runner.os == 'Linux'
         env:
           DOCUMENTER_DEPLOY: 'false'
-        run: julia --startup-file=no --project=docs docs/make.jl
+        run: julia --startup-file=no --threads=1,4 --project=docs docs/make.jl
       - name: Replay the published conductivity fits and profiles
         if: runner.os == 'Linux'
         shell: bash
@@ -30,7 +30,7 @@ jobs:
           replay="$RUNNER_TEMP/dispersive-joint"
           mkdir -p "$replay"
           unzip -q benchmarks/results/dispersive_joint_models.zip -d "$replay"
-          julia --startup-file=no --project=. examples/verify_dispersive_joint.jl "$replay"
+          julia --startup-file=no --threads=1,4 --project=. examples/verify_dispersive_joint.jl "$replay"
           diff benchmarks/results/dispersive_joint_acquisition.csv "$replay/dispersive_joint_acquisition.csv"
           diff benchmarks/results/dispersive_joint_profiles.csv "$replay/dispersive_joint_profiles.csv"
           # Every column but the three relative misfits that the replay recomputes
@@ -45,10 +45,10 @@ jobs:
           mkdir -p "$replay"
           unzip -q benchmarks/results/inversion3d_models.zip -d "$replay"
           diff benchmarks/results/inversion3d.csv "$replay/inversion3d.csv"
-          julia --startup-file=no --threads=2 --project=. examples/run_inversion3d.jl "$replay" cpu replay
+          julia --startup-file=no --threads=1,2 --project=. examples/run_inversion3d.jl "$replay" cpu replay
       - name: Test Float32 kernels when the macOS runner exposes a Metal device
         if: runner.os == 'macOS'
-        shell: julia --startup-file=no {0}
+        shell: julia --startup-file=no --threads=1,4 {0}
         run: |
           using Pkg
           Pkg.activate(; temp=true)
