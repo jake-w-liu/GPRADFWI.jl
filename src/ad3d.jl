@@ -149,11 +149,12 @@ function ad_gradient3d(grid::YeeGrid3D, model::DebyeModel3D, source::YeePoint3D,
                        block_size::Union{Nothing,Integer}=nothing,
                        segment_size::Union{Nothing,Integer}=nothing)
     npoles = length(model.strengths)
-    window = _ad3_window(grid,_r3_mask_cells(grid,mask))
+    cells = _r3_mask_cells(grid,mask)
+    window = _ad3_window(grid,cells)
     block,segment = _ad3_schedule(length(waveform),block_size,segment_size,_ad3_state_bytes(grid,npoles),
                                   _ad3_record_step_bytes(window,npoles,pole_gradients))
     return _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,pole_gradients,
-                         block,nothing,1.,0.;segment_size=segment)
+                         block,nothing,1.,0.;segment_size=segment,cells,window)
 end
 
 # Block and segment lengths of the reverse sweep. The reverse sweep keeps the
@@ -212,21 +213,29 @@ end
 # `prepared` shares the voxel coefficients of one model between its shots.
 function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,pole_gradients,
                        block_size,seeds,weight,survey_loss; segment_size=nothing,workspace=nothing,
-                       prepared=nothing)
+                       prepared=nothing,cells=_r3_mask_cells(grid,mask),window=_ad3_window(grid,cells))
+    src, points = _r3_inputs(grid,source,receivers,waveform,observations)
+    ctx = isnothing(prepared) ? _yee3_prepare(grid,model,nothing,Float64) : prepared
+    current = _yee3_density(waveform,prod(grid.spacing),Float64)
+    observed = convert(Matrix{Float64},observations)
+    rx = _ad3_receivers(ctx.g.n,points)
+    return _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gradients,
+                      block_size,seeds,weight,survey_loss;segment_size,workspace)
+end
+
+# Survey plans own the samples and source densities. The forward and reverse
+# passes must read the same values throughout the inversion.
+function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gradients,
+                    block_size,seeds,weight,survey_loss;segment_size=nothing,workspace=nothing)
     block_size > 0 || throw(ArgumentError("block_size must be positive"))
     isnothing(segment_size) || (segment_size > 0 && segment_size % block_size == 0) ||
         throw(ArgumentError("segment_size must be a positive multiple of block_size"))
-    cells = _r3_mask_cells(grid,mask)
-    src, points = _r3_inputs(grid,source,receivers,waveform,observations)
-    ctx = isnothing(prepared) ? _yee3_prepare(grid,model,nothing,Float64) : prepared
     npoles = length(model.strengths)
     if pole_gradients
         for p in 1:npoles, i in cells
             _r3_active_pole(model,p,i)
         end
     end
-    current = _yee3_density(waveform,prod(grid.spacing),Float64)
-    observed = Matrix{Float64}(observations)
     # Permittivity and conductivity enter only ca, cb and cp. The pole
     # recurrences stay constant unless strengths and times are differentiated.
     amp = (; ctx.dc.ca,ctx.dc.cb,ctx.dc.cp)
@@ -267,9 +276,7 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
     state_bytes = sum(group -> sum(sizeof,group), state)
     # Only the coefficients of the window, the bounding box of the selected anchors,
     # are differentiated; the record of one block holds what their derivative needs.
-    window = _ad3_window(grid,cells)
     source_activity = Val(_ad3_source_active(window,src))
-    rx = _ad3_receivers(ctx.g.n,points)
     copyto!(fixed.ca,amp.ca); copyto!(fixed.cb,amp.cb); copyto!(fixed.cp,amp.cp)
     pole_gradients && _copy_arrays!(fixed.pol,pol)
     span_record = isnothing(window) ? 0 : 3*window.cells*span

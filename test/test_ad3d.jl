@@ -134,6 +134,18 @@ include("test_ad_schedule_doc.jl")
     end
     @test schedules[1].x == schedules[2].x
     @test schedules[1].n_iter == 2
+    # The line search and Enzyme must both use the inputs captured at entry.
+    wcopy, ocopy = copy(wave), copy(obs)
+    function reuse_inputs(_)
+        fill!(wcopy, NaN)
+        fill!(ocopy, NaN)
+        return nothing
+    end
+    captured = run_fwi3d(grid,model,[source],rx,[wcopy],[ocopy],mask;param_type=:both,
+                         gradient_backend=:enzyme,block_size=3,max_iter=2,verbose=false,callback=reuse_inputs)
+    @test all(isnan,ocopy)
+    @test captured.x == schedules[1].x
+    @test captured.grad_norm_history == schedules[1].grad_norm_history
     @test_throws ArgumentError run_fwi3d(grid,model,[source],rx,[wave],[obs],mask;gradient_backend=:enzyme,
                                          segment_size=12,max_iter=1,verbose=false)
     @test_throws ArgumentError run_fwi3d(grid,model,[source],rx,[wave],[obs],mask;gradient_backend=:enzyme,

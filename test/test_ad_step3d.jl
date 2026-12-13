@@ -103,8 +103,8 @@ end
     end
 
     @testset "Allocations per receiver and step" begin
-        # A gradient allocates 8 bytes per receiver and step on Julia's heap, the copy of
-        # the observations; Enzyme keeps its one value per sample outside Julia's heap.
+        # Dense Float64 observations are borrowed. Enzyme keeps its one value per
+        # sample outside Julia's heap.
         # Read as index tuples through `_yee3_read`, the receivers made Enzyme allocate
         # 56 bytes in all. The differences between 60 and 30 steps and between 41
         # receivers of all six components and one leave only these terms.
@@ -123,7 +123,7 @@ end
             return minimum(@allocated(ad_gradient3d(args...; mask)) for _ in 1:3)
         end
         per_step(nrx) = (bytes(nrx, 60) - bytes(nrx, 30)) / 30
-        @test (per_step(41) - per_step(1)) / 40 < 24
+        @test (per_step(41) - per_step(1)) / 40 < 4
     end
 end
 include("test_window_source.jl")

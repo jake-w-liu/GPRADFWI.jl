@@ -1099,6 +1099,7 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     # Record bytes per step of an Enzyme shot (`ad_step3d.jl`), whose window is that of the
     # selected cells, and the bytes of its shadows, coefficient copies and row buffers.
     ad_window = gradient_backend === :enzyme ? _ad3_window(grid,cells) : nothing
+    ad_receivers = gradient_backend === :enzyme ? [_ad3_receivers(size(grid),p.points) for p in plans] : nothing
     ad_record_bytes = _ad3_record_step_bytes(ad_window,length(initial.strengths),fit_poles)
     ad_shadow_bytes = _ad3_shadow_bytes(grid,length(initial.strengths),fit_poles)
     # Variants of the Enzyme shot already compiled in this inversion (`_concurrent_enzyme_shots`).
@@ -1140,14 +1141,15 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
             iszero(weight) && return nothing
             # A shot of unit weight has no stored seeds and forms its own residuals.
             seeds=seed_cache[k]
-            steps,segment=_ad3_schedule(length(waveforms[k]),block_size,segment_size,ad_state_bytes[],ad_record_bytes)
+            plan=plans[k]
+            steps,segment=_ad3_schedule(length(plan.density),block_size,segment_size,ad_state_bytes[],ad_record_bytes)
             borrowed=@lock ad_lock (isempty(ad_free) ? nothing : pop!(ad_free))
             isnothing(borrowed) && (borrowed=_ad3_workspace(prepared,length(m.strengths);pole_gradients=fit_poles))
             try
-                return _ad3_gradient(grid,m,sources[k],rx[k],waveforms[k],observations[k],mask,fit_poles,steps,
-                                     seeds,isnothing(seeds) ? 1. : weight,
-                                     isnothing(seeds) ? 0. : _half_square(shot_norms[k]);
-                                     segment_size=segment,workspace=borrowed,prepared)
+                return _ad3_sweep(grid,m,prepared,plan.src,ad_receivers[k],plan.density,plan.observed,
+                                  cells,ad_window,fit_poles,steps,seeds,isnothing(seeds) ? 1. : weight,
+                                  isnothing(seeds) ? 0. : _half_square(shot_norms[k]);
+                                  segment_size=segment,workspace=borrowed)
             finally
                 @lock ad_lock push!(ad_free,borrowed)
             end
@@ -1160,8 +1162,8 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
         end
         # Enzyme also specializes the source update on its coefficient activity.
         shot_variant(k) = (isnothing(seed_cache[k]),_ad3_source_active(ad_window,plans[k].src))
-        shot_memory(k)=_ad3_shot_bytes(length(waveforms[k]),
-                                       _ad3_schedule(length(waveforms[k]),block_size,segment_size,ad_state_bytes[],
+        shot_memory(k)=_ad3_shot_bytes(length(plans[k].density),
+                                       _ad3_schedule(length(plans[k].density),block_size,segment_size,ad_state_bytes[],
                                                      ad_record_bytes)...,ad_state_bytes[],ad_record_bytes,
                                        ad_shadow_bytes)
         enzyme_out = use_enzyme ? _concurrent_enzyme_shots(enzyme_shot,findall(!iszero,shot_weights),ns;
