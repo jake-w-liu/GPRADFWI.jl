@@ -228,6 +228,12 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
             end
             campaign(300)
             @test length(noise_runs(dir)) == 60
+            for source in readdir(folder; join=true)
+                write(source, "# Julia 1.13.5, run A\n" * read(source, String))
+            end
+            @test length(noise_runs(dir)) == 60
+            write(path, replace(read(path, String), "run A" => "run B"))
+            @test_throws "noise provenance" noise_runs(dir)
             campaign(1)
             @test_throws "iteration_cap" noise_runs(dir)
         end

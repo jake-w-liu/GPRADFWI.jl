@@ -518,6 +518,14 @@ function noise_runs(root=DATA)
     if !hasproperty(first(runs), :iteration_cap)
         allequal(comment.(files)) && maximum(r.iterations for r in runs) == 300 ||
             error("inconsistent legacy noise provenance or no evidence of the 300-iteration cap")
+    else
+        # Explicit budgets do not establish that all seeds use the same solver.
+        # Retain support for exports with all provenance comments omitted.
+        function seed_note(path)
+            line = open(readline, path)
+            return startswith(line, '#') ? line : nothing
+        end
+        allequal(seed_note.(files)) || error("inconsistent noise provenance across seed files")
     end
     return runs
 end
