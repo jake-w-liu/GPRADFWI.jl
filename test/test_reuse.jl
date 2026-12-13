@@ -89,6 +89,22 @@ include("test_staged_trajectory.jl")
           stored.grad_norm_history == recomputed.grad_norm_history
 end
 
+@testset "2D record capacity across unequal shots" begin
+    for (npoles, properties) in ((1,false), (2,false), (1,true))
+        scratch = Any[]
+        function resize_shots()
+            bytes = 0
+            for n in (15000,11000,15000)
+                record = GPRADFWI._reuse_record!(scratch,1,n,npoles,properties)
+                bytes += sum(sizeof,record)
+            end
+            return bytes
+        end
+        @test resize_shots() == 8*(2+npoles+properties)*41000
+        @test warmed_bytes(resize_shots) == 0
+    end
+end
+
 @testset "Reused 2D block scratch" begin
     nx,ny = 30,26
     shots = [create_config(;nx,ny,dx=0.01,fc=600e6,npml=4,src_ix=sx,src_iy=7,rx_iy=7,

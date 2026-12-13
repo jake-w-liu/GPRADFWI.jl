@@ -764,7 +764,11 @@ function _reuse_record!(scratch, k, n, npoles=1, poles=false)
     isnothing(scratch) && return make()
     k > length(scratch) && push!(scratch, nothing)
     kept = scratch[k]
-    if !(kept isa typeof(like) && map(length, values(kept)) == sizes)
+    if kept isa typeof(like)
+        # A shorter shot needs fewer entries. Keep the backing storage for
+        # the next long shot, but report the payload of this block only.
+        foreach(resize!, values(kept), sizes)
+    else
         kept = scratch[k] = make()
     end
     return kept::typeof(like)
