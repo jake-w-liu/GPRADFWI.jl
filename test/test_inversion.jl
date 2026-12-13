@@ -783,6 +783,28 @@ end
     @test scaled3.loss_history == reference3.loss_history .* 2.0^40
 end
 
+@testset "Monolithic gradient norm and first step at a tiny amplitude" begin
+    c = create_config(nx=7,ny=7,npml=2,dx=.01,fc=500e6,nt=1,src_ix=3,src_iy=3,
+                      rx_iy=3,rx_ix_list=[3])
+    e, d, t, s = map(v -> fill(v,7,7), (4., .7, 3c.dt, .005))
+    mask = falses(size(e))
+    mask[3,3] = true
+    # At the collocated receiver, E is inversely proportional to D. The
+    # first displacement for the half-square loss is L / |g| = D / (2eps0).
+    h = big(c.dt)
+    D = big(eps0)*(4 + big(d[1])*h/(big(t[1])+h/2)) + big(s[1])*h/2
+    a = 0x1p-280
+    E = h*a/(big(c.dx)*big(c.dy)*D)
+    expected = Float64(E^2 * eps0 / D)
+    r = run_fwi(c,zeros(1,1),[a],e,d,t,s,mask; max_iter=1,
+                gradient_backend=:enzyme,verbose=false)
+    # The norm fits in Float64 but its square is subnormal. Allow rounding
+    # in the forward field, the reverse sweep and the first trial.
+    @test first(r.grad_norm_history) ≈ expected rtol=2e-14
+    @test r.n_iter == 1
+    @test only(r.eps_inf_est[mask]) ≈ Float64(4 + D/(2eps0)) rtol=2e-14
+end
+
 @testset "Uniform coordinate units cannot erase a representable descent step" begin
     # The sole sample is proportional to 1/eps_inf. The target is 6 and
     # the linear prediction of zero loss moves 4 to 4 + 2/3.

@@ -38,6 +38,16 @@ end
     return isfinite(twice) ? twice*difference : 2*(weight*difference)
 end
 
+# For short vectors, norm can sum unscaled squares when the largest
+# square is nonzero but subnormal. Use that estimate only as a scale.
+function _gradient_norm(g)
+    n = norm(g)
+    if 0 < n < sqrt(floatmin(Float64))
+        return n * sqrt(sum(v -> abs2(v/n), g))
+    end
+    return n
+end
+
 # Bounds, callbacks and regularizers use physical parameters. The two-loop
 # recursion operates in coordinates y = x ./ scale.
 function _projected_lbfgs(terms, gradient, x0, lower, upper;
@@ -62,7 +72,7 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
     # The iterate is passed in: capturing the reassigned `x`, `f` and `g`
     # would box them and leave every later vector operation untyped.
     function record(x, f, g, iteration, alpha, backtracks)
-        gnorm = norm(g)
+        gnorm = _gradient_norm(g)
         push!(history.loss_history, f.total)
         push!(history.loss_data_history, f.data)
         push!(history.loss_reg_eps_history, f.reg_eps)
@@ -147,7 +157,7 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
         # multiplied by a constant, so data and waveforms in other units give the
         # same iterates. It is formed from the norm, whose square can overflow. An
         # objective without that bound keeps the unit step.
-        qnorm = norm(q)
+        qnorm = _gradient_norm(q)
         polyak = (f.total / qnorm) / qnorm
         alpha = isempty(rho) && !isfinite(last_gamma) && isfinite(polyak) && polyak > 0 ? polyak : 1.0
         backtracks = 0
@@ -162,7 +172,7 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
                 # One unit in scaled coordinates along the steepest descent, which does
                 # not depend on the scale of the objective either; small-amplitude data
                 # can give an L-BFGS step below the resolution of x.
-                gradient_norm = norm(scaled_g)
+                gradient_norm = _gradient_norm(scaled_g)
                 alpha = inv(gradient_norm)
                 if !(isfinite(alpha) && all(isfinite, direction)) ||
                    (all(iszero, direction) && gradient_norm > 0)
