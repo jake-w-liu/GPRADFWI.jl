@@ -730,7 +730,8 @@ function run_fwi_multisource(input_configs::Vector{FDTDConfig},
         end
     end
     function hand_trial(x)
-        eps_inf, sigma = _unpack_material_maps(x, eps_inf_init, sigma_init, param_mask, param_type)
+        eps_inf, sigma = _unpack_material_maps(x, eps_inf_init, sigma_init, param_mask, param_type;
+                                               borrow_fixed=true)
         common = hand_cache.shared ? _forward_coefficients(hand_cache.configs[1], eps_inf, deps_map, tau_map, sigma) : nothing
         function propagate(k, record)
             # Use the configuration that sized this workspace, even when a

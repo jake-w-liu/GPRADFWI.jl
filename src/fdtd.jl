@@ -625,7 +625,7 @@ end
 
 function _native_survey_misfit(forward, x, configs, observations, waves, eps_bg, physics,
                               sigma_bg, mask, kind)
-    eps_inf, sigma = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind)
+    eps_inf, sigma = _unpack_material_maps(x, eps_bg, sigma_bg, mask, kind; borrow_fixed=true)
     n = length(configs)
     key = _device_grid_key(first(configs))
     losses = if n > 1 && all(c -> _device_grid_key(c) == key, configs)

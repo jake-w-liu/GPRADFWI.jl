@@ -739,3 +739,26 @@ end
         cs[3] = c
     end
 end
+
+@testset "Native 2D trials copy only the maps they update" begin
+    c = create_config(nx=96,ny=84,dx=.01,fc=500e6,npml=4,nt=3,
+                      src_ix=21,src_iy=21,rx_iy=21,rx_ix_list=[21,22])
+    configs, data, waves = [c], [zeros(3,2)], [[.001,0.,0.]]
+    e = fill(4.,c.nx,c.ny)
+    z = zero(e)
+    s = fill(.004,size(e))
+    mask = falses(size(e))
+    mask[21,21] = true
+    loss(x,kind) = GPRADFWI._native_survey_misfit(run_forward!,x,configs,data,waves,e,(z,z),s,mask,kind)
+    fit(kind) = run_fwi_multisource(configs,data,waves,e,z,z,s,mask;
+                                     gradient_backend=:adjoint,param_type=kind,max_iter=0,verbose=false)
+    both = [4.,.004]
+    joint = warmed_bytes(() -> loss(both,:both))
+    kept = warmed_bytes(() -> fit(:both))
+    for (kind,x) in ((:eps_inf,[4.]),(:sigma,[.004]))
+        @test loss(x,kind) == loss(both,:both) == only(fit(kind).loss_history)
+        # One selected cell keeps differences in optimizer storage negligible.
+        @test joint - warmed_bytes(() -> loss(x,kind)) >= sizeof(e) ÷ 2
+        @test kept - warmed_bytes(() -> fit(kind)) >= sizeof(e) ÷ 2
+    end
+end
