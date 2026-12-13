@@ -10,6 +10,22 @@ Base.axes(a::_Shifted2DInput{T,N}) where {T,N} = ntuple(k -> 0:size(a,k)-1, N)
 Base.getindex(a::_Shifted2DInput{T,N}, i::Vararg{Int,N}) where {T,N} =
     getindex(a.data, map(k -> k+1, i)...)
 
+@testset "AD of mixed floating and integer receiver samples" begin
+    function check_counts(data,x,expected)
+        f(a) = compute_misfit(reshape(a,:,1),data)
+        r(a) = compute_misfit(data,reshape(a,:,1))
+        @test f(x)==r(x)
+        @test ad_gradient(f,x)==expected
+        @test ad_gradient(r,x)==expected
+    end
+    x=[.2,.1,.5]
+    for T in (Int16,UInt32,Int64,UInt64,Int128,UInt128,BigInt)
+        check_counts(reshape(T[1,1,3],:,1),x,[-.8,-.9,-2.5])
+    end
+    check_counts(fill(typemax(Int64),1,1),[2.0^63],[1.0])
+    check_counts(fill(typemax(UInt64),1,1),[2.0^64],[1.0])
+end
+
 function test_2d_receiver_range()
     @testset "2D receiver loss and source range" begin
         shot(nt) = create_config(nx=7,ny=6,dx=0.01,fc=500e6,npml=1,

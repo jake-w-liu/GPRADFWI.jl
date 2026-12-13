@@ -1,5 +1,7 @@
 # fdtd.jl: 2D TM-mode FDTD forward solver with Debye ADE and CPML
 #
+using Enzyme: EnzymeRules
+
 # Time convention: e^{+iωt}
 # Field components: Ez (z-polarized), Hx, Hy (in-plane)
 #
@@ -511,10 +513,22 @@ end
 end
 @inline _receiver_loss(parts) = parts[1] + parts[2] * 0x1p-128
 
-# Form differences of machine floats in Float64. For higher-precision or
-# integer records, subtract before rounding so nearby large samples survive.
+# All values of these sample types are exactly representable in Float64.
 const _ReceiverFloat = Union{Float16,Float32,Float64}
-@inline _receiver_residual(a::_ReceiverFloat,b::_ReceiverFloat) = Float64(a) - Float64(b)
+const _ReceiverCount = Union{Bool,Int8,UInt8,Int16,UInt16,Int32,UInt32}
+const _ReceiverSample = Union{_ReceiverFloat,_ReceiverCount}
+@inline _receiver_residual(a::_ReceiverSample,b::_ReceiverSample) = Float64(a) - Float64(b)
+
+# Preserve a one-count residual near the limits of wider integer types. Enzyme
+# needs only the derivative in the floating sample, not MPFR's conversion code.
+const _WideCount = Union{Int64,UInt64,Int128,UInt128,BigInt}
+function _wide_residual(x::Float64,n::_WideCount)
+    -2^53 <= n <= 2^53 && return x - Float64(n)
+    return Float64(big(x) - big(n))
+end
+EnzymeRules.@easy_rule(_wide_residual(x::Float64,n::_WideCount), (1.0,@Constant))
+@inline _receiver_residual(a::_ReceiverFloat,b::_WideCount) = _wide_residual(Float64(a),b)
+@inline _receiver_residual(a::_WideCount,b::_ReceiverFloat) = -_wide_residual(Float64(b),a)
 _receiver_residual(a::Real,b::Real) = Float64(big(a) - big(b))
 
 function _accumulate_receiver_loss(parts, synthetic, observed)
