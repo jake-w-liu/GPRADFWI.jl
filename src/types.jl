@@ -129,11 +129,11 @@ end
 # the flushed region; it keeps tiny residuals in a scaled sum for that reason.)
 # The switch is a foreign call, so code that Enzyme differentiates must not
 # contain it.
-@inline function _flush_subnormals(f::F) where {F}
+@inline function _flush_subnormals(f::F,args::Vararg{Any,N}) where {F,N}
     previous = get_zero_subnormals()
     previous || set_zero_subnormals(true)
     try
-        return f()
+        return f(args...)
     finally
         previous || set_zero_subnormals(false)
     end

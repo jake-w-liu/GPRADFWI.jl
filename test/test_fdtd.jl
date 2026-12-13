@@ -1,3 +1,22 @@
+@testset "Differentiate the public forward solve followed by the misfit" begin
+    c = create_config(nx=40, ny=32, nt=150, dx=.01, fc=750e6, npml=5,
+                      src_ix=10, src_iy=9, rx_ix_list=[10,14,18,22], rx_iy=9)
+    d, t, s = map(v -> fill(v,c.nx,c.ny), (1.8,.2e-9,.006))
+    poles = MultiPoleDebyeMedium(cat(d,.45d;dims=3),cat(t,3t;dims=3))
+    wave, data = create_source(c), zeros(c.nt,4)
+    function compare_public(f, args)
+        objective(x) = compute_misfit(f(c,fill(x[1],c.nx,c.ny),args...,s,wave),data)
+        x = [4.]
+        expected = fd_gradient(objective,x)
+        @test !iszero(only(expected))
+        previous = get_zero_subnormals()
+        @test ad_gradient(objective,x) ≈ expected rtol=1e-7
+        @test get_zero_subnormals()==previous
+    end
+    compare_public(run_forward!, (d,t))
+    compare_public(run_forward_multipole!, (poles,))
+end
+
 @testset verbose = true "FDTD Forward Solver" begin
 
     # Helper: create a small test configuration

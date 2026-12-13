@@ -131,7 +131,9 @@ function run_forward!(config::FDTDConfig,
     # CPML initialization revalidates the configuration. As in the checkpointed
     # sweep, build its profiles before enabling the time loop's floating-point mode.
     state, profiles = _wave_workspace(config)
-    return _flush_subnormals(() -> _forward_traces(config, dc, src_waveform, state, profiles))
+    # Keep the constant waveform and the active coefficient maps in separate
+    # arguments when Enzyme differentiates a call to the public solver.
+    return _flush_subnormals(_forward_traces, config, dc, src_waveform, state, profiles)
 end
 
 # `run_forward!` without the switch of the subnormal mode: `forward_misfit`,

@@ -239,8 +239,11 @@ function run_forward_multipole!(config::FDTDConfig,
     dc = init_multipole_coeffs(eps_inf, medium, sigma, config.dt, nx, ny)
     _validate_material_cfl(config, minimum(@view eps_inf[2:nx-1, 2:ny-1]))
     state, profiles = _wave_workspace(config, (nx, ny, npoles))
-    pole_count = npoles == 2 ? Val(2) : npoles
-    return _flush_subnormals(() -> _multipole_traces(config, src_waveform, state, profiles, dc, pole_count))
+    # As in the unflushed path, select the concrete loop before differentiation.
+    if npoles == 2
+        return _flush_subnormals(_multipole_traces, config, src_waveform, state, profiles, dc, Val(2))
+    end
+    return _flush_subnormals(_multipole_traces, config, src_waveform, state, profiles, dc, npoles)
 end
 
 # The time loop of `run_forward_multipole!` without the switch of the subnormal
