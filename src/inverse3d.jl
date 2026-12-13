@@ -461,7 +461,8 @@ end
 # and the arrays that it gathers from are not written during that sweep.
 function _r3n_reverse!(ctx,d,transpose,plan,runs,sens,tape,qtape,rec,nt)
     g,dc,profiles = ctx.g,ctx.dc,ctx.profiles
-    (;w,te,grad) = transpose
+    (;w,grad) = transpose
+    te = d.psiE
     nz,nruns,nvoxels = g.n[3],size(runs,2),prod(g.n)
     tasks = ctx.threaded ? min(Threads.nthreads(),nz) : 1
     for n in nt:-1:1
@@ -639,21 +640,22 @@ end
 # component, twelve arrays of the size of the grid. The native region loops
 # keep the adjoint of the curl per electric component and the electric CPML
 # memories, with one more slot at the inner edge of each layer.
-_r3_transpose(::Val{false},backend,T,dims,npml,grad) =
+_r3_transpose(::Val{false},backend,T,dims,grad) =
     (;qe=ntuple(_ -> KA.zeros(backend,T,dims...),6),qh=ntuple(_ -> KA.zeros(backend,T,dims...),6),grad)
 
-function _r3_transpose(::Val{true},backend,T,dims,npml,grad)
-    strip(a) = zeros(T,ntuple(k -> k==a ? (npml[a]>0 ? 2npml[a]+2 : 0) : dims[k],3)...)
-    return (;w=ntuple(_ -> zeros(T,dims...),3),te=map(strip,(2,3,3,1,1,2)),grad)
-end
+_r3_transpose(::Val{true},backend,T,dims,grad) =
+    (;w=ntuple(_ -> zeros(T,dims...),3),grad)
 
 function _r3_shared_workspace(grid,backend,np,T,nc,np_grad,native::Val)
     dims = size(grid)
-    state = _yee3_state(backend,(n=dims,p=grid.npml),np,T)
+    # The native transpose needs one extra plane per active electric face.
+    # The forward sweep uses the unpadded indices and the terminal reset clears
+    # all planes before the reverse sweep reuses them.
+    state = _yee3_state(backend,(n=dims,p=grid.npml),np,T;pad_e=nc>0 && native===Val(true))
     transpose = if nc > 0
         grad = (e=KA.zeros(backend,T,nc),s=KA.zeros(backend,T,nc),
                 de=KA.zeros(backend,T,nc,np_grad),tau=KA.zeros(backend,T,nc,np_grad))
-        _r3_transpose(native,backend,T,dims,grid.npml,grad)
+        _r3_transpose(native,backend,T,dims,grad)
     end
     return (;state,transpose)
 end
@@ -806,7 +808,7 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
     if native
         if !fresh
             # The sweep writes W before it reads it.
-            for group in (buffers.transpose.te,grad), a in group
+            for a in grad
                 fill!(a,zero(T))
             end
         end

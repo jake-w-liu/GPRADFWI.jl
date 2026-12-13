@@ -391,13 +391,16 @@ function _yee3_prepare(grid,model,backend,::Type{T}; compact=false) where T
             gather=_yee3_gather!(ka,128))
 end
 
-function _yee3_state(backend,g,np,::Type{T}) where T
+function _yee3_state(backend,g,np,::Type{T};pad_e=false) where T
     full() = KA.zeros(backend,T,g.n...)
     pole() = KA.zeros(backend,T,g.n...,np)
     dimaxes = (2,3,3,1,1,2)
-    strip(a) = KA.zeros(backend,T,ntuple(k->k==a ? 2g.p[k] : g.n[k],3)...)
+    function strip(a,pad)
+        width = 2g.p[a] + (pad && g.p[a]>0 ? 2 : 0)
+        return KA.zeros(backend,T,ntuple(k->k==a ? width : g.n[k],3)...)
+    end
     return (E=ntuple(_->full(),3), H=ntuple(_->full(),3), Q=ntuple(_->pole(),3),
-            psiH=map(strip,dimaxes), psiE=map(strip,dimaxes))
+            psiH=map(a->strip(a,false),dimaxes), psiE=map(a->strip(a,pad_e),dimaxes))
 end
 
 # A raw link difference is stretched before division by the grid spacing.

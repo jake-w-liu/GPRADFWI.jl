@@ -277,3 +277,31 @@ if abspath(PROGRAM_FILE)==@__FILE__
     test_inverse3d_backend(nothing)
     test_inverse3d_controls()
 end
+
+@testset "Native hand sweeps share the electric CPML strips" begin
+    for width in ((0,0,0),(0,2,1),(4,3,5)), T in (Float32,Float64)
+        g = YeeGrid3D(9,7,11;spacing=(.01,.013,.018),npml=width)
+        dims = size(g)
+        buf = GPRADFWI._r3_shared_workspace(g,GPRADFWI.KA.CPU(),1,T,2,1,Val(true))
+        # One extra plane at the inner edge of each active electric layer.
+        area(a) = prod(dims) ÷ dims[a]
+        bytes(extra) = sizeof(T)*sum(4*(width[a]+extra*(width[a]>0))*area(a) for a in 1:3)
+        @test sum(sizeof,buf.state.psiE) == bytes(1)
+        @test sum(sizeof,buf.state.psiH) == bytes(0)
+        @test !hasproperty(buf.transpose,:te)
+        # A driven edge in the layers and unequal shot lengths expose stale memories.
+        p = YeePoint3D(2,2,2,:Ey)
+        m = DebyeModel3D(4.,.005;strengths=1.,relaxation_times=3g.dt)
+        mask = falses(dims)
+        mask[2:3,2,2] .= true
+        w = [1e-6,0.,-1e-6,zeros(6)...]
+        data = [zeros(9,1),zeros(4,1)]
+        args = (g,m,[p,p],[p],[w,w[1:4]],data,mask)
+        fit(n) = run_fwi3d(args...;param_type=:material,precision=T,keep_forward_bytes=n,
+                           max_iter=0,verbose=false)
+        kept, replayed = fit(typemax(Int)), fit(0)
+        @test kept.gradient == replayed.gradient
+        @test kept.loss_history == replayed.loss_history
+        @test all(isfinite,kept.gradient) && !iszero(kept.gradient)
+    end
+end
