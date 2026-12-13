@@ -178,3 +178,25 @@ if abspath(PROGRAM_FILE) == @__FILE__
     test_pole_fwi3d(KA.CPU();precision=Float32)
     test_pole_fwi3d_controls()
 end
+
+@testset "3D material histories need no parameter snapshot without a callback" begin
+    grid = YeeGrid3D(12,12,12;spacing=.01)
+    point = YeePoint3D(6,6,6,:Ez)
+    mask = trues(size(grid))
+    model = DebyeModel3D(4.,.003;strengths=1.,relaxation_times=.2e-9)
+    solve(cb) = run_fwi3d(grid,model,[point],[point],[[1e-6]],[zeros(1,1)],mask;
+                          param_type=:material,max_iter=1,verbose=false,callback=cb)
+    saved = Ref(Float64[])
+    capture(state) = (saved[] = state.params)
+    a,b = solve(nothing),solve(capture)
+    @test a.n_iter == b.n_iter == 1
+    @test a.x == b.x == saved[]
+    @test a.gradient == b.gradient
+    @test a.loss_reg_strength_history == b.loss_reg_strength_history == [(0.,),(0.,)]
+    @test a.loss_reg_tau_history == b.loss_reg_tau_history == [(0.,),(0.,)]
+    # Two callbacks copy two full vectors. Allow one vector for allocator variation.
+    measure(cb) = @allocated solve(cb)
+    measure(capture)
+    measure(nothing)
+    @test measure(capture) - measure(nothing) >= sizeof(a.x)
+end

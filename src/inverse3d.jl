@@ -1149,7 +1149,7 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     end
     edges = any(f -> !iszero(penalties[f]),selected) ? _r3_edges(grid,mask,cells) : Tuple{Int,Int,Float64}[]
     zero_poles = map(_ -> 0.0,strengths)
-    current = Ref((gradient=Float64[],strengths=zero_poles,times=zero_poles))
+    final_gradient = Ref(Float64[])
     ad_state_bytes = Ref(0)
     # Record bytes per step of an Enzyme shot (`ad_step3d.jl`), whose window is that of the
     # selected cells, and the bytes of its shadows, coefficient copies and row buffers.
@@ -1260,23 +1260,25 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
             reg[field] = _r3_penalty!(g,x,edges,penalties[field],stride,slot)
         end
         if fit_material && reverse
-            current[] = (;gradient=g,strengths=Tuple(reg[3:2:end]),times=Tuple(reg[4:2:end]))
+            # Only the start and accepted trials request a gradient. Record
+            # the penalties here without copying x for an internal callback.
+            final_gradient[] = g
+            push!(strength_history,Tuple(reg[3:2:end]))
+            push!(tau_history,Tuple(reg[4:2:end]))
         end
         loss = total + reg[1] + reg[2] + sum(@view reg[3:end])
         return (;terms=(total=loss,data=total,reg_eps=reg[1],reg_sigma=reg[2]),gradient=g)
     end
     function record_material(state)
-        push!(strength_history,current[].strengths)
-        push!(tau_history,current[].times)
-        isnothing(callback) || callback((;state...,loss_reg_strength=current[].strengths,loss_reg_tau=current[].times))
+        callback((;state...,loss_reg_strength=last(strength_history),loss_reg_tau=last(tau_history)))
     end
     result=_projected_lbfgs(x->evaluate(x,false).terms,x->evaluate(x,true).gradient,
                             x0,lower,upper; max_iter,verbose,scale=scales,
-                            callback=fit_material ? record_material : callback)
+                            callback=fit_material && !isnothing(callback) ? record_material : callback)
     model=material(result.x)
     # A name of its own: `evaluate` assigns `out` for every shot.
     fitted = (;model,eps_inf_est=model.eps_inf,sigma_est=model.sigma,n_iter=length(result.loss_history)-1,result...)
-    return fit_material ? (;fitted...,gradient=current[].gradient,loss_reg_strength_history=strength_history,
+    return fit_material ? (;fitted...,gradient=final_gradient[],loss_reg_strength_history=strength_history,
                            loss_reg_tau_history=tau_history) : fitted
 end
 
