@@ -77,6 +77,22 @@ function apply(ctx,survey,m;backend=nothing)
     forward3d_survey(ctx.grid,m,survey.sources,survey.receivers,survey.waves;backend)
 end
 
+# The fit retains each prediction. Allocate its vector once and fill in
+# shot order, with time varying fastest within each receiver.
+function weighted_traces(records,baseline,weights)
+    traces=Vector{Float64}(undef,sum(length,records))
+    offset=0
+    for k in eachindex(records,baseline,weights)
+        shot,bg=records[k],baseline[k]
+        axes(shot)==axes(bg) || throw(DimensionMismatch("gather and background differ for shot $k"))
+        for i in eachindex(shot,bg)
+            offset+=1
+            traces[offset]=weights[k]*(shot[i]-bg[i])
+        end
+    end
+    return traces
+end
+
 function band_errors(a,b,bg,bands)
     [sqrt(sum(k->sum(abs2,a[k]-b[k]),band)/sum(k->sum(abs2,b[k]-bg[k]),band)) for band in bands]
 end
@@ -166,7 +182,7 @@ function fit_geometry(grid,host,mask,image,tr,observed,baseline,weights;backend=
     cells=findall(mask); ratio=grid.spacing./grid.spacing[1]
     points=[ntuple(j->I[j]*ratio[j],3) for I in cells]
     waves(m)=forward3d_survey(grid,m,tr.sources,tr.receivers,tr.waves;backend)
-    stack(records)=reduce(vcat,[weights[k].*vec(records[k]-baseline[k]) for k in eachindex(records)])
+    stack(records)=weighted_traces(records,baseline,weights)
     data=stack(observed)
     mix(q,p)=voxel_mixture(host,cells,q,p)
     predict(q,p)=stack(waves(mix(q,p)))
@@ -353,7 +369,7 @@ function generate(dir;backend=nothing,selection="all")
         foreground=ctx.true_support
         x0=[mean(a[foreground]) for a in (host.eps_inf,host.strengths[1],host.relaxation_times[1],host.sigma)]
         lo=[1.,.05,.04e-9,0.]; hi=[25.,25.,2e-9,.08]; scales=[4.,3.,.3e-9,.006]
-        trace(a)=reduce(vcat,[weights[k].*vec(a[k]-baseline[k]) for k in eachindex(a)])
+        trace(a)=weighted_traces(a,baseline,weights)
         data=trace(train)
         fd_step=GPRADFWI._field_precision(backend)===Float32 ? cbrt(Float64(eps(Float32))) : 2e-4
         for (name,active) in (("support_host_poles",[1,4]),("support_four_properties",collect(1:4)))
