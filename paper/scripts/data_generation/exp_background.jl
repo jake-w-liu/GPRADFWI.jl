@@ -5,11 +5,11 @@ import GPRADFWI: TraceFit
 ctx = Primary.build_full_domain_context()
 true_host = Primary.build_initial_model(ctx)
 
-function host_maps(x)
+function host_maps(x, grid=ctx)
     upper, lower, interface, strength, relaxation, conductivity = x
-    e = ones(ctx.nx, ctx.ny)
+    e = ones(grid.nx, grid.ny)
     d, t, s = zero(e), zero(e), zero(e)
-    for j in ctx.surface_j:ctx.ny
+    for j in grid.surface_j:grid.ny
         w = clamp((j - interface + 3.5) / 7, 0, 1)
         e[:, j] .= (1 - w) * upper + w * lower
         d[:, j] .= strength * ((1 - w) * 4 + w * 12)
