@@ -300,6 +300,31 @@ if abspath(PROGRAM_FILE)==@__FILE__
     test_inverse3d_controls()
 end
 
+@testset "3D adjoint surveys accumulate the shared shot gradient before reuse" begin
+    grid = YeeGrid3D(14,12,10;spacing=.01,npml=2)
+    mask = trues(size(grid))
+    model = DebyeModel3D(4.,.006;strengths=(.7,1.2),relaxation_times=(1.3e-10,2.1e-10))
+    source = YeePoint3D(2,3,4,:Ez)
+    rx = [source,YeePoint3D(3,3,4,:Hy)]
+    wave = [1e-6,-3e-7,0.,0.]
+    obs = fill(.002,4,2)
+    weights = [1.,.25,2.,.5,1.]
+    solve(n,budget) = run_fwi3d(grid,model,fill(source,n),rx,fill(wave,n),fill(obs,n),mask;
+        shot_weights=weights[1:n],param_type=:material,keep_forward_bytes=budget,max_iter=0,verbose=false)
+    one = solve(1,0)
+    many = solve(5,0)
+    # Binary weights give the same rescaled derivatives up to summation roundoff.
+    @test !iszero(one.gradient)
+    @test many.gradient ≈ sum(weights)*one.gradient rtol=8eps(Float64)
+    @test many.gradient == solve(5,typemax(Int)).gradient
+    # With one reusable tape, four extra short shots need only their plans
+    # and bookkeeping. Allow one six-channel gradient for those allocations.
+    bytes(n) = @allocated solve(n,0)
+    bytes(1)
+    bytes(5)
+    @test bytes(5)-bytes(1) < sizeof(one.gradient)
+end
+
 @testset "Native hand sweeps share the electric CPML strips" begin
     for width in ((0,0,0),(0,2,1),(4,3,5)), T in (Float32,Float64)
         g = YeeGrid3D(9,7,11;spacing=(.01,.013,.018),npml=width)

@@ -769,7 +769,7 @@ function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,rev
 end
 
 function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspace=nothing,
-                  weight::Float64=1.,saved_seed=nothing,stage::Symbol=:full) where T
+                  weight::Float64=1.,saved_seed=nothing,stage::Symbol=:full,gradient_view=nothing) where T
     # stage=:forward stops after the forward solve, with the tape, the receiver seed and
     # the numbers of the shot stored in its own buffers; stage=:transpose starts from them.
     stage in (:full,:forward,:transpose) || throw(ArgumentError("unknown shot stage $stage"))
@@ -832,9 +832,13 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
         end
     end
     KA.synchronize(bk)
-    gradient=(eps_inf=Float64.(_r3_host(grad.e)),sigma=Float64.(_r3_host(grad.s)),
-              strengths=_r3_pole_gradient(grad.de,sens.strength_shift,np_grad),
-              relaxation_times=_r3_pole_gradient(grad.tau,sens.time_shift,np_grad))
+    gradient = if isnothing(gradient_view)
+        (;eps_inf=Float64.(_r3_host(grad.e)),sigma=Float64.(_r3_host(grad.s)),
+          strengths=_r3_pole_gradient(grad.de,sens.strength_shift,np_grad),
+          relaxation_times=_r3_pole_gradient(grad.tau,sens.time_shift,np_grad))
+    else
+        gradient_view
+    end
     _r3_rescale_gradient!(gradient,weight,shift)
     all(a -> all(isfinite,a),(gradient.eps_inf,gradient.sigma,gradient.strengths...,gradient.relaxation_times...)) ||
         throw(DomainError(misfit,"nonfinite 3D material gradient"))
@@ -1115,6 +1119,13 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     np_fit = adjoint_cells>0 ? length(strengths) : 0
     shared = _r3_shared_workspace(grid,bk,length(initial.strengths),precision,adjoint_cells,np_fit,
                                   Val(isnothing(backend)))
+    # The survey sums each gradient before the next transpose resets its
+    # buffers. A Float64 host survey needs neither a copy nor pole shifts.
+    gradient_view = if adjoint_cells>0 && precision===Float64 && bk isa KA.CPU
+        grad = shared.transpose.grad
+        columns(a) = ntuple(p -> view(a,:,p),np_fit)
+        (;eps_inf=grad.e,sigma=grad.s,strengths=columns(grad.de),relaxation_times=columns(grad.tau))
+    end
     kept_bytes = sum(weights[k]>0 ? _r3_shot_buffer_bytes(bk,precision,adjoint_cells,np_fit,
                      length(waveforms[k]),length(plans[k].observed)) : 0 for k in 1:ns)
     keep = gradient_backend===:adjoint && adjoint_cells>0 && kept_bytes<=keep_forward_bytes
@@ -1235,12 +1246,13 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
                 enzyme_out[k]
             elseif transpose_only
                 _r3_shot(grid,prepared,plans[k],domain,sens,precision;reverse=true,stage=:transpose,
-                         workspace,weight)
+                         workspace,weight,gradient_view)
             elseif stage_now
                 _r3_shot(grid,prepared,plans[k],domain,sens,precision;reverse=true,stage=:forward,
                          workspace,weight,saved_seed=seed_cache[k])
             else
-                _r3_shot(grid,prepared,plans[k],domain,sens,precision;reverse,workspace,weight,saved_seed=seed_cache[k])
+                _r3_shot(grid,prepared,plans[k],domain,sens,precision;reverse,workspace,weight,
+                         saved_seed=seed_cache[k],gradient_view)
             end
             use_enzyme || (shot_norms[k]=out.residual_norm)
             loss_parts=_add_receiver_loss(loss_parts,shot_norms[k])
