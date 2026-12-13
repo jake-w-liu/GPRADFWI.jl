@@ -1370,6 +1370,42 @@ function check_scale(t, scale)
     return t
 end
 
+# The comparison has one pole, ten CPML cells and fixed windows. A method
+# label alone does not establish that two rows measure the same problem.
+function check_3d_grid(t, scale; previous=false)
+    x, y, z, nt, cells = scale == "extruded" ? (200, 170, 170, 1312, 51 * 41^2) :
+                                             (100, 80, 64, 560, 46 * 34 * 23)
+    state = 8 * (9x*y*z + 80 * (x*y + y*z + x*z))
+    for k in eachindex(t.method)
+        (t.nx[k], t.ny[k], t.nz[k], t.nt[k], t.mask_voxels[k], t.threads[k]) ==
+            (x, y, z, nt, cells, 1) || error("wrong 3D grid or thread count for $scale")
+        m = t.method[k]
+        m in getproperty(REQUIRED_3D, Symbol(scale)) || continue
+        (startswith(m, "forward") || startswith(m, "hand")) && continue
+        b, s = t.block_size[k], t.segment_size[k]
+        isinteger(b) && 0 < b <= nt && isinteger(s) && s >= 0 && s % b == 0 ||
+            error("invalid 3D block or segment length")
+        step = (endswith(m, "_poles") ? 12 : 9) * 8 * cells
+        t.state_bytes[k] == state && t.record_bytes[k] == (previous ? 0 : b * step) ||
+            error("wrong 3D state or record size for $m")
+        scale == "cylinder_blocks" && continue  # check_scale validates these replay counts.
+        if m == "checkpointed"
+            b == ceil(Int, sqrt(nt)) && s == 0 || error("wrong checkpointed schedule")
+        elseif previous
+            s > 0 || error("missing previous segment length")
+        else
+            b == round(Int, sqrt(nt * state / step)) && s == 0 || error("wrong default 3D schedule")
+        end
+        n = cld(nt, Int(b))
+        per = s == 0 ? n : min(n, Int(s) ÷ Int(b))
+        groups = cld(n, per)
+        t.restart_states[k] == groups + per - 2 && t.restart_bytes[k] == state * t.restart_states[k] &&
+            t.replayed_steps[k] == ((groups - 1) * per + n - groups) * b ||
+            error("3D checkpoint or replay_steps_per_survey mismatch for $m")
+    end
+    return t
+end
+
 # Compare every field, including the intentionally undefined (NaN) references.
 # A successful join from an earlier run cannot stand in for today's parts.
 function ad3d(bench=BENCH)
@@ -1377,6 +1413,7 @@ function ad3d(bench=BENCH)
     rows = keyed_rows(joined, r -> (r.scale, r.method), "joined 3D benchmark")
     for name in keys(REQUIRED_3D)
         part = check_scale(required_table(joinpath(bench, "ad3d_$name.csv")), String(name))
+        check_3d_grid(part, String(name))
         for k in eachindex(part.method)
             key = (part.scale[k], part.method[k])
             isequal(pop!(rows, key, nothing), at(part, k)) ||
@@ -1417,7 +1454,7 @@ end
 function previous3d(scale)
     path = joinpath(DATA, "previous", "bench", "ad3d_$scale.csv")
     t = scale == "cylinder_blocks" ? required_table(path) : table(path)
-    return check_scale(t, scale)
+    return check_3d_grid(check_scale(t, scale), scale; previous=true)
 end
 
 # Check the full cylinder window, even when both comparison files lost the

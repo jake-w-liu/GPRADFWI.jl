@@ -333,6 +333,15 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         @test_throws "paired times" check_thread_ratios(wrong)
     end
 
+    @testset "The 3D reference grid and default schedule agree with the headers" begin
+        t = previous3d("cylinder")
+        t.nt[only(findall(==("two_level"), t.method))] = 320
+        @test_throws "wrong 3D grid" check_3d_grid(t, "cylinder"; previous=true)
+        t = table(joinpath(BENCH, "ad3d_cylinder.csv"))
+        t.replayed_steps[only(findall(==("two_level"), t.method))] -= 1
+        @test_throws "replay" check_3d_grid(t, "cylinder")
+    end
+
     @testset "CSV columns preserve empty and mixed fields" begin
         mktempdir() do dir
             file = joinpath(dir, "sample.csv")
