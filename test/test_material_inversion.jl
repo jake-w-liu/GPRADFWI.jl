@@ -66,8 +66,8 @@ end
     p, history = fit()
     @test p == [1.]
     @test only(history) ≈ length(signal)*eps()^2/2
-    # Allow the residual, a scaled signal and fixed overhead below one trace.
-    @test (@allocated fit()) < 3sizeof(signal)
+    # Allow the residual and fixed overhead below one trace.
+    @test (@allocated fit()) < 2sizeof(signal)
     @test all(isone,signal) && all(==(eps()),buffer)
 end
 

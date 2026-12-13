@@ -86,7 +86,9 @@ function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, rid
     halfsquare(n) = (0.5*n)*n
     history = [halfsquare(residual_norm*unit)]
     isfinite(first(history)) || throw(DomainError(first(history),"initial trace loss exceeds Float64 range"))
-    exact_fit = (sqrt(2.)*16eps(Float64))*norm(signal ./ unit)
+    # Use the original trace when normalization would only copy it.
+    scaled_signal = isone(unit) && signal isa Vector{Float64} ? signal : signal ./ unit
+    exact_fit = (sqrt(2.)*16eps(Float64))*norm(scaled_signal)
     for _ in 1:max_iter
         residual_norm <= exact_fit && break
         differences, J = trace_jacobian(residual, x, scales, lower, upper; h, prediction=differences)
