@@ -1,6 +1,26 @@
 module Yee3DForwardTests
 using GPRADFWI, KernelAbstractions, LinearAlgebra, Test
 
+@testset "A voxel map keeps its pole count independently of element type" begin
+    g = YeeGrid3D(4,4,4;spacing=.01)
+    p = YeePoint3D(2,2,2,:Ez)
+    a(x) = fill!(Array{Union{Missing,Float64}}(undef,size(g)),x)
+    d,t = a(1.6),a(2e-10)
+    model(d,t) = DebyeModel3D(3.9,.003;strengths=d,relaxation_times=t)
+    trace(m) = forward3d(g,m,p,[p],[2.7e-7,0.,0.])
+    one_pole = model(d,t)
+    @test length(one_pole.strengths)==1
+    @test trace(one_pole)==trace(model(Float64.(d),Float64.(t)))
+    stack = model(cat(d,d;dims=4),cat(t,t;dims=4))
+    @test length(stack.strengths)==2
+    @test trace(stack)==trace(model([1.6,1.6],[2e-10,2e-10]))
+    d[1] = missing
+    @test one_pole.strengths[1][1]==1.6
+    @test_throws ArgumentError model(d,t)
+    @test_throws DimensionMismatch model(ones(2,2),ones(2,2))
+    @test_throws DimensionMismatch model(ones(1,1,1,1,1),ones(1,1,1,1,1))
+end
+
 @testset "Physical 3D grid, point and constitutive limits" begin
     g = YeeGrid3D(8,9,10;spacing=(.009,.012,.017),npml=(2,0,3))
     @test size(g)==(8,9,10)
