@@ -47,6 +47,7 @@ end
                 (window,"whole_subsurface,","block_size",17,"window geometry"),
                 (window,"whole_subsurface,","gradient_relative_difference",-1,"two gradients"),
                 (window,"whole_subsurface,","paired_hand_over_forward",0.5,"cost more"),
+                (window,"whole_subsurface,","hand_over_forward_high",0.01,"outside the measured range"),
                 (window,"whole_subsurface,","processor",-1,"processor of its bound thread"))
             original = read(file)
             change_column(file,prefix,column,value)

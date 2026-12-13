@@ -1099,6 +1099,11 @@ from("numSubsurfaceShare", "numSubsurfaceBlock", "numSubsurfaceAdOverHand") do
     whole.paired_ad_over_forward > small.paired_ad_over_forward > 0 &&
         whole.paired_hand_over_forward > small.paired_hand_over_forward > 0 ||
         error("both gradients must cost more over the whole subsurface; revise Section 3.1")
+    for r in (small, whole)
+        0 < r.ad_over_forward_low <= r.paired_ad_over_forward <= r.ad_over_forward_high < Inf &&
+            0 < r.hand_over_forward_low <= r.paired_hand_over_forward <= r.hand_over_forward_high < Inf ||
+            error("a paired window cost is outside the measured range")
+    end
     define("numSubsurfaceShare", count_text(100 * whole.grid_share)); define("numSubsurfaceBlock", count_text(whole.block_size))
     # The text quotes the ratio of the two gradients, which load changes less than their costs in
     # forward solves (the memory-bound AD gradient slows more under load than the forward solve).
