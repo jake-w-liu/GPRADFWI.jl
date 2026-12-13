@@ -22,7 +22,7 @@ jobs=(
   "exp_primary.jl"
   "exp_physics.jl eps_inf" "exp_physics.jl eps_static" "exp_physics.jl effective"
   "exp_twopole.jl two_pole" "exp_twopole.jl one_pole" "exp_twopole.jl one_pole_loss"
-  "exp_background.jl"
+  "exp_background.jl" "exp_interface_arrival.jl"
   "exp_crosstalk.jl sweep_single" "exp_crosstalk.jl sweep_dual"
   "exp_crosstalk.jl properties" "exp_crosstalk.jl properties_noisy"
   "exp_joint.jl unscaled" "exp_joint.jl scaled" "exp_joint.jl scaled_lambda0"
@@ -70,8 +70,19 @@ failed=0
 for job in "${jobs[@]}"; do
   [ "$(cat "$logs/$(job_name "$job").exit" 2>/dev/null)" = "0" ] || failed=$((failed + 1))
 done
-# Fig. 5 plots one table of all noisy inversions, gathered once every job has succeeded.
-if [ "$failed" -eq 0 ]; then
+# The image control of the drift (exp_joint.jl image_eps_sigma) reads the image of eps_inf of the
+# joint run with the true pole, so it follows that job of the same run once it has succeeded.
+for job in "${jobs[@]}"; do
+  if [ "$job" = "exp_joint.jl true_poles_lambda0" ] && [ "$(cat "$logs/$(job_name "$job").exit" 2>/dev/null)" = "0" ]; then
+    run_one "exp_joint.jl image_eps_sigma"
+    [ "$(cat "$logs/$(job_name "exp_joint.jl image_eps_sigma").exit" 2>/dev/null)" = "0" ] || failed=$((failed + 1))
+  fi
+done
+# Fig. 5 plots one table of all noisy inversions, gathered once every job of a run that
+# includes them has succeeded.
+noise=0
+for job in "${jobs[@]}"; do case " $job " in *" exp_noise.jl "*) noise=1 ;; esac; done
+if [ "$failed" -eq 0 ] && [ "$noise" -eq 1 ]; then
   run_one collect_noise_runs.jl
   [ "$(cat "$logs/$(job_name collect_noise_runs.jl).exit" 2>/dev/null)" = "0" ] || failed=$((failed + 1))
 fi

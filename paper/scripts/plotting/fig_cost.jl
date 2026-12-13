@@ -65,7 +65,7 @@ cost = styled() do
             marker_size=MARKER, color=BLUE, dash="solid", legend=math(words("2D, AD")), showlegend=col == 1, xscale="log",
             xlabel, axis...)
         plot_scatter!(sf, solid.blocks, getproperty(solid, key); row=1, col, mode="lines+markers", marker_symbol="square",
-            marker_size=MARKER, color=VERMILION, dash="solid", legend=math(words("3D, AD, one level")), showlegend=col == 1)
+            marker_size=MARKER, color=VERMILION, dash="solid", legend=math(words("3D, AD")), showlegend=col == 1)
     end
     # The hand adjoints, as dashed lines in the colors of their AD curves.
     plot_scatter!(sf, extent, [flat.hand, flat.hand]; row=1, col=1, color=BLUE, dash="dash",
@@ -95,8 +95,9 @@ cost = styled() do
     sf
 end
 math_ticks!(cost)
-# Reserve the two rows of typeset legend entries before the renderer locates the axes; with
-# less than 84 px the legend pushes the axes after the curves are drawn, and they shift by a pixel.
-PlotlySupply.relayout!(cost; margin_t=88, margin_b=44)
+# Reserve the two rows of typeset legend entries before the renderer locates the axes. A legend
+# that needs more room pushes the axes after plotly.js 2.35 has placed the curves, which then sit
+# off their axes by the push; the two rows fit from 90 px, and 100 px leaves room to spare.
+PlotlySupply.relayout!(cost; margin_t=100, margin_b=44)
 savefig(cost, joinpath(FIGS, "fig_cost.pdf"))
 println("record per step: 2D ", round(flat.record; sigdigits=3), " states, 3D ", round(solid.record; sigdigits=3), " states")

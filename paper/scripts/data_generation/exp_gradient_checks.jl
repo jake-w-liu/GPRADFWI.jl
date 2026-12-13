@@ -1,4 +1,4 @@
-# Central-difference checks of the 2D gradients that only reverse-mode AD supplies: the
+# Central-difference checks of three 2D derivatives computed with reverse-mode AD. Test the
 # gradient of the two-pole solver with respect to eps_inf, and the gradient of the
 # single-pole solver with respect to pole strength and relaxation time (with eps_inf and
 # conductivity for comparison). One shot of the primary problem at the host model. For each

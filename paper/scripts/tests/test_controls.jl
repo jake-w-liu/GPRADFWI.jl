@@ -64,11 +64,77 @@ end
         @test macros["numAdForwardHigh"] == "4.5"
         ad3d = joinpath(data,"bench","ad3d.csv")
         original = read(ad3d)
-        change_column(ad3d,"cylinder,hand_adjoint,","paired_over_forward",2.3)
-        @test_throws "no longer coincide" generate_controls(data)
+        # Independently count double-precision fields, compact CPML and stored steps.
+        state = 8 * (9 * 200 * 170^2 + 80 * (170^2 + 2 * 200 * 170))
+        record = 8 * 9 * 51 * 41^2
+        @test parse(Float64,macros["numAllGB"]) == round(5 * (state + 1312 * record) / 1e9; digits=1)
+        @test parse(Float64,macros["numBlockedGB"]) == round(5 * (5 * state + 319 * record) / 1e9; digits=1)
+        @test parse(Float64,macros["numCheckpointIO"]) == round(2 * 5 * 4 * state / 1e9; digits=1)
+        @test macros["numReplayCount"] == "1{,}276"
+        change_column(ad3d,"extruded,two_level,","replayed_steps",1275)
+        @test_throws "replay_steps_per_survey" generate_controls(data)
         write(ad3d,original)
         loops = joinpath(data,"bench","loops_primary.csv")
         change_column(loops,"primary,regions,ad,200,170,1028,2091,7,1028,","paired_over_forward",8.9)
         @test_throws "speed-up does not follow" generate_controls(data)
+    end
+end
+
+"Set `column` of the one row of a CSV table whose columns equal `selector` to `value`."
+function change_row(path, selector, column, value)
+    lines = readlines(path)
+    h = findfirst(l -> !startswith(l, '#') && !isempty(strip(l)), lines)
+    header = split(lines[h], ',')
+    at(name) = only(findall(==(name), header))
+    hits = [k for k in h+1:length(lines) if !isempty(strip(lines[k])) &&
+            all(p -> split(lines[k], ',')[at(first(p))] == last(p), selector)]
+    length(hits) == 1 || error("the selector matches $(length(hits)) rows of $path")
+    fields = String.(split(lines[only(hits)], ','))
+    fields[at(column)] = string(value)
+    lines[only(hits)] = join(fields, ',')
+    write(path, join(lines, '\n') * "\n")
+end
+
+# Each mutation makes one sentence of the manuscript false; its guard must stop the build.
+@testset "Sentence guards" begin
+    mktempdir() do data
+        for entry in readdir(source)
+            entry == "logs" || cp(joinpath(source, entry), joinpath(data, entry))
+        end
+        cases = (
+            ("the scaling changes the sign", [("joint_runs/joint_unscaled.csv", ["case" => "unscaled"], "est_sigma_contrast", -0.04)]),
+            ("differ visibly", [("primary_summary.csv", ["gradient" => "hand_adjoint"], "max_abs_difference_from_ad", 0.5)]),
+            ("at 10 dB the RMSE", [("noise_runs/noise_10dB_seed_$(s).csv", ["seed" => "$s"], "rmse", 3.0) for s in 1:10]),
+            ("wrong sign of contrast", [("physics_eps_inf.csv", ["model" => "eps_inf"], "contrast_recovery_pct", 27.0)]),
+            ("freeing the pole", [("dispersive_joint/primary_common_support_fixed_poles_metrics.csv", ["case" => "common_support_fixed_poles"], "est_sigma_contrast_Spm", -0.006)]),
+            ("not too shallow", [("background_summary.csv", ["case" => "estimated_host"], "interface_depth_m", 0.62)]),
+            ("reproduces the GPU run", [("inversion3d_ad_lambda0.001_50_model.csv", ["i" => "28", "j" => "24", "k" => "22"], "eps_est", 4.5)]),
+            ("failed line search", [("primary_summary.csv", ["gradient" => "checkpointed_ad"], "iterations", 300)]),
+            ("weaker and deeper", [("twopole_one_pole_maps.csv", ["i" => "100", "j" => "86"], "eps_est", 99.0)]),
+            ("does not recover the conductivity", [("dispersive_joint/primary_four_material_metrics.csv", ["case" => "four_material"], "est_sigma_contrast_Spm", 0.002)]),
+            ("not below the true centre", [("background_wrong_host_maps.csv", ["i" => "100", "j" => "86"], "eps_est", 99.0)]),
+            ("onset of the reflection", [("interface_arrival.csv", ["offset_m" => "0.0"], "peak_time_ns", 11.0)]),
+            ("onset of the reflection", [("interface_arrival.csv", ["offset_m" => "0.0"], "energy_in_record_V2s_per_m2", 1.0)]),
+            ("drift as in the joint run", [("joint_runs/joint_image_eps_sigma.csv", ["case" => "image_eps_sigma"], "est_sigma_contrast", -0.003)]),
+            ("not near the true value", [("joint_runs/joint_true_model_sigma.csv", ["case" => "true_model_sigma"], "est_sigma_contrast", -0.001)]),
+            ("revise the text on threads", [("bench/threads_primary.csv", ["default_threads" => "2", "repetition" => "$k"], "ad_over_forward", 4.0) for k in 1:3]),
+            ("atomic additions with one default thread", [("bench/threads_primary.csv", ["default_threads" => "1", "repetition" => "1"], "atomic_fadd_instructions", 5)]),
+            ("not stored once per cell and step", [("bench/enzyme_record.csv", ["variant" => "index"], "values_per_coefficient_cell_step", 0.01)]),
+            ("immutable coefficient is stored", [("bench/enzyme_record.csv", ["variant" => "tuple"], "values_per_coefficient_cell_step", 1.0)]),
+            ("about eight values", [("bench/enzyme_record.csv", ["variant" => "active"], "values_per_cell_step", 4.0)]),
+            ("disagrees with the cost table", [("bench/enzyme_record.csv", ["variant" => "active"], "values_per_cell_step", 8.6)]),
+            ("each coefficient once", [("bench/enzyme_record.csv", ["variant" => "const"], "values_per_cell_step", 3.0)]))
+        for (reason, edits) in cases
+            saved = Dict(f => read(joinpath(data, f)) for (f, _, _, _) in edits)
+            for (f, selector, column, value) in edits
+                change_row(joinpath(data, f), selector, column, value)
+            end
+            @test_throws reason generate_controls(data)
+            for (f, bytes) in saved
+                write(joinpath(data, f), bytes)
+            end
+        end
+        # With every table restored, the generator builds again.
+        @test generate_controls(data)["numPrimaryIterations"] == "179"
     end
 end

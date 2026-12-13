@@ -3,6 +3,11 @@
 # from this directory. PlotlySupply 2 typesets math through MathJax, which
 # needs network access at export.
 using PlotlySupply
+# Text inside a math label (the hyphen of a compound word, the word spaces) is set by
+# MathJax as well, so that every label is in Latin Modern; under a journal preset it would
+# follow the serif font of the figure. Colorbar tick labels stay plain text in that font:
+# plotly.js 2.35 cannot typeset them, and PlotlySupply draws them as text on purpose.
+set_default_mathtext!(true; inherit_text_font=false)
 
 # GPR_DATA redirects the input, as it redirects the output of the experiment scripts.
 const DATA = normpath(get(ENV, "GPR_DATA", joinpath(@__DIR__, "..", "..", "data")))
@@ -20,7 +25,7 @@ const MARKER, OPEN_MARKER = 5, 6
 # Latin Modern; the serif family is only the fallback for untypeset text.
 styled(build) = with_style(build, :elsevier; font_family="Times New Roman, Times, serif")
 
-"Words set in text italics inside a math label."
+"Words set upright inside a math label."
 # A hyphen typed in math mode would be set as a minus sign, and a comma would
 # add a space of its own before the word space.
 words(text) = raw"\mathit{" * replace(text, " " => raw"\ ", "-" => raw"\text{-}", "," => "{,}") * "}"

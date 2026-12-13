@@ -3,7 +3,9 @@
 # the common budget. Pole parameters in the window are held at the host
 # values, or at the true values in the cases named true_poles. In true_model_sigma the
 # permittivity and the poles are fixed at their true values and the conductivity alone
-# is inverted.
+# is inverted. image_eps_sigma inverts the conductivity alone in the same way, with the
+# true poles and with eps_inf fixed at the image of eps_inf that true_poles_lambda0
+# returned (read from its maps table in joint_runs, so that case must run first).
 include("common.jl")
 ctx = Primary.build_full_domain_context()
 host = Primary.build_initial_model(ctx)
@@ -16,18 +18,44 @@ const CASES = Dict(
     "scaled_lambda1e6" => (poles=:host, sigma_scale=physical, lambda_sigma=1e6),
     "true_poles" => (poles=:true, sigma_scale=physical, lambda_sigma=1e4),
     "true_poles_lambda0" => (poles=:true, sigma_scale=physical, lambda_sigma=0.0),
-    "true_model_sigma" => (poles=:true, sigma_scale=physical, lambda_sigma=0.0, eps=:true))
+    "true_model_sigma" => (poles=:true, sigma_scale=physical, lambda_sigma=0.0, eps=:true),
+    "image_eps_sigma" => (poles=:true, sigma_scale=physical, lambda_sigma=0.0, eps=:image, image="true_poles_lambda0"))
 case = first(ARGS)
 c = CASES[case]
 iterations = length(ARGS) > 1 ? parse(Int, ARGS[2]) : MAX_ITER
 label = length(ARGS) > 1 ? "$(case)_$(iterations)" : case
 poles = c.poles === :host ? (host[2], host[3]) : (ctx.deps_true, ctx.tau_true)
-fixed_eps = get(c, :eps, :host) === :true
-eps_start = fixed_eps ? ctx.eps_inf_true : host[1]
+"The host model with the window cells of the eps_inf image in the maps table of the joint run `name`."
+function eps_image(name)
+    path = joinpath(DATA, "joint_runs", "joint_$(name)_maps.csv")
+    lines = filter(l -> !startswith(l, '#') && !isempty(strip(l)), readlines(path))
+    header = split(first(lines), ',')
+    column(key) = only(findall(==(key), header))
+    ci, cj, ce = column("i"), column("j"), column("eps_est")
+    image, seen = copy(host[1]), falses(size(host[1]))
+    for line in lines[2:end]
+        f = split(line, ',')
+        i, j = parse(Int, f[ci]), parse(Int, f[cj])
+        ctx.param_mask[i, j] && !seen[i, j] || error("$path: cell ($i, $j) lies outside the window or repeats")
+        seen[i, j] = true
+        image[i, j] = parse(Float64, f[ce])
+    end
+    seen == ctx.param_mask || error("$path does not cover the window")
+    return image
+end
+fixed = get(c, :eps, :host)
+fixed_eps = fixed in (:true, :image)
+eps_start = fixed === :true ? ctx.eps_inf_true : fixed === :image ? eps_image(c.image) : host[1]
 param_type = fixed_eps ? :sigma : :both
 target = ctx.param_mask .& (ctx.eps_inf_true .!= host[1])
 around = ctx.param_mask .& .!target
 contrast(m, bg) = mean((m .- bg)[target]) - mean((m .- bg)[around])
+# The image is the one of the run: it gives, to the last bit, the eps_inf contrast of the run's table.
+if fixed === :image
+    lines = filter(l -> !startswith(l, '#') && !isempty(strip(l)), readlines(joinpath(DATA, "joint_runs", "joint_$(c.image).csv")))
+    reported = parse(Float64, split(lines[2], ',')[only(findall(==("est_eps_contrast"), split(lines[1], ',')))])
+    contrast(eps_start, host[1]) == reported || error("the image of $(c.image) does not give the eps_inf contrast of its table")
+end
 trace = NamedTuple[]
 function record(state)
     eps_now, sigma_now = copy(eps_start), copy(host[4])
@@ -54,7 +82,8 @@ row = (; case, assumed_poles=c.poles, sigma_scale=c.sigma_scale, lambda_sigma=c.
          eps_rmse=sqrt(mean(abs2, (r.eps_inf_est .- ctx.eps_inf_true)[ctx.param_mask])),
          sigma_rmse=sqrt(mean(abs2, (r.sigma_est .- ctx.sigma_true)[ctx.param_mask])),
          wall_seconds=seconds)
-write_rows(joinpath(DATA, "joint_runs", "joint_$(label).csv"), [row]; comment=provenance())
+note = fixed === :image ? "; eps_inf fixed at the image of joint_$(c.image)" : ""
+write_rows(joinpath(DATA, "joint_runs", "joint_$(label).csv"), [row]; comment=provenance() * note)
 write_rows(joinpath(DATA, "joint_runs", "joint_$(label)_trace.csv"), trace)
 write_rows(joinpath(DATA, "joint_runs", "joint_$(label)_maps.csv"),
     [(; i, j, x_m=cell_x(ctx, i), depth_m=cell_depth(ctx, j), eps_true=ctx.eps_inf_true[i, j],
