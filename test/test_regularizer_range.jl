@@ -37,6 +37,34 @@ using GPRADFWI, Test
     @test fit(1.).loss_history == fit(0.).loss_history
 end
 
+@testset "3D weighted edges outside the intermediate range" begin
+    Q = Rational{BigInt}
+    for (lambda,delta,geometry) in ((1e308,1e-180,1.), (1e-300,1e155,1.),
+                                    (1e-310,1e308,1.), (1e-250,1e150,1e-100),
+                                    (1e250,1e-180,1e100))
+        expected = Float64(Q(lambda)*Q(geometry)*Q(delta)^2)
+        derivative = Float64(2Q(lambda)*Q(geometry)*Q(delta))
+        grad = zeros(2)
+        for output in (nothing,grad)
+            value = GPRADFWI._r3_penalty!(output,[0.,delta],[(1,2,geometry)],lambda,1,1)
+            # Allow rounding of three normalized products against the exact result.
+            @test value ≈ expected rtol=4eps(Float64)
+        end
+        @test grad ≈ [-derivative,derivative] rtol=4eps(Float64)
+    end
+    # Zero data leave just one unit edge in the public objective.
+    grid = YeeGrid3D(5,5,5;spacing=1.)
+    p = YeePoint3D(3,3,3,:Ez)
+    mask = falses(size(grid)); mask[3:4,3,3] .= true
+    sigma = zeros(size(grid)); sigma[4,3,3] = 1e-180
+    for keep_forward_bytes in (0,4096)
+        fit = run_fwi3d(grid,DebyeModel3D(4.,sigma),[p],[p],[zeros(2)],[zeros(2,1)],mask;
+                        param_type=:sigma,lambda_sigma=1e308,max_iter=0,verbose=false,keep_forward_bytes)
+        @test only(fit.loss_history) ≈ 1e-52 rtol=4eps(Float64)
+        @test only(fit.grad_norm_history) ≈ hypot(2e128,2e128) rtol=4eps(Float64)
+    end
+end
+
 @testset "Finite large quadratic regularization weights" begin
     # A constant model and a zero residual have exactly zero objective and
     # derivative for every finite weight, also when twice the weight overflows.

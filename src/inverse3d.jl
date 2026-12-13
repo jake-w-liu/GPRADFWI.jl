@@ -862,22 +862,32 @@ function _r3_edges(grid,mask,cells)
     return edges
 end
 
+# Split the factors only when the weight or the unweighted square leaves
+# the normal range. The final penalty and derivative may still be finite.
+function _r3_scaled_edge(lambda,weight,difference)
+    l,el = frexp(float(lambda))
+    w,ew = frexp(weight)
+    d,ed = frexp(difference)
+    return ldexp((l*w)*(d*d),el+ew+2ed), ldexp(l*w*d,el+ew+ed+1)
+end
+
 function _r3_penalty!(gradient,x,edges,lambda,stride,offset)
     value=0.0
     (iszero(lambda) || iszero(offset)) && return value
     for (a,b,weight) in edges
         ka,kb=(a-1)*stride+offset,(b-1)*stride+offset
         difference=x[ka]-x[kb]
+        iszero(difference) && continue
         w=lambda*weight
-        if isfinite(w)
-            value += w*difference^2
+        square=difference^2
+        if floatmin(Float64) <= w < Inf && floatmin(Float64) <= square < Inf
+            value += w*square
+            update = _quadratic_gradient(w,difference)
         else
-            # The geometric weight can overflow even when multiplying by
-            # the model difference leaves a finite penalty and derivative.
-            value += ((lambda*difference)*weight)*difference
+            term,update = _r3_scaled_edge(lambda,weight,difference)
+            value += term
         end
         if gradient!==nothing
-            update=isfinite(w) ? _quadratic_gradient(w,difference) : 2*((lambda*difference)*weight)
             gradient[ka]+=update
             gradient[kb]-=update
         end
