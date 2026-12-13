@@ -74,3 +74,72 @@
                                       max_iter=15,verbose=false)
     @test freed.x ≈ [2.,2.] atol=1e-8
 end
+
+@testset "Monolithic 2D Enzyme gradients at extreme amplitudes" begin
+    c = create_config(nx=7, ny=7, npml=2, dx=.01, fc=500e6, nt=1, src_ix=3, src_iy=3,
+                      rx_ix_list=[3], rx_iy=3)
+    e, d, t, s = map(v -> fill(v,7,7), (4., .7, 3c.dt, .005))
+    m = MultiPoleDebyeMedium(cat(d,.4d; dims=3), cat(t,2t; dims=3))
+    mask = falses(size(e))
+    mask[3,3] = true
+    x = [4., .005]
+    opts = (; max_iter=0, verbose=false, gradient_backend=:enzyme)
+    two = create_config(nx=7, ny=7, npml=2, dx=.01, fc=500e6, nt=2, src_ix=3, src_iy=3,
+                        rx_ix_list=[3], rx_iy=3)
+    for poles in ((d,t), (m,))
+        # On step one only the current drives E. Differentiate the
+        # constitutive balance before rounding the two physical derivatives.
+        h = big(c.dt)
+        b = big(d[1])*h/(big(t[1])+h/2)
+        length(poles) == 1 && (b += big(m.deps[1,1,2])*h/(big(m.tau[1,1,2])+h/2))
+        D = big(eps0)*(4+b) + big(s[1])*h/2
+        for (a, datum) in ((1e-157,0.), (1e-162,-2e-159), (1e146,1e149), (1e-157,1.5e154))
+            w, obs = [a], fill(datum,1,1)
+            E = h*big(a)/(big(c.dx)*big(c.dy)*D)
+            expected = Float64.(((big(datum)-E)*E/D) .* [big(eps0),h/2])
+            loss(z) = forward_misfit(z,c,obs,w,e,poles...,s,mask,:both)
+            # Allow rounding in the field update and one subnormal ULP.
+            tol = (; rtol=2e-14, atol=nextfloat(0.0))
+            shift = a < 1 ? 128 : -128
+            @test all(isapprox.(ad_gradient(loss,x; seed_exponent=shift), expected; tol...))
+            fit = length(poles) == 2 ?
+                run_fwi(c,obs,w,e,d,t,s,mask; param_type=:both, opts...) :
+                run_fwi_multipole([c],[obs],[w],e,m,s,mask; opts...)
+            expected_norm = length(poles) == 2 ? hypot(expected...) : abs(expected[1])
+            @test isapprox(only(fit.grad_norm_history), expected_norm; tol...)
+            @test only(fit.loss_history) == loss(x)
+            @test w == [a] && only(obs) == datum
+        end
+        fw = length(poles) == 2 ? run_forward! : run_forward_multipole!
+        for matched in (false,true)
+            w = [1e-150,1e146]
+            data = zeros(2,1)
+            matched && (data[2] = last(fw(two,e,poles...,s,w)))
+            # With a matched final datum only the first sample contributes.
+            # Otherwise the first sample is negligible to Float64 precision.
+            pulse = matched ? first(w) : last(w)
+            E = h*big(pulse)/(big(c.dx)*big(c.dy)*D)
+            r = length(poles) == 2 ? run_fwi(two,data,w,e,d,t,s,mask; opts...) :
+                run_fwi_multipole([two],[data],[w],e,m,s,mask; opts...)
+            @test only(r.grad_norm_history) ≈ Float64(E^2 * eps0 / D) rtol=2e-14
+        end
+
+        # A finite loss can have an unrepresentable physical derivative.
+        large = [1e161]
+        near = fw(c,e,poles...,s,large) .* (1 + 1e-14)
+        @test isfinite(forward_misfit(x,c,near,large,e,poles...,s,mask,:both))
+        if length(poles) == 2
+            @test_throws DomainError run_fwi(c,near,large,e,d,t,s,mask; opts...)
+        else
+            @test_throws DomainError run_fwi_multipole([c],[near],[large],e,m,s,mask; opts...)
+        end
+    end
+
+    # The ordinary first shot and the tiny second drive give comparable
+    # derivatives of opposite signs. Only the second shot needs a scale.
+    obs, waves = [zeros(1,1),fill(1e154,1,1)], [[0x1p-11],[1e-157]]
+    reference = sum(hand_adjoint_gradient([4.],c,o,w,e,d,t,s,mask,:eps_inf)
+                    for (o,w) in zip(obs,waves))
+    fit = run_fwi_multisource([c,c],obs,waves,e,d,t,s,mask; opts...)
+    @test only(fit.grad_norm_history) ≈ abs(only(reference)) rtol=2e-14
+end

@@ -86,7 +86,9 @@ half-squared waveform residual plus `lambda` times the squared differences
 between adjacent selected cells. The bounded L-BFGS update uses a compiler-
 generated reverse derivative of the full multi-pole forward model per shot.
 The default Float64 CPU path uses block checkpointing; `gradient_backend=:enzyme`
-selects a direct store-all reference. With a device `backend`, the default is
+selects a direct store-all reference. Each extreme waveform gets the same
+reverse seed adjustment as in [`run_fwi_multisource`](@ref).
+With a device `backend`, the default is
 its explicit adjoint at the requested precision.
 
 The named tuple contains `eps_inf_est`, the fixed `medium` and `sigma`, the
@@ -202,11 +204,8 @@ function run_fwi_multipole(input_configs::AbstractVector{FDTDConfig},
                 g .+= checkpointed_gradient(x, config, observations[k], waveforms[k],
                                             eps_init, medium, sigma, mask; block_size, scratch).gradient
             else
-                Enzyme.autodiff(Enzyme.Reverse, multipole_forward_misfit_eps, Enzyme.Active,
-                                Enzyme.Duplicated(x, g), Enzyme.Const(configs[k]),
-                                Enzyme.Const(observations[k]), Enzyme.Const(waveforms[k]),
-                                Enzyme.Const(eps_init), Enzyme.Const(medium),
-                                Enzyme.Const(sigma), Enzyme.Const(mask))
+                _add_enzyme_shot!(g, multipole_forward_misfit_eps, x, configs[k],
+                                  observations[k], waveforms[k], eps_init, medium, sigma, mask)
             end
         end
         return g

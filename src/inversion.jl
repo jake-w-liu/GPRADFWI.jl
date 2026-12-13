@@ -145,6 +145,34 @@ function ad_gradient(f::F, x::Vector{Float64}; seed_exponent::Int=0) where {F<:F
     return dx
 end
 
+# Only the new shot may carry a nonunit seed. Use the checkpoint sweep's
+# margins for products of a field and a residual in the coefficient pullback.
+function _add_enzyme_shot!(g, f::F, x, config, obs, wave, args...) where {F}
+    peak = maximum(abs, wave)
+    shift = 0 < peak < 0x1p-450 ? 128 : peak > 0x1p450 ? -128 : 0
+    first_drive = findfirst(!iszero, wave)
+    loss(z) = f(z, config, obs, wave, args...)
+    # A later peak may arrive too late or have zero residual. If the leading
+    # pulse alone would need a larger seed, carry both in one reverse call.
+    # A factor of 2^-128 in a quadratic moves the drive cutoff up by 64 bits.
+    cutoff = shift < 0 ? 0x1p-386 : 0x1p-450
+    if shift <= 0 && first_drive !== nothing && abs(wave[first_drive]) < cutoff
+        high, low = zeros(length(x)), zeros(length(x))
+        seeds = Enzyme.BatchDuplicated(Ref(0.0), (Ref(0x1p128), Ref(ldexp(1.0, shift))))
+        Enzyme.autodiff(Enzyme.Reverse, _ad_value!, Enzyme.Const, seeds, Enzyme.Const(loss),
+                        Enzyme.BatchDuplicated(x, (high, low)))
+        factor = ldexp(1.0, -shift)
+        @. g += ifelse(isfinite(high), high * 0x1p-128, low * factor)
+    elseif iszero(shift)
+        Enzyme.autodiff(Enzyme.Reverse, f, Enzyme.Active, Enzyme.Duplicated(x, g),
+                        Enzyme.Const(config), Enzyme.Const(obs), Enzyme.Const(wave),
+                        map(Enzyme.Const, args)...)
+    else
+        g .+= ad_gradient(loss, x; seed_exponent=shift)
+    end
+    return g
+end
+
 function _projected_gradient_norm(x::Vector{Float64}, grad::Vector{Float64},
                                   lower::Vector{Float64}, upper::Vector{Float64}, active=nothing)
     length(x) == length(grad) == length(lower) == length(upper) ||
@@ -504,6 +532,10 @@ threads.
 - `gradient_backend`: `:checkpointed` (default CPU AD), `:enzyme` (monolithic AD),
   `:adjoint`, or `:finite_difference`. The optional `block_size` selects time steps
   per replayed Enzyme block; the default is that of [`checkpointed_gradient`](@ref).
+  For extreme waveforms, `:enzyme` scales each shot's reverse seed by a power
+  of two and restores the physical gradient before adding it to the survey.
+  A tiny leading pulse followed by a stronger drive can require two seeds
+  in one reverse call. Each component uses the larger seed when finite.
   Float32 finite differences multiply `cbrt(eps(Float32))`
   by `max(1, |ε∞|)` for permittivity or `max(|σ|, ω ε₀ Re[ε(ω)])` for conductivity.
   Here `ω` is 2π times the RMS nominal source frequency and `Re[ε(ω)]` is
@@ -850,8 +882,7 @@ function run_fwi_multisource(input_configs::Vector{FDTDConfig},
         for k in eachindex(configs)
             args = shot(k)
             if gradient_backend === :enzyme
-                Enzyme.autodiff(Enzyme.Reverse, forward_misfit, Enzyme.Active,
-                                Enzyme.Duplicated(x, g), Enzyme.Const.(Base.tail(args))...)
+                _add_enzyme_shot!(g, forward_misfit, args...)
             else
                 g .+= checkpointed_gradient(args...; block_size, scratch).gradient
             end
