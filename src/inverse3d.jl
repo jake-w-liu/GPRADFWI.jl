@@ -911,16 +911,27 @@ function _r3_cfl_bounds!(lower,initial,grid,cells,stride)
 end
 
 function _r3_edges(grid,mask,cells)
-    lookup=zeros(Int,size(mask))
-    lookup[cells]=eachindex(cells)
-    edges=Tuple{Int,Int,Float64}[]
-    cart=CartesianIndices(mask)
+    # _r3_mask_cells gives sorted linear indices. Each forward neighbor
+    # is a fixed offset away, so three cursors can replace a grid-sized lookup.
+    nx,ny,_ = size(mask)
+    offsets = (1,nx,nx*ny)
+    weights = map(h -> prod(grid.spacing)/h^2, grid.spacing)
+    cursor = ones(Int,3)
+    edges = Tuple{Int,Int,Float64}[]
+    sizehint!(edges,3length(cells))
+    cart = CartesianIndices(mask)
     for (a,linear) in pairs(cells)
-        i=cart[linear]
+        i = cart[linear]
         for axis in 1:3
-            if i[axis]<size(mask,axis)
-                b=lookup[i+_r3_offset(axis)]
-                b>0 && push!(edges,(a,b,prod(grid.spacing)/grid.spacing[axis]^2))
+            i[axis] < size(mask,axis) || continue
+            target = linear + offsets[axis]
+            b = cursor[axis]
+            while b <= length(cells) && cells[b] < target
+                b += 1
+            end
+            cursor[axis] = b
+            if b <= length(cells) && cells[b] == target
+                push!(edges,(a,b,weights[axis]))
             end
         end
     end

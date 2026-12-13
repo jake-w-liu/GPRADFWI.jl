@@ -244,6 +244,28 @@ function test_inverse3d_controls()
     end
 end
 
+@testset "Regularization edges use only selected voxels" begin
+    grid = YeeGrid3D(32,26,23;spacing=(.010,.011,.012))
+    mask = falses(size(grid))
+    mask[7:26,7:20,6:17] .= true
+    mask[9:3:25,9:13,7:2:12] .= false
+    # Adjacent linear indices across a row or plane boundary are not neighbors.
+    mask[end,1,1] = mask[1,2,1] = mask[1,end,2] = mask[1,1,3] = true
+    sites = findall(mask)
+    index = Dict(I => k for (k,I) in enumerate(sites))
+    expected = Tuple{Int,Int,Float64}[]
+    for (a,I) in enumerate(sites), (j,v) in enumerate((CartesianIndex(1,0,0),
+            CartesianIndex(0,1,0),CartesianIndex(0,0,1)))
+        b = get(index,I+v,0)
+        b > 0 && push!(expected,(a,b,prod(grid.spacing)/grid.spacing[j]^2))
+    end
+    cells = GPRADFWI._r3_mask_cells(grid,mask)
+    edges() = GPRADFWI._r3_edges(grid,mask,cells)
+    @test edges() == expected
+    # Allow four tuples per cell for three forward edges and allocator rounding.
+    @test (@allocated edges()) < 4length(cells)*sizeof(eltype(expected))
+end
+
 function test_device_inputs3d(backend)
     @testset "3D device-resident survey inputs $backend" begin
         g=YeeGrid3D(7,8,9;spacing=.012,npml=1)
