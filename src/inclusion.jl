@@ -201,11 +201,15 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     end
     precision in (Float32,Float64) && (!isnothing(backend) || precision === Float64) ||
         throw(ArgumentError("CPU compiler kernels use Float64; devices accept Float32 or Float64"))
+    # The boundary gradients use dense host arrays. Convert views and lower
+    # precision traces once, and use those same samples throughout the fit.
+    data = map(a -> convert(Matrix{Float64},a),observations)
+    waves = map(a -> convert(Vector{Float64},a),waveforms)
     h = precision === Float32 ? cbrt(Float64(eps(Float32))) : 2e-4
-    forward(m) = run_forward_survey(configs,waveforms,m...;backend,precision,batch_size)
+    forward(m) = run_forward_survey(configs,waves,m...;backend,precision,batch_size)
     base = forward(bg)
     weighted(gathers) = reduce(vcat,[shot_weights[k] .* vec(gathers[k] .- base[k]) for k in 1:n])
-    observed = weighted(observations)
+    observed = weighted(data)
     traces(m) = weighted(forward(m))
     function loss(m)
         residual_norm=norm(traces(m) .- observed)
@@ -284,7 +288,7 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
         g = zeros(length(cells))
         for k in 1:n
             if fit_poles
-                bars = debye_gradient(configs[k],observations[k],waveforms[k],m...,mask;
+                bars = debye_gradient(configs[k],data[k],waves[k],m...,mask;
                                       scratch=debye_scratch).gradient
                 for f in active
                     @inbounds for i in eachindex(cells)
@@ -294,9 +298,9 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
             else
                 x = vec(permutedims(hcat(m[1][mask],m[4][mask])))
                 grad = if isnothing(backend)
-                    hand_adjoint_gradient(x,configs[k],observations[k],waveforms[k],m...,mask,:both)
+                    hand_adjoint_gradient(x,configs[k],data[k],waves[k],m...,mask,:both)
                 else
-                    device_gradient(backend,x,configs[k],observations[k],waveforms[k],
+                    device_gradient(backend,x,configs[k],data[k],waves[k],
                                     m...,mask,:both;precision).gradient
                 end
                 for (a,f) in enumerate(active)

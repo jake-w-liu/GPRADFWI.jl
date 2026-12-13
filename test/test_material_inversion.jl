@@ -58,6 +58,31 @@ import KernelAbstractions
     end
 end
 
+@testset "Boundary refinement uses the same samples as the trace fit" begin
+    c = create_config(nx=8,ny=8,dx=.01,fc=400e6,npml=1,nt=14,src_ix=3,src_iy=3,
+                      rx_iy=3,rx_ix_list=[3,4])
+    wave = vcat(1.,zeros(c.nt-1))
+    bg = (fill(4.,8,8),fill(2.,8,8),fill(.22e-9,8,8),fill(.004,8,8))
+    init = copy(first(bg)); init[4:5,4:5] .= 6.
+    mask = falses(8,8); mask[2:7,2:7] .= true
+    obs = run_forward!(c,init,bg[2:end]...,wave)
+    # This first sample cannot depend on the target. Its unit residual keeps
+    # the fit from exiting before it calls the boundary gradient.
+    obs[1,2] += 1.
+    for fit_poles in (false,true)
+        fit(d,w) = fit_dispersive_inclusion([c],[d],[w],bg...,mask,init;
+                                            fit_poles,iterations=1,widths=(.5,),refinement_steps=1)
+        for (d,w) in ((Float32.(obs),Float32.(wave)),(view(obs,:,:),view(wave,:)))
+            baseline = fit(Matrix{Float64}(d),Vector{Float64}(w))
+            result = fit(d,w)
+            @test result.history == baseline.history
+            @test result.material == baseline.material
+            @test result.support == baseline.support
+            @test last(result.history).loss >= 0.5
+        end
+    end
+end
+
 @testset "Profiled conductivity, trainable support and held-out traces" begin
     nx,ny=24,22
     shots = [create_config(;nx,ny,dx=.012,fc=f,npml=3,nt=115,src_ix=i,src_iy=5,
