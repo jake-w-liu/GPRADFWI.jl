@@ -1113,17 +1113,22 @@ from("numBlockModel", "numBlockBest", "numBlockBestMB", "numBlockBestOverForward
             error("inconsistent 2D replay count at $(r.block_size) steps")
         isfinite(over_forward(r)) && over_forward(r) > 0 ||
             error("invalid 2D paired time at $(r.block_size) steps")
+        isinteger(r.peak_memory_rise_bytes) && 0 < r.peak_memory_rise_bytes <= r.process_high_water_bytes ||
+            error("invalid 2D memory rise at $(r.block_size) steps")
     end
     blocks = filter(r -> r.block_size < r.nt, ad)
     # The record of one step is the same for every block length.
     R = sweep.record_bytes / sweep.nt
     all(r -> r.record_bytes == R * r.block_size, blocks) || error("the record is not proportional to the block length")
     define("numBlockModel", count_text(round(Int, sqrt(sweep.nt * sweep.state_bytes / R))))
-    best = blocks[argmin([r.peak_memory_rise_bytes for r in blocks])]
+    best = argmin(r -> (r.peak_memory_rise_bytes, r.block_size), ad)
+    # All blocks except the last are replayed. Its length can be any
+    # integer from one through B, including B when B divides the step count.
+    last_length = mod1(Int(sweep.nt), Int(best.block_size))
+    best.block_size < sweep.nt && best.replayed_steps == sweep.nt - last_length ||
+        error("the minimum is not a blocked 2D replay of the earlier steps")
     define("numBlockBest", count_text(best.block_size)); define("numBlockBestMB", megabytes(best.peak_memory_rise_bytes))
     define("numBlockBestOverForward", sig(over_forward(best), 2))
-    0.95 * sweep.nt < best.replayed_steps < sweep.nt ||
-        error("the schedule of least memory does not repeat nearly a forward solve; revise Section 3.1")
     define("numBlockReplay", count_text(best.replayed_steps))
     define("numBlockSweepOverForward", sig(over_forward(sweep), 2))
     # The figure and Table 3 give the single sweep and the hand adjoint from different processes;

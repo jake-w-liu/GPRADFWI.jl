@@ -102,11 +102,24 @@ end
         raw_blocks = read(blocks)
         for (column, value, reason) in (("replayed_steps", -1, "2D replay count"),
                                         ("restart_states", -1, "2D replay count"),
+                                        ("peak_memory_rise_bytes", 0, "2D memory rise"),
                                         ("paired_over_forward", NaN, "2D paired time"))
             change_column(blocks,selector,column,value)
             @test_throws reason generate_controls(data)
             write(blocks, raw_blocks)
         end
+        # Make 192 the measured minimum. The last block has 68 steps.
+        prefix = join(ad_row[1:8], ',') * ","
+        rss = only(findall(==("peak_memory_rise_bytes"), split(first(block_rows), ',')))
+        low = minimum(parse(Int, split(line, ',')[rss]) for line in block_rows if occursin(",ad,", line)) ÷ 2
+        change_column(blocks, prefix * "192,", "peak_memory_rise_bytes", low)
+        measured = generate_controls(data)
+        @test measured["numBlockBest"] == "192"
+        @test measured["numBlockReplay"] == "960"
+        write(blocks, raw_blocks)
+        change_column(blocks, prefix * "1028,", "peak_memory_rise_bytes", low)
+        @test_throws "blocked 2D replay" generate_controls(data)
+        write(blocks, raw_blocks)
         loops = joinpath(data,"bench","loops_primary.csv")
         original = read(loops)
         change_column(loops,"primary,regions,ad,200,170,1028,2091,7,1028,","repetitions",3)
