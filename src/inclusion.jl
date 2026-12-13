@@ -286,6 +286,15 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
         # Apply the chain rule from the four physical maps to the occupancy
         # of every search cell. Candidate flips are accepted on actual traces.
         g = zeros(length(cells))
+        # Only the device interface needs packed parameters. All shots of
+        # this boundary update use the same material maps.
+        packed = if !fit_poles && !isnothing(backend)
+            x = Vector{Float64}(undef,2length(cells))
+            for (i,cell) in enumerate(cells)
+                x[2i-1],x[2i] = m[1][cell],m[4][cell]
+            end
+            x
+        end
         for k in 1:n
             if fit_poles
                 bars = debye_gradient(configs[k],data[k],waves[k],m...,mask;
@@ -296,15 +305,14 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
                     end
                 end
             else
-                x = vec(permutedims(hcat(m[1][mask],m[4][mask])))
                 grad = if isnothing(backend)
-                    hand_adjoint_gradient(x,configs[k],data[k],waves[k],m...,mask,:both)
+                    hand_adjoint_gradient(configs[k],data[k],waves[k],m...,mask,:both)
                 else
-                    device_gradient(backend,x,configs[k],data[k],waves[k],
+                    device_gradient(backend,packed,configs[k],data[k],waves[k],
                                     m...,mask,:both;precision).gradient
                 end
                 for (a,f) in enumerate(active)
-                    g .+= shot_weights[k]^2 .* grad[a:2:end] .* (material[f] .- bg[f][cells])
+                    @views g .+= shot_weights[k]^2 .* grad[a:2:end] .* (material[f] .- bg[f][cells])
                 end
             end
         end
