@@ -7,9 +7,12 @@ const PKG = dirname(dirname(pathof(GPRADFWI)))
 # GPR_DATA redirects the output, GPR_MAX_ITER changes the iteration cap and
 # GPR_GRADIENT=adjoint replaces the reverse-mode gradient by the hand-derived
 # adjoint in the scripts that read GRADIENT. The manuscript uses the defaults.
-const DATA = normpath(get(ENV, "GPR_DATA", joinpath(@__DIR__, "..", "..", "data")))
+const DATA_ROOT = normpath(get(ENV, "GPR_DATA", joinpath(@__DIR__, "..", "..", "data")))
+# Short runs use a separate tree even when the caller redirects the campaign.
+const DATA = haskey(ENV, "GPR_SMOKE") ? joinpath(DATA_ROOT, "smoke") : DATA_ROOT
 # An inversion stops when the line search finds no further decrease, or at the cap.
-const MAX_ITER = parse(Int, get(ENV, "GPR_MAX_ITER", "300"))
+const CAMPAIGN_ITERATIONS = 300
+const MAX_ITER = parse(Int, get(ENV, "GPR_MAX_ITER", string(CAMPAIGN_ITERATIONS)))
 const GRADIENT = Symbol(get(ENV, "GPR_GRADIENT", "checkpointed"))
 mkpath(DATA)
 
@@ -156,6 +159,11 @@ function write_geometry(ctx)
 end
 
 # Each horizontal electric antenna samples the midpoint of its own Yee edge.
+function cylinder_label(mode, lambda, iterations)
+    suffix = iterations == CAMPAIGN_ITERATIONS ? "" : "_$(iterations)"
+    return "inversion3d_$(mode)_lambda$(lambda)$suffix"
+end
+
 function write_cylinder_geometry(path, scene)
     hx, hy, _ = scene.grid.spacing
     function antenna(p, item)

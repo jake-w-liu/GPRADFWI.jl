@@ -2,8 +2,14 @@ using Test
 
 const inputs = joinpath(@__DIR__, "..", "data_generation")
 const sandbox = mktempdir()
-withenv("GPR_DATA"=>sandbox, "GPR_SMOKE"=>nothing) do
+withenv("GPR_DATA"=>sandbox, "GPR_SMOKE"=>"1", "GPR_MAX_ITER"=>"50") do
     include(joinpath(inputs, "common.jl"))
+end
+
+@testset "Reduced runs have distinct output paths" begin
+    @test DATA == joinpath(sandbox, "smoke")
+    @test cylinder_label("cuda", 0.001, MAX_ITER) == "inversion3d_cuda_lambda0.001_50"
+    @test cylinder_label("cuda", 0.001, 300) == "inversion3d_cuda_lambda0.001"
 end
 
 @testset "Interrupted writes preserve campaign tables" begin

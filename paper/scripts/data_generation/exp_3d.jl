@@ -2,7 +2,7 @@
 # The cylinder is oblique to the acquisition grid, so no 2D section represents it.
 # Arguments:
 #   gradient    ad (Enzyme, CPU), adjoint (hand-derived, CPU) or cuda (hand-derived, GPU)
-#   iterations  default MAX_ITER; another cap is appended to the names of the tables
+#   iterations  default MAX_ITER; only the 300-iteration campaign uses the main filenames
 #   lambda      weight of the smoothness penalty, default 1e-3
 include("common.jl")
 
@@ -30,7 +30,7 @@ function main(mode, iterations, lambda)
     seconds = @elapsed r = run_fwi3d(s.grid, s.host, s.sources, s.receivers, waves, observed, s.window;
         param_type=:eps_inf, max_iter=iterations, lambda, callback=record, verbose=false, options...)
     est, truth, host = r.eps_inf_est, s.truth.eps_inf, s.host.eps_inf
-    label = "inversion3d_$(mode)_lambda$(lambda)" * (iterations == MAX_ITER ? "" : "_$(iterations)")
+    label = cylinder_label(mode, lambda, iterations)
     row = (; gradient=mode, nx=N[1], ny=N[2], nz=N[3], spacing_m=H, dt_s=s.grid.dt, steps=NT, centre_frequency_hz=FC,
              shots=ns, traces_per_shot=length(s.receivers), parameters=count(s.window), target_voxels=count(s.target),
              lambda, iterations=r.n_iter, data_initial=first(r.loss_data_history), data_final=last(r.loss_data_history),
