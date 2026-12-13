@@ -245,3 +245,31 @@ end
         end
     end
 end
+
+@testset "A late pulse cannot suppress an attenuated first arrival" begin
+    distance = 100
+    c = create_config(nx=distance+5,ny=5,dx=.01,fc=500e6,npml=0,nt=distance+1,
+                      src_ix=3,src_iy=3,rx_iy=3,rx_ix_list=[3,3+distance])
+    e = fill(16.,c.nx,c.ny)
+    z = zero(e)
+    mask = falses(size(e))
+    mask[3+distance,3] = true
+    w = zeros(c.nt)
+    w[1], w[end] = 0x1p-10, 0x1p473
+    data = zeros(c.nt,2)
+    # One horizontal path reaches the last receiver on the last step.
+    # Only its last electric update depends on the selected permittivity.
+    h, D = big(c.dt), 16big(eps0)
+    field = h*w[1]/(D*big(c.dx)^2) * (h^2/(D*big(mu0)*big(c.dx)^2))^distance
+    expected = Float64(-field^2/16)
+    @test abs(expected) > floatmin(Float64)
+    scratch = Any[]
+    for block_size in (17,c.nt)
+        r = checkpointed_gradient([16.],c,data,w,e,z,z,z,mask;block_size,scratch)
+        # Allow roundoff over the 100-cell propagation path.
+        @test only(r.gradient) ≈ expected rtol=2e-13
+        @test r.stats.replayed_steps == 2*(c.nt + r.schedule.replayed_steps)
+    end
+    fit = run_fwi(c,data,w,e,z,z,z,mask;gradient_backend=:enzyme,max_iter=0,verbose=false)
+    @test only(fit.grad_norm_history) ≈ abs(expected) rtol=2e-13
+end

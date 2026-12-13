@@ -152,11 +152,10 @@ function _add_enzyme_shot!(g, f::F, x, config, obs, wave, args::Vararg{Any,N}) w
     shift = 0 < peak < 0x1p-450 ? 128 : peak > 0x1p450 ? -128 : 0
     first_drive = findfirst(!iszero, wave)
     loss(z) = f(z, config, obs, wave, args...)
-    # A later peak may arrive too late or have zero residual. If the leading
-    # pulse alone would need a larger seed, carry both in one reverse call.
-    # A factor of 2^-128 in a quadratic moves the drive cutoff up by 64 bits.
-    cutoff = shift < 0 ? 0x1p-386 : 0x1p-450
-    if shift <= 0 && first_drive !== nothing && abs(wave[first_drive]) < cutoff
+    # A drive can reach another cell much weaker than it left the source.
+    # When reducing the seed, protect any pulse with time to propagate.
+    if first_drive !== nothing && ((shift < 0 && first_drive < length(wave)) ||
+                                  (shift == 0 && abs(wave[first_drive]) < 0x1p-450))
         high, low = zeros(length(x)), zeros(length(x))
         seeds = Enzyme.BatchDuplicated(Ref(0.0), (Ref(0x1p128), Ref(ldexp(1.0, shift))))
         Enzyme.autodiff(Enzyme.Reverse, _ad_value!, Enzyme.Const, seeds, Enzyme.Const(loss),
