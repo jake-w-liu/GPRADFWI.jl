@@ -103,13 +103,17 @@ end
 # the weight after subtracting each observation, including its correction.
 function _weighted_traces(gathers, target, weights)
     T = promote_type(Float64, mapreduce(typeof, promote_type, weights))
-    result = Vector{T}(undef, sum(length, gathers))
+    return _weighted_traces!(Vector{T}(undef, sum(length, gathers)),gathers,target,weights)
+end
+
+function _weighted_traces!(result, gathers, target, weights)
     offset = 0
     for k in eachindex(gathers)
         rows = offset+1:offset+length(gathers[k])
         result[rows] .= weights[k] .* (vec(gathers[k]) .- vec(target[k]))
         offset = last(rows)
     end
+    offset == length(result) || throw(DimensionMismatch("residual length differs from the survey"))
     return result
 end
 
@@ -268,8 +272,11 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     base = forward(bg)
     # Differencing two large scattered fields can erase a small mismatch.
     # Use the background only for stopping scales and the material Jacobian.
-    weighted(gathers,target) = _weighted_traces(gathers,target,shot_weights)
-    observed = weighted(base,data)
+    observed = _weighted_traces(base,data,shot_weights)
+    # Every trial consumes its residual before the next prediction. Keep
+    # the reference separate for the stopping test and the final Jacobian.
+    residual = similar(observed)
+    weighted(gathers,target) = _weighted_traces!(residual,gathers,target,shot_weights)
     traces(m) = weighted(forward(m),data)
     function loss(m)
         residual_norm=norm(traces(m))

@@ -286,6 +286,21 @@ end
     @test r.tau_est == truth[3]
 end
 
+@testset "A reusable inclusion residual keeps its reference intact" begin
+    pred = [fill(3.,257,9),fill(-1.,133,11)]
+    data = [ones(size(g)) for g in pred]
+    w = (.75,2.)
+    reference = GPRADFWI._weighted_traces(pred,data,w)
+    expected = vcat(fill(1.5,length(pred[1])),fill(-4.,length(pred[2])))
+    work = similar(reference)
+    pack(g) = GPRADFWI._weighted_traces!(work,g,data,w)
+    @test pack(pred) == expected
+    @test iszero(pack(data))
+    @test pack(pred) === work && work == reference == expected
+    @test (@allocated pack(pred)) < sizeof(work) ÷ 2
+    @test_throws DimensionMismatch GPRADFWI._weighted_traces!(similar(work,length(work)+1),pred,data,w)
+end
+
 @testset "A single output buffer for ragged weighted residuals" begin
     x = 2.0^54
     gathers = [fill(x,257,9),fill(3.,133,11)]
