@@ -25,17 +25,11 @@ else
 end
 
 rows = NamedTuple[]
+const score_window = window_scores(mask, truth, host[1], targets)
 function record(state)
-    est = copy(host[1])
-    est[mask] .= state.params
-    scores = map(targets) do (name, cells)
-        r = target_recovery(est, truth, host[1], cells)
-        (Symbol(name, "_mean") => r.target_mean, Symbol(name, "_extreme") => r.target_extreme,
-         Symbol(name, "_recovery_pct") => r.contrast_recovery_pct)
-    end
     push!(rows, (; iteration=state.iteration, total=state.loss_total, data=state.loss_data,
                    regularization=state.loss_reg_eps, gradient_norm=state.grad_norm,
-                   rmse=sqrt(mean(abs2, (est .- truth)[mask])), Iterators.flatten(scores)...))
+                   score_window(state.params)...))
 end
 seconds = @elapsed r = run_fwi_multisource(
     ctx.configs, obs, ctx.src_waveforms, host..., mask;

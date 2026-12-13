@@ -90,6 +90,24 @@ history_rows(r) = [(; iteration=k-1, total=r.loss_history[k], data=r.loss_data_h
 
 reduction_pct(h) = 100 * (1 - last(h) / first(h))
 
+# Score the packed parameters of each accepted step. Preselect the window
+# once, keeping the same cell order as the full-grid mask.
+function window_scores(mask, truth, background, targets)
+    goal, host = truth[mask], background[mask]
+    regions = map(targets) do (name, cells)
+        all(mask[cells]) || error("target $name extends outside the inversion window")
+        name => cells[mask]
+    end
+    return function (params)
+        scores = map(regions) do (name, cells)
+            r = target_recovery(params, goal, host, cells)
+            (Symbol(name, "_mean") => r.target_mean, Symbol(name, "_extreme") => r.target_extreme,
+             Symbol(name, "_recovery_pct") => r.contrast_recovery_pct)
+        end
+        return (; rmse=sqrt(mean(abs2, params .- goal)), Iterators.flatten(scores)...)
+    end
+end
+
 # Inversion window that extends well beyond the target of the primary scene
 # on every side.
 function large_window(ctx)
