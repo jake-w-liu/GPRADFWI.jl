@@ -166,7 +166,16 @@ end
 # bytes, minimize the continuous one-level model before rounding. A caller that names a block length
 # chooses the levels itself.
 function _ad3_schedule(nt,block_size,segment_size,state_bytes,record_step_bytes)
-    isnothing(block_size) || return Int(block_size),segment_size
+    if !isnothing(block_size)
+        # The taped loop uses signed Int indices. Normalize both lengths before
+        # division so an unsigned or wider segment cannot change the index type.
+        0 < block_size <= typemax(Int) || throw(ArgumentError("block_size must fit a positive Int"))
+        block = Int(block_size)
+        isnothing(segment_size) && return block,nothing
+        0 < segment_size <= typemax(Int) && Int(segment_size) % block == 0 ||
+            throw(ArgumentError("segment_size must fit a positive Int and be a multiple of block_size"))
+        return block,Int(segment_size)
+    end
     isnothing(segment_size) || throw(ArgumentError("segment_size needs an explicit block_size"))
     steps = max(nt,1)
     (record_step_bytes == 0 || record_step_bytes <= _AD_RECORD_BUDGET ÷ steps) && return steps,nothing

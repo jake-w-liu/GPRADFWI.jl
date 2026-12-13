@@ -77,6 +77,9 @@ end
                                (b.gradient.eps_inf,b.gradient.sigma,b.gradient.strengths...,b.gradient.relaxation_times...))))
     one = ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=3,pole_gradients=true)
     two = ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=3,segment_size=12,pole_gradients=true)
+    wide = ad_gradient3d(grid,model,source,rx,wave,obs;mask,block_size=Int128(3),
+                         segment_size=UInt64(12),pole_gradients=true)
+    @test isequal(wide,two)
     same(two,one)
     foreach(check,two.gradient.strengths,ref.gradient.strengths)
     foreach(check,two.gradient.relaxation_times,ref.gradient.relaxation_times)
@@ -118,6 +121,9 @@ end
     @test GPRADFWI._ad3_schedule(1312,nothing,nothing,S,R) == (round(Int,sqrt(1312*100)),nothing)
     @test GPRADFWI._ad3_schedule(1,nothing,nothing,S,R) == (1,nothing)
     @test GPRADFWI._ad3_schedule(560,24,nothing,S,R) == (24,nothing)
+    @test GPRADFWI._ad3_schedule(35,UInt16(4),Int128(8),S,R) === (4,8)
+    @test_throws ArgumentError GPRADFWI._ad3_schedule(35,1,big(typemax(Int))+1,S,R)
+    @test_throws ArgumentError GPRADFWI._ad3_schedule(35,typemax(UInt),nothing,S,R)
     @test GPRADFWI._ad3_schedule(560,nothing,nothing,S,0) == (560,nothing)
     # The state bytes before the state exists.
     np = length(model.strengths)
