@@ -3,6 +3,29 @@ module TestBenchmarkSplit
 using Test
 include(joinpath(@__DIR__, "..", "examples", "benchmark_split.jl"))
 
+@testset "The isolated step writes a full record at every time" begin
+    cfg = create_config(nx=14, ny=12, dx=0.01, fc=650e6, npml=2, nt=8,
+                        src_ix=6, src_iy=5, rx_ix_list=[6], rx_iy=5)
+    e, d, t, s = map(v -> fill(v, cfg.nx, cfg.ny), (4.0, 1.5, 0.3e-9, 0.006))
+    mask = falses(size(e))
+    mask[6:8,5:6] .= true
+    q = (; cfg, e, d, t, s, mask, x=e[mask], wave=[1e-4; zeros(cfg.nt-1)])
+    a, b = split_arguments(q), split_arguments(q)
+    foreach(v -> fill!(v, NaN), a.record)
+    split_steps!(a, q)
+    for values in (a.record.e, a.record.q, a.record.p)
+        @test length(values) == count(mask) * cfg.nt
+        @test all(isfinite, values)
+    end
+    GPRADFWI._flush_subnormals() do
+        GPRADFWI._ad_block_loss!(b.state, b.material, b.rows, b.fixed, b.polarization, b.prof,
+                                 cfg, q.wave, zeros(cfg.nt, 1), b.window, b.record, b.receivers,
+                                 1, cfg.nt, b.parts, Val(:single))
+    end
+    @test a.record == b.record
+    @test a.state == b.state
+end
+
 # Local to this module. Subtracting the worker's share (at most one processor)
 # leaves the first two samples over the limit and the third within it.
 const events = Symbol[]

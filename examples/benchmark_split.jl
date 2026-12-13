@@ -61,6 +61,20 @@ function timed_split_part(f, k)
     return timed_quietly(getproperty(f, k); on_retry)
 end
 
+# Match the per-step record layout of _ad_block_loss! without evaluating
+# receiver residuals. The slot is a zero-based offset in each history array.
+function split_steps!(a, q)
+    G = GPRADFWI
+    G._flush_subnormals() do
+        reset!(a)
+        cells = G._ad_window_cells(a.window)
+        for n in 1:q.cfg.nt
+            G._ad_step!(a.state, a.material, a.fixed, a.polarization, a.prof, q.cfg, a.rows, a.window,
+                        a.record, (n - 1) * cells, q.wave[n])
+        end
+    end
+end
+
 function split_worker(scale, reps, path)
     processor = bind_processor()
     G = GPRADFWI
@@ -76,13 +90,7 @@ function split_worker(scale, reps, path)
         eps_inf, sigma = G._unpack_material_maps(q.x, q.e, q.s, q.mask, :eps_inf)
         return (; a,
             forward = () -> forward_with(G._wave_step!, q),
-            ad_step = () -> G._flush_subnormals() do
-                reset!(a)
-                for n in 1:q.cfg.nt
-                    G._ad_step!(a.state, a.material, a.fixed, a.polarization, a.prof, q.cfg, a.rows, a.window,
-                                a.record, n - 1, q.wave[n])
-                end
-            end,
+            ad_step = () -> split_steps!(a, q),
             ad_forward = () -> G._flush_subnormals() do
                 reset!(a)
                 tape[] = fwd(Enzyme.Const(G._ad_block_loss!), args...)[1]
