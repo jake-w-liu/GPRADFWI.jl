@@ -180,7 +180,8 @@ function _pml2_coefficients(d,npml,order,peak,kmax,amax,dt)
     exponent = -(s/k+alpha)*dt/eps0
     b = exp(exponent)
     iszero(s) && return b,0.0,k
-    change = isone(b) ? expm1(exponent) : b-1
+    # Subtraction can lose over half the significand before b rounds to one.
+    change = exponent > -sqrt(eps(Float64)) ? expm1(exponent) : b-1
     denominator = s*k+k^2*alpha
     c = isfinite(denominator) ? (s/denominator)*change : _pml_scaled_gain(s,k,alpha,change)
     return b,c,k

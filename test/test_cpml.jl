@@ -15,6 +15,15 @@
         b,c,_=GPRADFWI._pml2_coefficients(.25,2,32,1.,1.,0.,eps0)
         @test b==1
         @test c ≈ -(.25^32) rtol=2eps()
+        # On the first interior electric node d = 1/2. The decay differs
+        # from one by two ulps, but the convolution gain still has full precision.
+        weak=CPMLParams(npml=2,sigma_fac=1e-15,kappa_max=1.,alpha_max=0.)
+        cfg=FDTDConfig(7,7,config.dx,config.dy,config.dt,3,weak,config.source,config.rx_ix,config.rx_iy)
+        prof=GPRADFWI.init_cpml(cfg)
+        rate=big(weak.sigma_fac)*2*(1//2)^3/(big(eta0)*big(cfg.dx))
+        gain=Float64(expm1(-rate*big(cfg.dt)/big(eps0)))
+        @test prof.be_x[2] < 1
+        @test prof.ce_x[2] ≈ gain rtol=4eps() # rounded profile and exponent
         _,c,_=GPRADFWI._pml2_coefficients(1.,2,3,1e200,1e200,0.,eps0)
         @test c ≈ expm1(-1.)/1e200 rtol=2eps()
     end
