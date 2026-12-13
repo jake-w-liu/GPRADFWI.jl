@@ -1,7 +1,8 @@
 # Cost of the 3D reverse-mode gradient relative to a forward solve and to the
 # hand-derived adjoint: time, peak memory, the growth of the reverse-mode
 # record with the block length, and the effect of the loop structure.
-#   julia --project=. examples/benchmark_ad3d.jl [output.csv] [small|medium|large|cylinder|cylinder_blocks|cylinder_together|extruded|extruded_short ...]
+#   julia +1.13.5 --threads=1,1 --project=. examples/benchmark_ad3d.jl results.csv cylinder
+# Omit the path for standard output. Omit scales to run all of AD3D_METHODS.
 # Each row is measured in a fresh process with one computing thread. The model
 # differs from voxel to voxel, as an inversion iterate does (inside the window
 # on the two scenes of the manuscript), so every method reads full coefficient
@@ -365,6 +366,17 @@ function compare_ad3d(io,scales=keys(AD3D_METHODS))
     end
 end
 
+function ad3d_arguments(args)
+    # A scale on its own selects the problems to print. In particular, never
+    # open a file called "cylinder" when the caller omitted the CSV path.
+    path = isempty(args) || haskey(AD3D_METHODS, Symbol(first(args))) ? nothing : first(args)
+    names = isnothing(path) ? args : args[2:end]
+    scales = isempty(names) ? keys(AD3D_METHODS) : Tuple(Symbol.(names))
+    all(scale -> haskey(AD3D_METHODS, scale), scales) ||
+        throw(ArgumentError("usage: benchmark_ad3d.jl [output.csv] [$(join(keys(AD3D_METHODS), '|')) ...]"))
+    return path, scales
+end
+
 if abspath(PROGRAM_FILE)==@__FILE__
     if length(ARGS)==3 && ARGS[1]=="--trial"
         scale = Symbol(ARGS[2])
@@ -373,11 +385,12 @@ if abspath(PROGRAM_FILE)==@__FILE__
         haskey(AD3D_METHODS,scale) && (ARGS[3] in single.(AD3D_METHODS[scale]) ||
             occursin(r"^(block_[1-9][0-9]*|two_level(_[1-9][0-9]*_[1-9][0-9]*)?)(_poles)?$",ARGS[3])) || error("unknown scale or method")
         ad3d_trial(scale,ARGS[3])
-    elseif isempty(ARGS)
-        compare_ad3d(stdout)
     else
-        scales = length(ARGS)==1 ? keys(AD3D_METHODS) : Symbol.(ARGS[2:end])
-        all(scale -> haskey(AD3D_METHODS,scale),scales) || error("usage: benchmark_ad3d.jl [output.csv] [small|medium|large|cylinder|cylinder_blocks|cylinder_together|extruded|extruded_short ...]")
-        open(io -> compare_ad3d(io,scales),first(ARGS),"w")
+        path, scales = ad3d_arguments(ARGS)
+        if isnothing(path)
+            compare_ad3d(stdout, scales)
+        else
+            open(io -> compare_ad3d(io, scales), path, "w")
+        end
     end
 end
