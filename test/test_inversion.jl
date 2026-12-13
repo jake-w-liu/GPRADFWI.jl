@@ -624,6 +624,30 @@ end
     @test all(passes)
 end
 
+@testset "Inversion accepts the same rounded CFL boundary as propagation" begin
+    b = create_config(nx=12, ny=12, dx=0.01, fc=600e6, npml=2, nt=9,
+                      src_ix=6, src_iy=6, rx_iy=4, rx_ix_list=[4, 8])
+    mask = falses(12, 12)
+    mask[6, 6] = true
+    wave = [0.1; zeros(8)]
+    z = zeros(12, 12)
+    # The inverse formula rounds up in the first example. In the second it
+    # rounds down, and subtracting the pole strength gives exactly zero.
+    for (dt, ei, de) in ((2.0311714639303e-11, 0.7415912116191803, 0.0),
+                         (1.2302087100741277e-11, 4.0, 0.27203763880803117))
+        c = FDTDConfig(12, 12, b.dx, b.dy, dt, b.nt, b.cpml, b.source, b.rx_ix, b.rx_iy)
+        permittivity, strength = fill(ei, 12, 12), fill(de, 12, 12)
+        obs = run_forward!(c, permittivity, strength, z, z, wave)
+        @test all(isfinite, obs)
+        @test run_fwi(c, obs, wave, permittivity, strength, z, z, mask;
+                      max_iter=0, verbose=false, gradient_backend=:adjoint).loss_history == [0.0]
+        bound = GPRADFWI._stable_eps_floor([c], de)
+        @test 0 < bound <= ei
+        @test GPRADFWI._validate_material_cfl(c, bound + de) === nothing
+        @test_throws DomainError GPRADFWI._validate_material_cfl(c, prevfloat(bound) + de)
+    end
+end
+
 @testset "Subnormal flushing stays inside the numerical work" begin
     # The helper flushes inside and restores the caller's mode, also after an error.
     @test !get_zero_subnormals()

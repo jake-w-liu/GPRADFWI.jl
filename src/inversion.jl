@@ -619,14 +619,16 @@ function run_fwi_multisource(configs::Vector{FDTDConfig},
     if param_type === :both
         scale[2:2:end] .= sigma_scale
     end
-    if param_type !== :sigma
+    # Every validated shot meets the vacuum limit, so a unit lower bound suffices.
+    if param_type !== :sigma && lower_bound < 1.0
         # All shots must be stable, including one-sided finite-difference probes.
         floor_without_pole = _stable_eps_floor(configs)
-        for (k, cell) in enumerate(findall(param_mask))
-            idx = (k - 1) * param_stride + 1
-            instantaneous = tau_map[cell] == 0.0 ? Float64(deps_map[cell]) : 0.0
-            floor = iszero(instantaneous) ? floor_without_pole : _stable_eps_floor(configs, instantaneous)
-            lb_vec[idx] = max(lb_vec[idx], floor)
+        if lower_bound < floor_without_pole
+            for (k, cell) in enumerate(findall(param_mask))
+                idx = (k - 1) * param_stride + 1
+                instantaneous = tau_map[cell] == 0.0 ? Float64(deps_map[cell]) : 0.0
+                lb_vec[idx] = max(lb_vec[idx], _eps_floor_with_pole(floor_without_pole, instantaneous))
+            end
         end
     end
     function survey(x, with_gradient)

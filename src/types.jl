@@ -146,18 +146,36 @@ macro _flushing(def)
     return esc(def)
 end
 
-# The least eps_inf that passes `_validate_material_cfl` for every shot when the
-# cell also holds an instantaneous pole of the given strength (zero otherwise).
-# The bound is raised by single ulps until the check's own arithmetic accepts it,
-# so an iterate on the bound never fails the check by a rounding error.
-function _stable_eps_floor(configs, instantaneous::Float64=0.0)
-    lb = maximum(c -> (c.dt / _vacuum_cfl(c.dx, c.dy))^2, configs) - instantaneous
-    for _ in 1:64
-        e = lb + instantaneous
-        e > 0.0 && all(c -> c.dt <= sqrt(e) * _vacuum_cfl(c.dx, c.dy), configs) && return lb
-        lb = nextfloat(lb)
+# Nonnegative Float64 values are ordered by their bit patterns. Bisect these
+# integers to find the first positive value accepted by the forward arithmetic.
+# The validated time step always admits vacuum (effective permittivity one).
+function _first_stable_eps(accepts, upper::Float64)
+    lo, hi = UInt64(0), reinterpret(UInt64, upper)
+    while hi - lo > 1
+        mid = lo + ((hi - lo) >> 1)
+        if accepts(reinterpret(Float64, mid))
+            hi = mid
+        else
+            lo = mid
+        end
     end
-    error("no stable lower bound of eps_inf found near $lb")
+    return reinterpret(Float64, hi)
+end
+
+# Solve for the effective permittivity before removing any instantaneous pole.
+# Near cancellation, many successive eps_inf values round to the same sum.
+function _eps_floor_with_pole(required, instantaneous)
+    iszero(instantaneous) && return required
+    instantaneous >= required && return nextfloat(0.0)
+    return _first_stable_eps(e -> e + instantaneous >= required, required)
+end
+
+function _stable_eps_floor(configs, instantaneous::Float64=0.0)
+    required = maximum(configs) do c
+        vacuum = _vacuum_cfl(c.dx, c.dy)
+        _first_stable_eps(e -> c.dt <= sqrt(e) * vacuum, 1.0)
+    end
+    return _eps_floor_with_pole(required, instantaneous)
 end
 
 function _validate_param_mask(mask::AbstractMatrix{Bool}, config::FDTDConfig)

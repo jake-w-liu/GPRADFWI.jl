@@ -203,7 +203,7 @@ function run_fwi_multipole(configs::AbstractVector{FDTDConfig},
         end
         return g
     end
-    cfl_bound = _stable_eps_floor(configs)
+    cfl_bound = lower_bound >= 1.0 ? lower_bound : _stable_eps_floor(configs)
     result = _projected_lbfgs(terms, gradient, x0, fill(max(lower_bound, cfl_bound), length(x0)),
                               fill(upper_bound, length(x0)); max_iter, verbose, callback)
     estimate = copy(eps_init)
