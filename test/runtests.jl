@@ -10,6 +10,7 @@ using Statistics
 
 include("test_constants.jl")
 include("test_peak_memory.jl")
+include("test_benchmark_checkpoint_blocks.jl")
 include("test_benchmark_gradients.jl")
 include("test_benchmark_ad3d.jl")
 include("test_sources.jl")
