@@ -32,17 +32,18 @@ const busy = [4.0, 2.0, 1.0]
 wait_for_quiet(::Float64; window=5.0, windows=3) = push!(waits, windows)
 busy_processors(::NamedTuple, ::NamedTuple) = popfirst!(busy)
 
-function worker_rows(limit)
+function worker_rows(limit, block_size=6)
     withenv("GPR_BENCH_MAX_OTHER_LOAD" => limit, "GPR_BENCH_CPU" => nothing) do
         mktempdir() do dir
             path = joinpath(dir, "survey")
-            benchmark_worker(:forward, Val(:tiny), 2, 6, path)
+            benchmark_worker(:forward, Val(:tiny), 2, block_size, path)
             deserialize(path).rows
         end
     end
 end
 
 @testset "Optional load limit for survey timings" begin
+    @test length(worker_rows(nothing, nothing)) == 2
     for limit in (nothing, "")
         rows = worker_rows(limit)
         @test getproperty.(rows, :replicate) == [1, 2]

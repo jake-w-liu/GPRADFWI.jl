@@ -125,7 +125,11 @@ function benchmark_worker(method, scale, reps, block_size, path, shared_observat
         ctx = (; ctx..., obs)
     end
     cfg = first(ctx.configs)
-    isnothing(block_size) && (block_size = checkpoint_schedule(cfg, ctx.mask).block_size)
+    # Only the checkpointed solve uses the mask-aware schedule. The other
+    # workers can load a previous checkout without that API.
+    if method === :checkpoint && isnothing(block_size)
+        block_size = checkpoint_schedule(cfg, ctx.mask).block_size
+    end
     small = compilation_context()
     survey_evaluation(method, small, small.x, 6)
     # Compile the sampler itself before observing the real survey.
