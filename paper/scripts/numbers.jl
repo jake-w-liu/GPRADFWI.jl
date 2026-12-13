@@ -378,9 +378,14 @@ from("numPrimaryIterations", "numPrimaryHandIterations", "numPrimaryAdHandDiff",
 end
 
 "Trace of an inversion scored after every iteration (scripts/exp_convergence.jl)."
-function convergence(label)
-    path = joinpath(DATA, "$(label)_convergence.csv")
+function convergence(label, root=DATA)
+    path = joinpath(root, "$(label)_convergence.csv")
     note = comment(path)
+    weight = match(r"_lambda([^_]+)", label)
+    expected = isnothing(weight) ? 1.0 : parse(Float64, weight[1])
+    recorded = match(r"(?:^|;\s*)lambda=([^;]+)", note)
+    !isnothing(recorded) && tryparse(Float64, recorded[1]) == expected ||
+        error("penalty weight does not match $label")
     number(key) = parse(Int, match(Regex(key * "=(\\d+)"), note)[1])
     t = table(path)
     iterations = number("iterations completed")

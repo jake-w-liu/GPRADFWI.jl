@@ -82,6 +82,19 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         @test_throws "require iteration_cap" check_primary(ad, b, h, maps)
     end
 
+    @testset "The penalty sweep uses the recorded weight" begin
+        mktempdir() do dir
+            high = joinpath(DATA, "primary_lambda10.0_convergence.csv")
+            low = "primary_lambda0.1"
+            cp(high, joinpath(dir, low * "_convergence.csv"))
+            @test_throws "penalty weight" convergence(low, dir)
+            cp(high, joinpath(dir, "two_targets_convergence.csv"))
+            @test_throws "penalty weight" convergence("two_targets", dir)
+            @test convergence(low).parameters == 2091
+            @test convergence("window_1500").parameters == 6916
+        end
+    end
+
     @testset "Cylinder summaries, models and histories" begin
         label = "cuda_lambda0.001"
         s, model = inversion3d(label)
