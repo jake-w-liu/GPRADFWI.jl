@@ -65,6 +65,21 @@ end
     @test saved.observed==before
 end
 
+@testset "One Enzyme receiver layout for ragged 3D surveys" begin
+    g = YeeGrid3D(5,6,7;spacing=.01)
+    src = YeePoint3D(2,3,4,:Ex)
+    rx = [src,YeePoint3D(4,2,3,:Hz),src,YeePoint3D(1,3,4,:Ey)]
+    # A change of container rank must not trigger compilation inside a batch.
+    for receivers in (rx,reshape(rx,2,2),Tuple(rx),view(reshape(rx,2,2),:,:))
+        _,points = GPRADFWI._r3_inputs(g,src,receivers,[1e-6],zeros(1,4))
+        layout = GPRADFWI._ad3_receivers(size(g),points)
+        @test layout.offset isa Vector{Int}
+        @test layout.component isa Vector{Int}
+        @test layout.offset == [101,68,101,100]
+        @test layout.component == [1,6,1,2]
+    end
+end
+
 @testset "Sparse 3D host masks use storage proportional to selected cells" begin
     grid=YeeGrid3D(100,80,64;spacing=.01,npml=4)
     mask=falses(size(grid))

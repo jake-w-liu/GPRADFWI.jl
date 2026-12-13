@@ -394,7 +394,10 @@ end
 # receiver points of `_yee3_point` on a grid of `dims` cells.
 function _ad3_receivers(dims, points)
     cell = LinearIndices(dims)
-    return (; offset=[cell[p[1], p[2], p[3]] - 1 for p in points], component=[p[4] for p in points])
+    # A survey can mix vector and matrix gathers. The offsets and components
+    # must have one concrete layout when Enzyme compiles the first shot.
+    return (; offset=vec([cell[p[1], p[2], p[3]] - 1 for p in points]),
+              component=vec([p[4] for p in points]))
 end
 
 # Component u of the fields at zero-based offset o; E and H hold (memory, pointer) pairs.
