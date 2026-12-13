@@ -109,7 +109,15 @@ end
 busy_processors(a, b) = b.total > a.total ? b.processors * (b.busy - a.busy) / (b.total - a.total) : 0.0
 
 "The limit on the other load in GPR_BENCH_MAX_OTHER_LOAD, or `nothing` without one."
-other_load_limit() = tryparse(Float64, get(ENV, "GPR_BENCH_MAX_OTHER_LOAD", ""))
+function other_load_limit()
+    setting = get(ENV, "GPR_BENCH_MAX_OTHER_LOAD", "")
+    isempty(setting) && return nothing
+    limit = tryparse(Float64, setting)
+    # NaN and negative limits can never admit even an idle machine.
+    !isnothing(limit) && isfinite(limit) && limit >= 0 ||
+        throw(ArgumentError("GPR_BENCH_MAX_OTHER_LOAD must be finite and nonnegative"))
+    return limit
+end
 
 "Wait for a quiet machine when GPR_BENCH_MAX_OTHER_LOAD sets a limit. The calling process must be idle meanwhile."
 wait_for_quiet() = (limit = other_load_limit(); isnothing(limit) || wait_for_quiet(limit); nothing)

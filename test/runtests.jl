@@ -9,6 +9,7 @@ using Random
 using Statistics
 
 include("test_constants.jl")
+include("test_peak_memory.jl")
 include("test_sources.jl")
 include("test_debye.jl")
 include("test_cpml.jl")
