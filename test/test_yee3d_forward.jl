@@ -199,6 +199,28 @@ end
     @test all(iszero,total[1][:,5])
 end
 
+@testset "3D host shots restart from caller fields without component-sized temporaries" begin
+    # Stay below the threshold for a threaded time step.
+    grid = YeeGrid3D(15,13,10;spacing=.01,npml=2)
+    model = DebyeModel3D(3.2,.004;strengths=.8,relaxation_times=3grid.dt)
+    p = YeePoint3D(2,3,4,:Ey)
+    rx = [p,YeePoint3D(1,3,4,:Ey),YeePoint3D(3,4,5,:Hz)]
+    initial = (E=ntuple(c->fill(Float64(c),size(grid)),3),
+               H=ntuple(c->fill(c/400,size(grid)),3))
+    before = deepcopy(initial)
+    wave = [1e-6,0.,-1e-6]
+    survey(n) = forward3d_survey(grid,model,fill(p,n),fill(rx,n),fill(wave,n);initial_fields=initial)
+    first_shot = only(survey(1))
+    @test !iszero(first_shot) && iszero(first_shot[:,2])
+    @test survey(4) == fill(first_shot,4)
+    @test initial == before
+    # Three more shots need small recorders and traces, less than one field.
+    bytes(n) = @allocated survey(n)
+    bytes(1)
+    bytes(4)
+    @test bytes(4)-bytes(1) < sizeof(initial.E[1])
+end
+
 # Dense auxiliary fields and the Levi-Civita symbol give an independent
 # reference for the compact six-face CPML and the two staggered vector curls.
 function dense_curl!(out,input,memory,g,magnetic)

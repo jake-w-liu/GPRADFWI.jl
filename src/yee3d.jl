@@ -969,6 +969,23 @@ function _yee3_recorder(ctx,grid,points,nt,T)
     return (; nodes=_yee3_upload(ctx.backend,nodes),components=_yee3_upload(ctx.backend,components),values)
 end
 
+# Specialize the activity test once per component, outside the voxel loop.
+function _yee3_initial_component!(dest,values,n,mag,component::Val)
+    size(values)==n || throw(DimensionMismatch("initial field must match the Yee grid"))
+    # The host workspace owns its arrays. Other backends still transfer a
+    # complete checked component after clearing the inactive entries.
+    host = dest isa Array && values isa StridedArray ? copyto!(dest,values) :
+           Array{eltype(dest),3}(values)
+    all(isfinite,host) || throw(ArgumentError("initial fields must be finite"))
+    @inbounds for I in CartesianIndices(host)
+        i,j,k = Tuple(I)
+        active = mag ? _yee3_hactive(component,i,j,k,n) : _yee3_eactive(component,i,j,k,n)
+        active || (host[I]=0)
+    end
+    host === dest || copyto!(dest,host)
+    return nothing
+end
+
 function _yee3_initialize!(s,g,initial,reset)
     if reset
         for group in s, field in group
@@ -981,16 +998,7 @@ function _yee3_initialize!(s,g,initial,reset)
     for (mag,components,destination) in ((false,initial.E,s.E),(true,initial.H,s.H))
         length(components)==3 || throw(DimensionMismatch("initial field needs three components"))
         for c in 1:3
-            values = components[c]
-            size(values)==g.n || throw(DimensionMismatch("initial field must match the Yee grid"))
-            host = Array{eltype(destination[c]),3}(values)
-            all(isfinite,host) || throw(ArgumentError("initial fields must be finite"))
-            @inbounds for I in CartesianIndices(host)
-                i,j,k = Tuple(I)
-                active = mag ? _yee3_hactive(Val(c),i,j,k,g.n) : _yee3_eactive(Val(c),i,j,k,g.n)
-                active || (host[I]=0)
-            end
-            copyto!(destination[c],host)
+            _yee3_initial_component!(destination[c],components[c],g.n,mag,Val(c))
         end
     end
     return nothing
