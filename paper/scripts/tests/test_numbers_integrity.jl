@@ -151,7 +151,14 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
 
     @testset "A partial block sweep cannot select a new memory minimum" begin
         blocks = table(joinpath(BENCH, "blocks_primary.csv"))
-        @test length(check_block_sweep(subset(blocks, reverse(eachindex(blocks.mode))))) >= 14
+        @test length(check_block_sweep(subset(blocks, reverse(eachindex(blocks.mode))))) == 14
+        # A legitimate exploratory length must not win the published sweep.
+        extra = subset(blocks, [eachindex(blocks.mode); only(findall(==(192), blocks.block_size))])
+        extra.block_size[end] = 172
+        extra.record_bytes[end] = 24 * 2091 * 172
+        extra.replayed_steps[end] = 5 * 172
+        extra.peak_memory_rise_bytes[end] = minimum(blocks.peak_memory_rise_bytes) - 1
+        @test_throws "block lengths" check_block_sweep(extra)
         short = subset(blocks, findall(in((0, 16, 1028)), blocks.block_size))
         @test_throws "block lengths" check_block_sweep(short)
         k = findfirst(==(128), blocks.block_size)

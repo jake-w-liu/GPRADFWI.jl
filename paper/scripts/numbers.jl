@@ -1093,7 +1093,8 @@ function check_block_sweep(t)
     ids = findall(==("ad"), t.mode)
     sizes = t.block_size[ids]
     expected = (2, 4, 8, 16, 24, 33, 48, 64, 96, 128, 192, 257, 514, 1028)
-    allunique(sizes) && all(in(sizes), expected) || error("incomplete or repeated 2D block lengths")
+    length(sizes) == length(expected) && issetequal(sizes, expected) ||
+        error("missing, repeated or extra 2D block lengths")
     all(k -> (t.scale[k], t.nx[k], t.ny[k], t.nt[k], t.parameters[k]) == ("primary", 200, 170, 1028, 2091),
         eachindex(t.mode)) && all(k -> t.loops[k] == "window" &&
         t.record_bytes[k] == 3 * 8 * t.parameters[k] * t.block_size[k], ids) ||
