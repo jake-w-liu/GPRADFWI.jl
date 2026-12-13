@@ -30,7 +30,8 @@ set -euo pipefail
 script="${5##*/}"
 case "$script:${6:-}" in
     exp_3d.jl:ad) [[ $3 == --threads=1,5 ]] ;;
-    exp_3d.jl:cuda|run_dispersive_joint.jl:*) [[ $3 == --threads=4 ]] ;;
+    exp_3d.jl:cuda) [[ $3 == --threads=4 ]] ;;
+    run_dispersive_joint.jl:*) [[ $3 == --threads=1,4 ]] ;;
     *) [[ $3 == --threads=1,1 ]] ;;
 esac
 echo "$script ${6:-} ${GPR_MAX_ITER:-unset} ${GPR_GRADIENT:-unset}" >>"$base/events"

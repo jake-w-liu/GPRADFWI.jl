@@ -14,7 +14,7 @@ touch "$envdir/Project.toml" "$root/override/Project.toml"
 cat >"$root/bin/julia" <<'SH'
 #!/bin/bash
 set -eu
-[[ $3 == --threads=4 && $4 == --project=* && $5 == "$GPR_PACKAGE/examples/run_dispersive_joint.jl" ]]
+[[ $3 == --threads=1,4 && $4 == --project=* && $5 == "$GPR_PACKAGE/examples/run_dispersive_joint.jl" ]]
 [[ $6 == "$GPR_DATA${GPR_SMOKE+/smoke}/dispersive_joint" && $7 == cuda && $# == 8 ]]
 echo "${4#--project=}" >>"$RECORD_PROJECTS"
 mkdir -p "$6"

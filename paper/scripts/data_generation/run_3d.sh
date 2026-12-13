@@ -7,7 +7,8 @@
 # ad:   the AD-driven inversion on the processor, with one default thread
 #       (Enzyme then generates no atomic updates) and five interactive
 #       threads that carry the five shots;
-# joint: the object fits of the conductivity study on the GPU.
+# joint: GPU object fits use the native Enzyme derivative for boundary
+#        updates with active Debye poles. Keep one default thread.
 set -euo pipefail
 source "$(dirname "$0")/run_all.sh"
 lock_output 3d
@@ -43,8 +44,8 @@ for group in "$@"; do
     ad)
       run exp3d_ad_lambda0.001_50 1,5 "$pkg" "$here/exp_3d.jl" ad 50 1e-3 ;;
     joint)
-      run joint_cuda_primary 4 "$gpu" "$pkg/examples/run_dispersive_joint.jl" cuda primary
-      run joint_cuda_asymmetric 4 "$gpu" "$pkg/examples/run_dispersive_joint.jl" cuda asymmetric ;;
+      run joint_cuda_primary 1,4 "$gpu" "$pkg/examples/run_dispersive_joint.jl" cuda primary
+      run joint_cuda_asymmetric 1,4 "$gpu" "$pkg/examples/run_dispersive_joint.jl" cuda asymmetric ;;
     *) echo "unknown run group $group"; failed=$((failed + 1)) ;;
   esac
 done
