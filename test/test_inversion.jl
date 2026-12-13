@@ -805,6 +805,40 @@ end
     @test only(r.eps_inf_est[mask]) ≈ Float64(4 + D/(2eps0)) rtol=2e-14
 end
 
+@testset "L-BFGS curvature with a subnormal squared gradient difference" begin
+    # Two independent one-step shots have E_i = 4a_i/x_i. Construct the
+    # dense inverse BFGS update in ordinary units, without the two-loop code.
+    function shot(i)
+        b = create_config(nx=7,ny=7,dx=1.,fc=1e6,npml=0,nt=1,
+                          src_ix=i,src_iy=3,rx_iy=3,rx_ix_list=[i])
+        FDTDConfig(7,7,1.,1.,4eps0,1,b.cpml,b.source,b.rx_ix,b.rx_iy)
+    end
+    c = [shot(3),shot(4)]
+    e = fill(4.,7,7)
+    z = zero(e)
+    mask = falses(size(e))
+    mask[3:4,3] .= true
+    a = [1.,0.625]
+    x = e[mask]
+    g = .-a.^2 ./ 4
+    step = -(dot(a,a)/2/dot(g,g)) .* g
+    next_g = -16 .* a.^2 ./ (x .+ step).^3
+    y = next_g - g
+    sy = dot(step,y)
+    V = I - step*y'/sy
+    H = (sy/dot(y,y)) * V*V' + step*step'/sy
+    expected = x + step - H*next_g
+
+    # Scaling each pulse by 2^-267 scales y'y by 2^-1068. Both
+    # displacements are unchanged. Allow rounding of the two updates.
+    for scale in (1.,0x1p-267,0x1p-270)
+        fit = run_fwi_multisource(c,[zeros(1,1),zeros(1,1)],[[v*scale] for v in a],
+                                  e,z,z,z,mask; gradient_backend=:enzyme,max_iter=2,verbose=false)
+        @test fit.n_iter == 2
+        @test fit.eps_inf_est[mask] ≈ expected rtol=2e-14
+    end
+end
+
 @testset "Uniform coordinate units cannot erase a representable descent step" begin
     # The sole sample is proportional to 1/eps_inf. The target is 6 and
     # the linear prediction of zero loss moves 4 to 4 + 2/3.

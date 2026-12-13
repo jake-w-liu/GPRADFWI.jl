@@ -135,8 +135,10 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
             last_pair = length(rho)
             sy = dot(s_hist[last_pair], y_hist[last_pair])
             yy = dot(y_hist[last_pair], y_hist[last_pair])
-            if iszero(yy) || !isfinite(yy)
-                ynorm = norm(y_hist[last_pair])
+            # A positive subnormal y'y may retain only a few bits. Form
+            # the inverse Hessian scale from the norm in that case too.
+            if yy < floatmin(Float64) || !isfinite(yy)
+                ynorm = _gradient_norm(y_hist[last_pair])
                 last_gamma = (sy / ynorm) / ynorm
             else
                 last_gamma = sy / yy
