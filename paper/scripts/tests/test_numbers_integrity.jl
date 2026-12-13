@@ -321,6 +321,9 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
     @testset "Thread cost uses each repetition once and its own forward time" begin
         trials = table(joinpath(BENCH, "threads_primary.csv"))
         @test_nowarn check_thread_repetitions(subset(trials, reverse(eachindex(trials.repetition))))
+        @test load_bound([19.95, 19.0]) == "20"
+        @test_throws "processor load" load_bound([20.01, 19.0])
+        @test_throws "processor load" load_bound([NaN, 19.0])
         ids = findall(==(2), trials.default_threads)
         duplicate = collect(eachindex(trials.repetition))
         duplicate[last(ids)] = first(ids)

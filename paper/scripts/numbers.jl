@@ -1218,8 +1218,16 @@ end
 # the worker of the AD row, one process per setting). With more than one default thread Enzyme
 # compiles the reverse sweep with atomic additions, although a shot runs on one thread. The factor
 # is the ratio of the medians of the paired costs in forward solves; the atomic additions in the
-# generated code are a count that does not depend on the load. The load of these runs is a macro of
-# its own: it does not enter numLoadHigh, which covers the timings of the cost tables.
+# generated code are a count that does not depend on the load. These rows
+# enter both numThreadLoadHigh and the overall numLoadHigh.
+function load_bound(loads)
+    # The workstation in Section 2.5 has twenty logical processors.
+    # A short call contributes a fraction of a processor to a one-second sample.
+    high = maximum(loads)
+    all(isfinite, loads) && 0 <= high <= 20 || error("invalid processor load")
+    return count_text(ceil(high))
+end
+
 function check_thread_repetitions(t)
     one = (t.default_threads .== 1) .& (t.interactive_threads .== 1)
     two = (t.default_threads .== 2) .& (t.interactive_threads .== 1)
@@ -1254,7 +1262,7 @@ from("numThreadFactor", "numThreadAtomicAdds", "numThreadLoadHigh") do
     check_thread_ratios(t)
     define("numThreadFactor", sig(factor, 2))
     define("numThreadAtomicAdds", count_text(only(atomics)))
-    define("numThreadLoadHigh", count_text(ceil(maximum(t.other_load_processors))))
+    define("numThreadLoadHigh", load_bound(t.other_load_processors))
 end
 # Section 2.3: a coefficient that reaches the loops through an array is stored for every cell at every
 # step unless its load carries the mark of `_ldc`, and the record of the step as it stands grows by about
@@ -1775,7 +1783,7 @@ from("numLoadHigh") do
                   joinpath.(DATA, "previous", "bench", ["ad3d_cylinder.csv", "ad3d_cylinder_blocks.csv"]))
     loads = reduce(vcat, [table(path).other_load_processors for path in tables])
     maximum(TIMING_LOADS) <= maximum(loads) || error("a quoted timing row is missing from the load tables")
-    define("numLoadHigh", count_text(ceil(maximum(loads))))
+    define("numLoadHigh", load_bound(loads))
 end
 
 # A macro that the manuscript uses but no table defines is written as "??",
