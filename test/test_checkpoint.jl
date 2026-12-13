@@ -141,6 +141,34 @@ using Test, LinearAlgebra, GPRADFWI
     end
 end
 
+@testset "A first arrival with a small coefficient derivative" begin
+    distance = 170
+    c = create_config(nx=distance+5,ny=5,dx=.01,fc=500e6,npml=0,nt=distance+1,
+                      src_ix=3,src_iy=3,rx_iy=3,rx_ix_list=[3,3+distance])
+    e = fill(4.,c.nx,c.ny)
+    d,t,s = zero(e),zero(e),zero(e)
+    mask = falses(size(e))
+    mask[3+distance,3] = true
+    d[mask] .= 1.25
+    t[mask] .= .2e-9
+    w = zeros(c.nt)
+    w[1] = 0x1p-10
+    # Only the receiving cell is dispersive. Its first nonzero E depends
+    # on tau through the final denominator B. Differentiate before rounding.
+    h, D, area = big(c.dt), 4big(eps0), big(c.dx)^2
+    H = big(.2e-9) + h/2
+    B = D + big(eps0)*1.25h/H
+    E = h*w[1]/(B*area) * (h^2/(D*big(mu0)*area))^distance
+    expected = Float64(E^2*big(eps0)*1.25h/(B*H^2))
+    @test expected > floatmin(Float64)
+    for block_size in (21,c.nt)
+        r = debye_gradient(c,zeros(c.nt,2),w,e,d,t,s,mask;block_size)
+        # Allow rounding over the 170 field updates along the path.
+        @test only(r.gradient.tau) ≈ expected rtol=3e-13
+        @test r.stats.replayed_steps == r.schedule.replayed_steps
+    end
+end
+
 @testset "A matched late pulse cannot erase an earlier 2D gradient" begin
     base = create_config(nx=5,ny=5,dx=1.,fc=1e6,npml=0,nt=2,
                          src_ix=3,src_iy=3,rx_iy=3,rx_ix_list=[3,4])

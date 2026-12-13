@@ -808,10 +808,12 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     # peak alone selects a small seed. For extreme drives only, probe the
     # residuals against the fields and sources up to their own step.
     peak = maximum(abs, waveform)
-    tiny = any(x -> 0 < abs(x) < 0x1p-450, waveform)
-    shift, replayed_steps = if high_seed
+    # A first arrival can have a subnormal coefficient derivative and a
+    # normal relaxation-time derivative. Use the larger seed throughout
+    # the range that already admits it without a scale probe.
+    shift, replayed_steps = if high_seed || peak <= 0x1p256
         (128, 0)
-    elseif peak > 0x1p450 || (tiny && peak > 0x1p256)
+    elseif peak > 0x1p450 || any(x -> 0 < abs(x) < 0x1p-450, waveform)
         choice = _flush_subnormals() do
             amplitude = 0.0
             for n in eachindex(waveform)
@@ -829,7 +831,7 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
         foreach(a -> fill!(a, 0.0), state)
         choice
     else
-        (tiny ? 128 : 0, 0)
+        (0, 0)
     end
     checkpoints = Vector{typeof(state)}(undef, schedule.checkpoints)
     _flush_subnormals() do

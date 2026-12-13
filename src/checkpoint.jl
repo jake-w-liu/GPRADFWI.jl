@@ -16,7 +16,8 @@ pass stops at the start of that block. Its preceding steps are replayed once.
 `state_bytes` counts three field components, one polarization per pole and
 eight compact CPML strips. `checkpoint_bytes` is the payload of the saved block boundaries.
 A single block needs no boundary or scheduled replay. The schedule excludes
-the optional scale probe for extreme sources counted in `stats.replayed_steps`.
+any extra steps used to scale the reverse seed. The measured count in
+`stats.replayed_steps` includes these steps.
 
 The method with a `mask` is the schedule of [`checkpointed_gradient`](@ref)
 (with `npoles` poles) and of [`debye_gradient`](@ref) (`pole_gradients=true`),
@@ -130,7 +131,10 @@ the coefficient constructor. Only one block's record is live at a time.
 
 Return `(; misfit, gradient, schedule, stats)`. The `stats` counters record
 the payload of the allocated restart arrays and of the window record, and the
-number of repeated forward steps. A source above `2^450`, or one with nonzero
+number of repeated forward steps. For a source with peak amplitude at most
+`2^256`, the reverse seed is `2^128` to retain small coefficient derivatives.
+The final gradient is in the original units.
+A source above `2^450`, or one with nonzero
 magnitudes below `2^-450` and above `2^256`, can incur up to one extra
 sweep to choose the reverse seed scale. If this scale risks losing a much
 weaker pulse, the solver evaluates the gradient again with a larger seed.
