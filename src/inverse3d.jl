@@ -949,7 +949,8 @@ end
 Fit one isotropic 3D material to a survey of electric dipole sources. Supply
 a shared receiver list or one list per source. Shot durations and channel
 counts may differ. The objective sums each half-squared waveform residual
-times its nonnegative `shot_weights` entry. Receiver samples retain their
+times its nonnegative `shot_weights` entry. The inversion copies these
+weights in linear order before the first evaluation. Receiver samples retain their
 electric-field (V/m) or magnetic-field (A/m) units.
 
 Bounded L-BFGS fits `:eps_inf`, `:sigma` or interleaved `:both` under
@@ -1024,8 +1025,11 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     ns>0 && !isempty(receivers) || throw(ArgumentError("a 3D survey requires sources and receivers"))
     length(waveforms)==length(observations)==length(shot_weights)==ns ||
         throw(DimensionMismatch("one waveform, observation and weight are required per shot"))
-    all(w->isfinite(Float64(w)) && (w==0 || Float64(w)>0),shot_weights) && any(>(0),shot_weights) ||
+    all(w->w isa Real && isfinite(Float64(w)) && (w==0 || Float64(w)>0),shot_weights) && any(>(0),shot_weights) ||
         throw(ArgumentError("shot weights must be finite and nonnegative with positive total"))
+    # The active shots, storage and residual seeds all depend on the same weights.
+    weights=vec(collect(Float64,shot_weights))
+    active_shots=gradient_backend===:enzyme ? findall(!iszero,weights) : nothing
     precision in (Float32,Float64) || throw(ArgumentError("field precision must be Float32 or Float64"))
     gradient_backend in (:adjoint,:enzyme) || throw(ArgumentError("gradient_backend must be :adjoint or :enzyme"))
     (!isnothing(backend) && !(backend isa KA.CPU) || precision!==Float64) && gradient_backend===:enzyme &&
@@ -1070,7 +1074,7 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     plans=[_r3_plan(grid,sources[k],rx[k],waveforms[k],observations[k],bk,precision) for k in 1:ns]
     # The line search evaluates the accepted objective before its gradient.
     # A weighted Enzyme shot reuses this residual as the linear receiver seed.
-    seed_cache=[gradient_backend===:enzyme && shot_weights[k]>0 && shot_weights[k]!=1 ?
+    seed_cache=[gradient_backend===:enzyme && weights[k]>0 && weights[k]!=1 ?
                 similar(plans[k].observed) : nothing for k in 1:ns]
     shot_norms=zeros(ns)
     fixed_sens=_r3_pole_sens(grid,initial,cells,bk,precision,false)
@@ -1082,16 +1086,16 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     np_fit = adjoint_cells>0 ? length(strengths) : 0
     shared = _r3_shared_workspace(grid,bk,length(initial.strengths),precision,adjoint_cells,np_fit,
                                   Val(isnothing(backend)))
-    kept_bytes = sum(shot_weights[k]>0 ? _r3_shot_buffer_bytes(bk,precision,adjoint_cells,np_fit,
+    kept_bytes = sum(weights[k]>0 ? _r3_shot_buffer_bytes(bk,precision,adjoint_cells,np_fit,
                      length(waveforms[k]),length(plans[k].observed)) : 0 for k in 1:ns)
     keep = gradient_backend===:adjoint && adjoint_cells>0 && kept_bytes<=keep_forward_bytes
-    shot_buffers = keep ? [shot_weights[k]>0 ? _r3_shot_buffers(shared,bk,precision,adjoint_cells,np_fit,
+    shot_buffers = keep ? [weights[k]>0 ? _r3_shot_buffers(shared,bk,precision,adjoint_cells,np_fit,
                            length(waveforms[k]),length(plans[k].observed)) : nothing for k in 1:ns] : nothing
     # Staged shots can reuse their own buffers on a backtracking trial. Only
     # the recomputation path needs a single buffer sized for the largest shot.
     common_buffers = if !keep
-        active_nt = maximum(length(waveforms[k]) for k in 1:ns if shot_weights[k]>0)
-        trace_length = maximum(length(plans[k].observed) for k in 1:ns if shot_weights[k]>0)
+        active_nt = maximum(length(waveforms[k]) for k in 1:ns if weights[k]>0)
+        trace_length = maximum(length(plans[k].observed) for k in 1:ns if weights[k]>0)
         _r3_shot_buffers(shared,bk,precision,adjoint_cells,np_fit,active_nt,trace_length)
     end
     staged = Ref(false)
@@ -1159,7 +1163,7 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
         g=reverse ? zeros(length(x)) : nothing
         # Enzyme shots share only read-only inputs, so they can run on separate threads.
         function enzyme_shot(k)
-            weight=Float64(shot_weights[k])
+            weight=weights[k]
             iszero(weight) && return nothing
             # A shot of unit weight has no stored seeds and forms its own residuals.
             seeds=seed_cache[k]
@@ -1190,11 +1194,11 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
             return _ad3_batch_bytes(nt,block,segment,ad_state_bytes[],ad_record_bytes,ad_shadow_bytes,
                                     length(plans[k].points),length(cells),length(strengths))
         end
-        enzyme_out = use_enzyme ? _concurrent_enzyme_shots(enzyme_shot,findall(!iszero,shot_weights),ns;
+        enzyme_out = use_enzyme ? _concurrent_enzyme_shots(enzyme_shot,active_shots,ns;
                                                            variant=shot_variant,bytes=shot_memory,
                                                            compiled=compiled_variants) : nothing
         for k in 1:ns
-            weight=Float64(shot_weights[k])
+            weight=weights[k]
             iszero(weight) && continue
             workspace=keep ? shot_buffers[k] : common_buffers
             out=if use_enzyme

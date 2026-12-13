@@ -6,6 +6,32 @@ warmed_count(f) = (f(); @allocations f())
 
 include("test_staged_trajectory.jl")
 
+@testset "Each 3D shot uses its initial weight in the objective and gradient" begin
+    g=YeeGrid3D(11,9,8;spacing=.01,npml=2)
+    s=YeePoint3D(5,4,4,:Ey)
+    m=DebyeModel3D(4.,.004)
+    rx=[s,YeePoint3D(6,4,4,:Ey)]
+    mask=falses(size(g))
+    mask[5,4,4]=true
+    w=[1e-6*sin(.48i)*exp(-.05i) for i in 1:35]
+    data=forward3d(g,DebyeModel3D(5.,.004),s,rx,w)
+    for backend in (:adjoint,:enzyme)
+        weights=[1.,0.]
+        change(z) = (z.iteration==0 && (weights .= [2.,1.]); nothing)
+        solve(a,cb=nothing) = run_fwi3d(g,m,[s,s],rx,[w,w],[data,data],mask;shot_weights=a,
+            gradient_backend=backend,param_type=:material,max_iter=1,callback=cb,verbose=false)
+        fit=solve(weights,change)
+        @test weights==[2.,1.]
+        @test fit.n_iter==1
+        ref=gradient3d(g,fit.model,s,rx,w,data;mask)
+        @test last(fit.loss_history) ≈ ref.misfit rtol=1e-12
+        @test fit.gradient ≈ [only(ref.gradient.eps_inf),only(ref.gradient.sigma)] rtol=1e-11
+        row=solve([1. 0.])
+        @test row.gradient==fit.gradient
+        @test row.loss_history==fit.loss_history
+    end
+end
+
 @testset "Mixed scalar and map poles use local values without per-voxel allocations" begin
     g=YeeGrid3D(20,21,22;spacing=.01)
     t=fill(3e-10,size(g))
