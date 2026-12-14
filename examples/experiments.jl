@@ -2,7 +2,6 @@
     error("package smoke experiment requires Julia 1.13; found Julia $(VERSION)")
 
 using GPRADFWI
-using Enzyme
 using LinearAlgebra
 using Printf
 
@@ -30,22 +29,7 @@ function main()
                                     eps_background, deps, tau, sigma,
                                     mask, :eps_inf)
 
-    gradient = zeros(length(params))
-    Enzyme.autodiff(
-        Enzyme.Reverse,
-        forward_misfit,
-        Enzyme.Active,
-        Enzyme.Duplicated(params, gradient),
-        Enzyme.Const(config),
-        Enzyme.Const(observed),
-        Enzyme.Const(source),
-        Enzyme.Const(eps_background),
-        Enzyme.Const(deps),
-        Enzyme.Const(tau),
-        Enzyme.Const(sigma),
-        Enzyme.Const(mask),
-        Enzyme.Const(:eps_inf),
-    )
+    gradient = ad_gradient(objective, params)
     gradient_norm = norm(gradient)
     gradient_norm > 0.0 || error("smoke gradient is identically zero")
     direction = gradient ./ gradient_norm

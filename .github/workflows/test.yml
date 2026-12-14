@@ -75,10 +75,13 @@ jobs:
       - uses: julia-actions/cache@v2
         with:
           cache-name: julia-x86
+      - name: Skip the Enzyme compiler workload on Windows x86
+        shell: pwsh
+        run: Set-Content -Path LocalPreferences.toml -Encoding utf8NoBOM -Value '[Enzyme]', 'precompile_workload = false'
       - name: Test native memory operations and propagation on 32-bit Julia
-        shell: julia --startup-file=no --compiled-modules=no --threads=1,1 --project=. {0}
+        shell: julia --startup-file=no --threads=1,1 --project=. {0}
         run: |
           using Pkg
-          Pkg.instantiate(; allow_autoprecomp=false)
+          Pkg.instantiate()
           @assert Sys.WORD_SIZE == 32
           include(joinpath(pwd(), "test", "test_native_memory.jl"))

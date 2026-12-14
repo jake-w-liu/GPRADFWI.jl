@@ -72,7 +72,7 @@ function debye_gradient(config::FDTDConfig, observed::Union{Matrix{Float64},Matr
                                schedule, scratch; kind=Val(:poles), high_seed)
             (e,d,t,s),active,bars = _pullback_inputs(mask,(eps_inf,deps,tau,sigma),blocks.dmaterial)
             ge, gd, gt, gs = zero(e), zero(d), zero(t), zero(s)
-            Enzyme.autodiff(Enzyme.Reverse, _debye_pullback, Enzyme.Active,
+            _waveform_autodiff(Enzyme.Reverse, _debye_pullback, Enzyme.Active,
                             Enzyme.Duplicated(e,ge), Enzyme.Duplicated(d,gd),
                             Enzyme.Duplicated(t,gt), Enzyme.Duplicated(s,gs),
                             Enzyme.Const(config.dt), Enzyme.Const(bars))

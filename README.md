@@ -95,6 +95,13 @@ The CPU solver runs on Windows, Linux, and macOS. Start Julia with `julia +1.13.
 
 Pass the backend with `backend=...` to the survey and inversion functions or to `forward3d`. For the single-shot 2D `run_forward!`, pass it as the first argument. GPU inversions use the discrete adjoint. Field precision defaults to `Float64` where supported and `Float32` on Metal.
 
+Use 64-bit Julia for Enzyme waveform gradients on Windows, Linux and macOS. On 32-bit Windows, Julia 1.13.5 and Enzyme 0.13.221 support the native forward solver and hand adjoint. Enzyme's LLVM compiler aborts when it builds the waveform reverse pass on that architecture. For native use, add the following preference to the active project's `LocalPreferences.toml` before installing the package. It skips Enzyme's AD precompilation workload and keeps normal package caching enabled.
+
+```toml
+[Enzyme]
+precompile_workload = false
+```
+
 ## Reproducing the article
 
 The folder [paper](paper) holds the scripts and the data tables behind the article on automatic differentiation for GPR full-waveform inversion in dispersive media (Computers & Geosciences). Its [README](paper/README.md) lists the commands that regenerate the inversions, the timing tables, the figures and every number quoted in the text.
