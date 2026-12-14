@@ -44,9 +44,31 @@ function _validate_forward_inputs(config::FDTDConfig,
     return nothing
 end
 
+# Evaluate a*b/(x*y) with positive x,y. Preserve the binary exponents
+# until the last rounding even when a product vanishes or overflows.
+function _scaled_product_ratio(a, b, x, y)
+    ea = iszero(a) ? 0 : exponent(a)
+    eb = iszero(b) ? 0 : exponent(b)
+    ex, ey = exponent(x), exponent(y)
+    numerator = ldexp(a, -ea) * ldexp(b, -eb)
+    denominator = ldexp(x, -ex) * ldexp(y, -ey)
+    return ldexp(numerator / denominator, ea + eb - ex - ey)
+end
+
+# Keep the ordinary source update and its rounding order unchanged.
+@inline function _source_increment(cb, current, spacing)
+    dx, dy = spacing isa Tuple ? spacing : (spacing, 1.0)
+    numerator, area = cb * current, dx * dy
+    if floatmin(Float64) <= area < Inf &&
+       (iszero(current) || floatmin(Float64) <= abs(numerator) < Inf)
+        return numerator / area
+    end
+    return _scaled_product_ratio(cb, current, dx, dy)
+end
+
 @inline function _inject_source_debye!(Ez, Pz, dcoeffs, si, sj, source_value,
-                                      cell_area, polarization=dcoeffs)
-    delta_E = dcoeffs.cb[si, sj] * source_value / cell_area
+                                      spacing, polarization=dcoeffs)
+    delta_E = _source_increment(dcoeffs.cb[si, sj], source_value, spacing)
     Ez[si, sj] += delta_E
     Pz[si, sj] += polarization.c2[si, sj] * delta_E
     return delta_E
@@ -107,7 +129,7 @@ end
     _update_E_debye!(state.Ez, state.Hx, state.Hy, state.Pz, dc, profiles,
                      dt, dx, dy, nx, ny, state, polarization)
     _inject_source_debye!(state.Ez, state.Pz, dc, config.source.ix, config.source.iy,
-                          source_value, dx * dy, polarization)
+                          source_value, (dx, dy), polarization)
     return nothing
 end
 

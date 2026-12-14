@@ -236,8 +236,11 @@ function _load_device_shots!(buf, configs, waveforms, ids, ::Type{T}) where T
     for (lane, s) in enumerate(ids)
         shot = configs[s]
         nodes[lane] = shot.source.ix + (shot.source.iy-1) * c.nx
+        area = c.dx*c.dy
         for n in 1:c.nt
-            density[n,lane] = T(waveforms[s][n] / (c.dx*c.dy))
+            sample = waveforms[s][n]
+            density[n,lane] = floatmin(Float64) <= area < Inf ? T(sample / area) :
+                T(_scaled_product_ratio(1.0, Float64(sample), c.dx, c.dy))
         end
         for r in reverse(eachindex(shot.rx_ix))
             i, j = shot.rx_ix[r], shot.rx_iy[r]

@@ -109,7 +109,7 @@ function cell_test_step!(state, dc, cp, config, source_value, polarization=dc)
         GPRADFWI._debye_cell!(Ez, Pz, dc, polarization, i, j, curl + correction)
     end
     GPRADFWI._inject_source_debye!(Ez, Pz, dc, config.source.ix, config.source.iy,
-                                   source_value, dx * dy, polarization)
+                                   source_value, (dx, dy), polarization)
     return nothing
 end
 

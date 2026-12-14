@@ -85,7 +85,6 @@ function run_forward_hand_tape(config::FDTDConfig,
     rec = zeros(nt, length(config.rx_ix))
     ax = dt / (mu0 * dx)
     ay = dt / (mu0 * dy)
-    cell_area = dx * dy
 
     @inbounds for n in 1:nt
         n1 = n + 1
@@ -168,7 +167,7 @@ function run_forward_hand_tape(config::FDTDConfig,
             tape.Pz[i, j, n1] = dc.c1[i, j] * pold + dc.c2[i, j] * enew
         end
 
-        delta_e = dc.cb[si, sj] * src_waveform[n] / cell_area
+        delta_e = _source_increment(dc.cb[si, sj], src_waveform[n], (dx,dy))
         tape.Ez[si, sj, n1] += delta_e
         tape.Pz[si, sj, n1] += dc.c2[si, sj] * delta_e
 

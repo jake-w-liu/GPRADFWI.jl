@@ -296,7 +296,7 @@ end
                      dt, dx, dy, nx, ny, state, polarization)
     si, sj = config.source.ix, config.source.iy
     @inbounds begin
-        delta_E = material.cb[si, sj] * source_value / (dx * dy)
+        delta_E = _source_increment(material.cb[si, sj], source_value, (dx, dy))
         state.Ez[si, sj] += delta_E
         for p in _pole_indices(polarization.pole_count)
             state.Pz[si, sj, p] += polarization.c2[si, sj, p] * delta_E

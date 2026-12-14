@@ -153,6 +153,53 @@ function test_2d_receiver_range()
     end
 end
 
+@testset "Representable electric fields after scaling the 2D line current" begin
+    # A collocated receiver on step one sees only dt*I/(eps0*eps*dx*dy).
+    # Both factors of a product can be normal even if the product rounds
+    # to zero or infinity. Round the independent balance only at the end.
+    center = (3,3)
+    mask = falses(5,5)
+    mask[center...] = true
+    z = zeros(5,5)
+    medium = MultiPoleDebyeMedium(zeros(5,5,2),zeros(5,5,2))
+    for (dx,eps_r,I) in ((1e-10,1e10,1e-307), (1e-9,20.,-1e-316),
+                         (1e-160,20.,1e-300), (1e155,20.,1e6), (1e10,2.,1e300))
+        c = create_config(;nx=5,ny=5,dx,fc=1e7,npml=0,src_ix=3,src_iy=3,
+                          rx_ix_list=[3],rx_iy=3,nt=1)
+        e,w = fill(eps_r,5,5),[I]
+        exact = big(c.dt)*I/(big(eps0)*eps_r*big(dx)^2)
+        @test floatmin() < abs(exact) < floatmax()
+        # A few products and quotients in the material and source coefficients.
+        tol = 16eps(Float64)
+        for (forward,physics) in ((run_forward!,(z,z)),(run_forward_multipole!,(medium,)))
+            syn = forward(c,e,physics...,z,w)
+            @test only(syn) ≈ Float64(exact) rtol=tol
+            @test only(run_forward_survey([c],[w],e,physics...,z)) == syn
+            @test only(forward(KA.CPU(),c,e,physics...,z,w)) ≈ Float64(exact) rtol=tol
+            dx == 1e-10 || continue
+            # A large finite observation keeps both physical gradients normal.
+            obs = fill(1e20,1,1)
+            expected = Float64.(((only(obs)-exact)*exact/eps_r) .* [1,big(c.dt)/(2big(eps0))])
+            args = ([eps_r,0.],c,obs,w,e,physics...,z,mask,:both)
+            objective(v) = forward_misfit(v,c,obs,w,e,physics...,z,mask,:both)
+            @test all(isapprox.(ad_gradient(objective,args[1]),expected;rtol=tol))
+            traces = similar(obs)
+            cp = checkpointed_gradient(args...;traces)
+            @test traces == syn
+            @test all(isapprox.(cp.gradient,expected;rtol=tol))
+            @test all(isapprox.(device_gradient(KA.CPU(),args...).gradient,expected;rtol=tol))
+            if forward === run_forward!
+                for diagnostics in (false,true)
+                    hand = hand_adjoint_gradient(args...;diagnostics,return_value=true)
+                    @test all(isapprox.(hand.gradient,expected;rtol=tol))
+                end
+            end
+        end
+        _,snap = run_forward_snapshots(c,e,z,z,z,w,[1])
+        @test only(snap)[center...] ≈ Float64(exact) rtol=tol
+    end
+end
+
 function test_2d_array_inputs(backend; precision=Float64)
     @testset "2D host array inputs on $(typeof(backend)), $precision" begin
         shot(p,nt=9) = create_config(nx=8,ny=7,dx=0.012,fc=400e6,npml=p,

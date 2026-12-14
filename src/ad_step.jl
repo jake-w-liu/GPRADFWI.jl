@@ -546,7 +546,7 @@ function _ad_geometry(config::FDTDConfig, state, kind, window)
     return (; nx, ny=config.ny, kind, cells=nx * config.ny,
               pe=size(state.psi_ezx_x1, 1), ph=size(state.psi_hxy_y1, 2),
               rdx=inv(config.dx), rdy=inv(config.dy), ax=config.dt / (mu0 * config.dx),
-              ay=config.dt / (mu0 * config.dy), area=config.dx * config.dy,
+              ay=config.dt / (mu0 * config.dy), spacing=(config.dx, config.dy),
               source=(iy - 1) * nx + ix - 1, source_active)
 end
 
@@ -668,7 +668,7 @@ end
 @inline function _ad_inject!(A, C, g, source_value)
     s = g.source
     cb = g.source_active ? _ld(A.cb..., s) : _ldc(C.fb..., s)
-    delta = cb * source_value / g.area
+    delta = _source_increment(cb, source_value, g.spacing)
     _st(A.Ez..., s, _ld(A.Ez..., s) + delta)
     if g.kind isa Val{:single}
         _st(A.Pz..., s, _ld(A.Pz..., s) + _ldc(C.c2..., s) * delta)
