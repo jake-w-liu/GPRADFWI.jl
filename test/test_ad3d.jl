@@ -1,6 +1,28 @@
 using Test, LinearAlgebra, GPRADFWI
+import Enzyme
 
 include("test_ad_schedule_doc.jl")
+
+@testset "Curvature of collocated 3D half-squares" begin
+    for (sample,residual) in ((-1.,[2.,-1.25,-.5]), (-1.,zeros(3)),
+                              (-1.,[0x1p50,0x1p-10,-0x1p50]), (0.,fill(0x1p-530,3)),
+                              (0.,[0x1p509,0x1p454,-0x1p509]),
+                              (0.,[0x1p50,0x1p-10,0x1p-80,-0x1p50,-0x1p-10]))
+        data=reshape(sample .- residual,1,:)
+        channels=collect(eachindex(residual))
+        objective(x)=GPRADFWI._receiver_loss(GPRADFWI._ad3_group_objective(
+            x[1],data,1,channels,1,length(channels)))
+        loss,seed=setprecision(BigFloat,256) do
+            r=big.(residual)
+            Float64(sum(abs2,r)/2),Float64(sum(r))
+        end
+        @test objective([sample])==loss
+        # The observations and channel indices are constant in the field derivative.
+        fixed=Enzyme.Const(objective)
+        @test only(first(Enzyme.gradient(Enzyme.Reverse,fixed,[sample])))==seed
+        @test only(Enzyme.hvp(fixed,[sample],[1.]))==length(channels)
+    end
+end
 
 @testset "Ambient precision does not change receiver differences" begin
     n = 2^54 + 4

@@ -401,9 +401,8 @@ function _ad3_receivers(dims, points, layout=_r3_receiver_layout(points))
               component,groups)
 end
 
-# Linearize the sum of collocated half-squares at the sampled field. The
-# scalar loss still includes every observation. Its derivative at this point
-# is the compensated sum of the individual residuals.
+# Evaluate the constant and linear coefficients of the collocated
+# half-squares at the sampled field, retaining every observation.
 function _ad3_group_loss(sample, observations, n, indices, a, b)
     parts = (0.,0.)
     s = c = 0.
@@ -418,6 +417,14 @@ function _ad3_group_loss(sample, observations, n, indices, a, b)
     return sample,seed,parts
 end
 EnzymeRules.inactive(::typeof(_ad3_group_loss), args...) = nothing
+
+# Expand about the frozen sample. The displacement vanishes in the primal
+# evaluation, but its square supplies one unit of curvature per channel.
+@inline function _ad3_group_objective(sample, observations, n, indices, a, b)
+    base,seed,parts = _ad3_group_loss(sample,observations,n,indices,a,b)
+    d = sample-base
+    return parts[1]+d*seed+(b-a+1)*_half_square(d),parts[2]
+end
 
 # Component u of the fields at zero-based offset o; E and H hold (memory, pointer) pairs.
 # The array is chosen with `ifelse`: with six branches, Enzyme kept about 17 bytes per
@@ -467,9 +474,9 @@ function _ad3_window_block!(state, amp, pol, rows, fixed, profiles, g, source, r
                 continue
             end
             if !isnothing(groups) && groups.starts[k+1] > groups.starts[k]+1
-                fixed_sample, seed, parts = _ad3_group_loss(sample,observations,n,groups.indices,
-                                                           groups.starts[k],groups.starts[k+1]-1)
-                ordinary += parts[1] + (sample-fixed_sample)*seed
+                parts = _ad3_group_objective(sample,observations,n,groups.indices,
+                                             groups.starts[k],groups.starts[k+1]-1)
+                ordinary += parts[1]
                 tiny += parts[2]
                 continue
             end
