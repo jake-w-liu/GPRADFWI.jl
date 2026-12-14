@@ -606,10 +606,61 @@ function _collocated_receivers(config)
 end
 EnzymeRules.inactive(::typeof(_collocated_receivers), args...) = nothing
 
-# The transpose consumes the residual buffer. Combine before finding the
-# peak used for scaling, then clear the other channels so they cannot set it.
+# Reduce two or more traces along their contiguous time axis before
+# scaling the adjoint. For three or more traces, callers must rule out
+# intermediate overflow before the two-sum updates overwrite the inputs.
+@inline function _combine_receiver_columns!(residual,indices,a,b)
+    @inbounds begin
+        r,j=indices[a],indices[a+1]
+        lost=false
+        if b>a+1
+            @simd for n in axes(residual,1)
+                residual[n,r],residual[n,j]=_receiver_two_sum(residual[n,r],residual[n,j])
+            end
+            for t in a+2:b
+                h=indices[t]
+                @simd for n in axes(residual,1)
+                    s,c,e=_receiver_seed_step(residual[n,r],residual[n,j],residual[n,h])
+                    residual[n,r],residual[n,j],residual[n,h]=s,c,e
+                    lost |= !iszero(e)
+                end
+            end
+        end
+        if lost
+            # The first two columns and all retained tails still sum exactly
+            # to the original group. Clear the tails before Float32 scaling.
+            for n in axes(residual,1)
+                residual[n,r]=_receiver_seed_sum(t->residual[n,indices[t]],a:b)
+            end
+            for t in a+1:b, n in axes(residual,1)
+                residual[n,indices[t]]=0.
+            end
+        else
+            @simd for n in axes(residual,1)
+                residual[n,r]+=residual[n,j]
+                residual[n,j]=0.
+            end
+        end
+    end
+    return nothing
+end
+
 function _combine_receiver_group!(residual, order, indices)
     length(indices) > 1 || return
+    # A 2D hand gradient can be requested without a finite squared loss.
+    # Leave room for at least 63 bits of growth, even for typemax(Int)
+    # channels. Two channels have only a final, correctly rounded sum.
+    if length(indices) > 2
+        @inbounds for k in indices
+            maximum(abs, @view(residual[:,order[k]])) <= 0x1p960 ||
+                return _combine_wide_receiver_group!(residual, order, indices)
+        end
+    end
+    return _combine_receiver_columns!(residual, order, first(indices), last(indices))
+end
+
+# Keep the originals until the exact fallback has read every term.
+@noinline function _combine_wide_receiver_group!(residual, order, indices)
     r = order[first(indices)]
     @inbounds for n in axes(residual,1)
         residual[n,r] = _receiver_seed_sum(k -> residual[n,order[k]], indices)

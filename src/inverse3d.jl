@@ -548,38 +548,8 @@ function _r3_combine_seeds!(residual,groups)
     @inbounds for k in eachindex(representatives)
         a,b=starts[k],starts[k+1]-1
         a==b && continue
-        r,j=representatives[k],indices[a+1]
-        # Reduce whole traces along their contiguous time axis. The finite
-        # squared loss bounds every partial sum far below Float64 overflow.
-        lost=false
-        if b>a+1
-            @simd for n in axes(residual,1)
-                residual[n,r],residual[n,j]=_receiver_two_sum(residual[n,r],residual[n,j])
-            end
-            for t in a+2:b
-                h=indices[t]
-                @simd for n in axes(residual,1)
-                    s,c,e=_receiver_seed_step(residual[n,r],residual[n,j],residual[n,h])
-                    residual[n,r],residual[n,j],residual[n,h]=s,c,e
-                    lost |= !iszero(e)
-                end
-            end
-        end
-        if lost
-            # The first two columns and all retained tails still sum exactly
-            # to the original group. Clear the tails before Float32 scaling.
-            for n in axes(residual,1)
-                residual[n,r]=_receiver_seed_sum(t->residual[n,indices[t]],a:b)
-            end
-            for t in a+1:b, n in axes(residual,1)
-                residual[n,indices[t]]=0.
-            end
-        else
-            @simd for n in axes(residual,1)
-                residual[n,r]+=residual[n,j]
-                residual[n,j]=0.
-            end
-        end
+        # The finite squared loss bounds all partial sums below overflow.
+        _combine_receiver_columns!(residual,indices,a,b)
     end
     return nothing
 end
