@@ -44,7 +44,8 @@ function _ad3_local_pair(einf,sigma,ds::NTuple{P,Float64},ts,dt,ampbars,polebars
     for p in 1:P
         _,a,delta,b0,b2 = terms[p]
         cpbar,c1bar,c0bar,c2bar = polebars[p]
-        result += (delta/den)*cpbar + a*c1bar + b0*c0bar + b2*c2bar
+        cp = _yee3_pole_feedback(delta,ts[p],dt,den)
+        result += cp*cpbar + a*c1bar + b0*c0bar + b2*c2bar
     end
     return result
 end

@@ -570,15 +570,43 @@ end
     return site.strengths[p],tau
 end
 
+# In the slow limit of r=dt/tau, the two derivatives
+# with respect to strength are r/2, and those with respect to time are
+# -de*r/(2tau). The retention derivative is r/tau. Carry separate powers
+# for the two groups until after the transpose multiplies by the fields.
+function _r3_slow_weights(dt,tau,de)
+    eh,et = exponent(dt),exponent(tau)
+    t = ldexp(tau,-et)
+    w = ldexp(dt,-eh)/t
+    shift = eh-et-1
+    power = iszero(de) ? 0 : max(0,exponent(de))
+    a_t = ldexp(2w/t,-power)
+    w_t = -ldexp(de,-power)*(w/t)
+    return w,a_t,w_t,shift,shift-et+power
+end
+
 function _r3_pole_sens(grid,model,cells,backend,T,requested)
     np=requested ? length(model.strengths) : 0
     a_t,old,new,old_t,new_t=ntuple(_->Matrix{Float64}(undef,length(cells),np),5)
+    strength_shift = T===Float64 ? nothing : similar(old,Int)
+    time_shift = T===Float64 ? nothing : similar(a_t,Int)
     if np>0
         for (k,I) in pairs(cells)
             site=_yee3_site_properties(model,I)
             for p in 1:np
                 de,tau=_r3_active_pole(site,p)
-                a,_,o,w=_yee3_relaxation(grid.dt,tau)
+                a,delta,o,w=_yee3_relaxation(grid.dt,tau)
+                if _yee3_slow_pole(delta,tau)
+                    if isnothing(strength_shift)
+                        strength_shift,time_shift = zeros(Int,size(old)),zeros(Int,size(old))
+                    end
+                    basis,da,dw,se,st = _r3_slow_weights(grid.dt,tau,de)
+                    old[k,p] = new[k,p] = basis
+                    a_t[k,p] = da
+                    old_t[k,p] = new_t[k,p] = dw
+                    strength_shift[k,p],time_shift[k,p] = se,st
+                    continue
+                end
                 old[k,p],new[k,p]=o,w
                 if _yee3_stiff(grid.dt,tau)
                     a_t[k,p]=0.0
@@ -590,6 +618,10 @@ function _r3_pole_sens(grid,model,cells,backend,T,requested)
                     old_t[k,p]=de*((o-ra)/tau)
                     new_t[k,p]=-de*(o/tau)
                 end
+                if T !== Float64
+                    strength_shift[k,p]=_r3_take_power!((old,new),k,p)
+                    time_shift[k,p]=_r3_take_power!((a_t,old_t,new_t),k,p)
+                end
             end
         end
     end
@@ -597,19 +629,10 @@ function _r3_pole_sens(grid,model,cells,backend,T,requested)
     # of strength/tau, 1e9 to 1e11 per second for soils, and those of a slow pole of the
     # order of dt/tau, 1e-3 and less. In single precision the first overflow at large field
     # amplitudes and the second fall into the subnormal range at small ones, which the native
-    # loops flush to zero. Each pair of strength weights and each triple of relaxation-time
-    # weights is therefore divided by its own power of two, which is exact, so that its
-    # largest member lies in [1,2), and `_r3_shot` restores the powers on the Float64 copy of
-    # the sums. All four gradients then keep their accuracy over the same range of fields.
-    if T===Float64
-        strength_shift=time_shift=nothing
-    else
-        strength_shift,time_shift=similar(old,Int),similar(a_t,Int)
-        for p in 1:np, k in eachindex(cells)
-            strength_shift[k,p]=_r3_take_power!((old,new),k,p)
-            time_shift[k,p]=_r3_take_power!((a_t,old_t,new_t),k,p)
-        end
-    end
+    # loops flush to zero. For ordinary poles, _r3_take_power! normalizes
+    # each pair of strength weights and each triple of time weights in
+    # Float32 solves. Very slow poles can need scaling even in Float64.
+    # _r3_shot restores the powers of two on the Float64 sums.
     # The kernels read `weights`; the shifts stay on the host.
     weights=map(x->_yee3_upload(backend,convert(Matrix{T},x)),(;a_t,old,new,old_t,new_t))
     return (;weights,strength_shift,time_shift)
@@ -840,6 +863,8 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
         if T === Float32
             copyto!(gradient_view.eps_inf,grad.e)
             copyto!(gradient_view.sigma,grad.s)
+        end
+        if !isnothing(sens.strength_shift)
             for p in 1:np_grad
                 @views gradient_view.strengths[p] .= ldexp.(Float64.(grad.de[:,p]),sens.strength_shift[:,p])
                 @views gradient_view.relaxation_times[p] .= ldexp.(Float64.(grad.tau[:,p]),sens.time_shift[:,p])

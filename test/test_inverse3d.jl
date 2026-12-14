@@ -23,6 +23,60 @@ import KernelAbstractions as KA
     end
 end
 
+@testset "A very slow pole retains its field and material derivatives" for
+        (dt,e,d,t,amplitude) in ((1e-28,1e-32,1e308,1e308,1e-12),
+                                 (1e-11,2.,1e175,1e165,1e-9))
+    g = YeeGrid3D(4,4,4;spacing=.01,dt)
+    p = YeePoint3D(2,2,2,:Ez)
+    mask = falses(size(g))
+    mask[2,2,2] = true
+    m = DebyeModel3D(e,0.;strengths=d,relaxation_times=t)
+    # Integrate the linear drive on the first interval. In the first case
+    # more than 1100 bits cancel twice. Differentiate the collocated sample
+    # before rounding, including the derivative d(wnew)/dtau = -wold/tau.
+    function expected(wave)
+        setprecision(2304) do
+            h = big(g.dt)
+            r = h/t
+            a = exp(-r)
+            phi = (1-a)/r
+            old, new = phi-a, 1-phi
+            den = e+d*new
+            field = -h*wave/(big(eps0)*den*prod(big.(g.spacing)))
+            grad = (-field^2/den) .* [1,h/(2big(eps0)),new,-d*old/t]
+            return Float64(field),Float64.(grad),Float64((1-a)/den)
+        end
+    end
+    # Only a few products and quotients remain in this first-step balance.
+    large,_,cp = expected(1e-5)
+    @test only(forward3d(g,m,p,[p],[1e-5])) ≈ large rtol=16eps()
+    @test GPRADFWI._yee3_coefficients(g,m).cp[1] ≈ cp rtol=16eps()
+    wave = [amplitude]
+    field,grad,_ = expected(only(wave))
+    @test all(x -> abs(x) > floatmin(),grad)
+    function check(result,tol)
+        q = result.gradient
+        @test result.misfit ≈ field^2/2 rtol=tol
+        found = only.([q.eps_inf,q.sigma,q.strengths[1],q.relaxation_times[1]])
+        @test all(isapprox.(found,grad;rtol=tol))
+    end
+    args = (g,m,p,[p],wave,zeros(1,1))
+    for backend in (nothing,KA.CPU()), precision in (Float64,Float32)
+        result = gradient3d(args...;mask,backend,precision,pole_gradients=true)
+        check(result,32eps(precision))
+    end
+    check(ad_gradient3d(args...;mask,pole_gradients=true),32eps())
+    # The second case is inside the inversion bounds. Its host transpose
+    # writes to reusable views, both with and without a retained trajectory.
+    if e >= 1
+        for keep_forward_bytes in (0,100_000)
+            fit = run_fwi3d(g,m,[p],[p],[wave],[zeros(1,1)],mask;
+                            param_type=:material,max_iter=0,verbose=false,keep_forward_bytes)
+            @test all(isapprox.(fit.gradient,grad;rtol=32eps()))
+        end
+    end
+end
+
 function inverse3d_fixture()
     grid=YeeGrid3D(11,10,9;spacing=(.013,.016,.011),npml=(3,2,2),alpha_max=.004)
     n=size(grid)

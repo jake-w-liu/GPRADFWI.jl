@@ -225,15 +225,35 @@ end
     return a,delta,wold,wnew
 end
 
+# In the linear limit the weight r/2 or its derivative (r/2)/tau can
+# underflow before multiplication by the strength. The reverse of r
+# can also form tau^2. Use the linear limit only below rounding error.
+@inline _yee3_slow_pole(delta,tau) =
+    delta < eps(Float64)/4 && (tau > sqrt(floatmax(Float64)) ||
+                               delta < 2floatmin(Float64)*max(1.0,tau))
+
 @inline function _yee3_pole_terms(de,tau,dt)
     z = zero(de)
     if iszero(tau)
         return de,z,z,z,z
     end
     a,delta,wo,wn = _yee3_relaxation(dt,tau)
+    # Both linear basis integrals equal r/2 + O(r^2).
+    if _yee3_slow_pole(delta,tau)
+        drive = _scaled_product_ratio(de,dt,2.0,tau)
+        return z,a,delta,drive,drive
+    end
     # At zero strength Q remains zero. Retaining a and delta gives the
     # correct one-sided derivative with respect to a newly active strength.
     return z,a,delta,de*wo,de*wn
+end
+
+@inline function _yee3_pole_feedback(delta,tau,dt,den)
+    if _yee3_slow_pole(delta,tau) && !iszero(tau)
+        # As above, 1-exp(-r) = r to working precision in this range.
+        return _scaled_product_ratio(dt,1.0,tau,den)
+    end
+    return delta/den
 end
 
 @inline function _yee3_ampere_terms(einf,sigma,bold,bnew,dt)
@@ -244,36 +264,40 @@ end
 
 # The pole terms of cell `i`, pole after pole. A model may mix scalar and
 # voxel-map poles in one tuple, so the poles are walked by recursion over the
-# tuple, which compiles to straight-line code for every pole; indexing the tuple
-# with a run-time pole number would dispatch dynamically in every cell.
-@inline _yee3_pole_cell!(c1,c0,c2,deltas,i,cells,dt,::Tuple{},::Tuple{},p,einf,bold,bnew) = (einf,bold,bnew)
-@inline function _yee3_pole_cell!(c1,c0,c2,deltas,i,cells,dt,strengths::Tuple,times::Tuple,p,einf,bold,bnew)
+# tuple, which compiles to straight-line code for every pole. Return the
+# common denominator through the same calls to form each feedback term
+# with its own relaxation time, without a separate array or second walk.
+@inline function _yee3_pole_cell!(dc,i,cells,dt,::Tuple{},::Tuple{},p,einf,sigma,bold,bnew)
+    @inbounds dc.ca[i],dc.cb[i],den = _yee3_ampere_terms(einf,sigma,bold,bnew,dt)
+    return den
+end
+@inline function _yee3_pole_cell!(dc,i,cells,dt,strengths::Tuple,times::Tuple,p,einf,sigma,bold,bnew)
     de = _yee3_sample(first(strengths),i)
     tau = _yee3_sample(first(times),i)
     instant,a,delta,b0,b2 = _yee3_pole_terms(de,tau,dt)
     ix = i + (p-1)*cells
-    @inbounds c1[ix],deltas[p],c0[ix],c2[ix] = a,delta,b0,b2
-    return _yee3_pole_cell!(c1,c0,c2,deltas,i,cells,dt,Base.tail(strengths),Base.tail(times),p+1,
-                            einf+instant,bold+b0,bnew+b2)
+    @inbounds dc.c1[ix],dc.c0[ix],dc.c2[ix] = a,b0,b2
+    den = _yee3_pole_cell!(dc,i,cells,dt,Base.tail(strengths),Base.tail(times),p+1,
+                           einf+instant,sigma,bold+b0,bnew+b2)
+    @inbounds dc.cp[ix] = _yee3_pole_feedback(delta,tau,dt,den)
+    return den
 end
 
 function _yee3_coefficients(grid,model,::Type{T}=Float64; dims=size(grid)) where T
     np = length(model.strengths)
-    ca,cb = (zeros(T,dims) for _ in 1:2)
-    cp,c1,c0,c2 = (zeros(T,dims...,np) for _ in 1:4)
-    deltas = Vector{Float64}(undef,np)
+    # Every cell, including padding, writes ca and cb once. Each pole
+    # writes all four of its coefficients, even at zero strength or time.
+    ca,cb = (Array{T}(undef,dims) for _ in 1:2)
+    cp,c1,c0,c2 = (Array{T}(undef,dims...,np) for _ in 1:4)
+    dc = (; ca,cb,cp,c1,c0,c2)
     cells = length(ca)
     @inbounds for i in eachindex(ca)
         einf = _yee3_sample(model.eps_inf,i)
         sigma = _yee3_sample(model.sigma,i)
-        einf,bold,bnew = _yee3_pole_cell!(c1,c0,c2,deltas,i,cells,grid.dt,model.strengths,
-                                          model.relaxation_times,1,einf,0.0,0.0)
-        ca[i],cb[i],denominator = _yee3_ampere_terms(einf,sigma,bold,bnew,grid.dt)
-        for p in 1:np
-            cp[i+(p-1)*cells] = deltas[p]/denominator
-        end
+        _yee3_pole_cell!(dc,i,cells,grid.dt,model.strengths,model.relaxation_times,
+                         1,einf,sigma,0.0,0.0)
     end
-    return (; ca,cb,cp,c1,c0,c2)
+    return dc
 end
 
 function _yee3_axis_profile(grid,axis,magnetic,::Type{T}) where T
