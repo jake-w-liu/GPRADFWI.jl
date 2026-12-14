@@ -1,0 +1,41 @@
+using Test, GPRADFWI
+
+@testset "AD memory primitives follow native element offsets" begin
+    G = GPRADFWI
+    receivers = [typemax(Int), -7, 0, typemin(Int)]
+    field = [2.5, -3.0, 19.25, 11.25]
+    GC.@preserve receivers field begin
+        indices = G._parts(receivers)
+        samples = G._parts(field)
+        for i in eachindex(receivers)
+            @test G._ldci(indices..., i - 1) == receivers[i]
+            @test G._ld(samples..., i - 1) == field[i]
+            @test G._ldc(samples..., i - 1) == field[i]
+        end
+        G._st(samples..., 2, -0.75)
+        @test field == [2.5, -3.0, -0.75, 11.25]
+    end
+end
+
+@testset "Native forward and hand adjoint at a collocated receiver" begin
+    c = create_config(nx=7, ny=7, dx=0.01, fc=4e8, npml=0, src_ix=4, src_iy=4,
+                      rx_ix_list=[4], rx_iy=4, nt=1)
+    e, d, t, s = (fill(v, c.nx, c.ny) for v in (4.0, 1.0, 1e-10, 0.003))
+    wave, observations = [1e-5], zeros(1,1)
+    mask = falses(c.nx, c.ny)
+    mask[4,4] = true
+
+    # On the first step the curl and old polarization vanish. The source
+    # alone drives E, and only the dielectric term varies with eps_inf.
+    denominator = eps0 * (4 + c.dt/(1e-10 + c.dt/2)) + 0.003*c.dt/2
+    expected_field = only(wave)*c.dt / (c.dx*c.dy*denominator)
+    expected_slope = -expected_field^2 * eps0/denominator
+    @test only(run_forward!(c,e,d,t,s,wave)) ≈ expected_field rtol=4eps()
+
+    args = (c, observations, wave, e, d, t, s, mask, :eps_inf)
+    gradient = only(hand_adjoint_gradient([4.0], args...))
+    @test gradient ≈ expected_slope rtol=16eps()
+    h = 1e-4
+    central = (forward_misfit([4+h], args...) - forward_misfit([4-h], args...))/(2h)
+    @test gradient ≈ central rtol=3e-9 # second-order error in h/4
+end

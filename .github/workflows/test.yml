@@ -61,3 +61,24 @@ jobs:
           else
               @info "This runner exposes no functional Metal device"
           end
+
+  windows-x86:
+    name: Windows x86 native checks
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.13.5'
+          arch: x86
+      - uses: julia-actions/cache@v2
+        with:
+          cache-name: julia-x86
+      - name: Test native memory operations and propagation on 32-bit Julia
+        shell: julia --startup-file=no --compiled-modules=no --threads=1,1 --project=. {0}
+        run: |
+          using Pkg
+          Pkg.instantiate(; allow_autoprecomp=false)
+          @assert Sys.WORD_SIZE == 32
+          include(joinpath(pwd(), "test", "test_native_memory.jl"))

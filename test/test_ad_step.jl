@@ -1,5 +1,7 @@
 using Test, LinearAlgebra, GPRADFWI, Enzyme
 
+include("test_native_memory.jl")
+
 # The gradient of the production step through the generic block sweep, which
 # Enzyme records in full. It is the reference for the window step.
 function _reference_gradient(x, cfg, obs, wave, e, d, t, s, mask, kind; block_size)

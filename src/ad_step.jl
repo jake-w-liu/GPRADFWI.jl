@@ -38,17 +38,19 @@
 # Offsets are zero-based and in elements. `m` is the memory object of an array and `d` a
 # pointer into it; the caller keeps the array alive.
 
-# `llvmcall` needs the IR as a literal, so the three functions are generated. The
+# `llvmcall` needs the IR as a literal, so the functions are generated. The
 # declaration of `julia.gc_loaded` carries Julia's attributes: without them the call
 # stays inside the loops.
+const _ad_llvm_index = "i$(8sizeof(Int))"
+
 for (name, mark) in ((:_ld, ""), (:_ldc, ", !enzyme_nocache !0"))
     ir = """
         declare noundef nonnull ptr addrspace(13) @julia.gc_loaded(ptr addrspace(10) nocapture noundef nonnull readnone, ptr noundef nonnull readnone) #1
-        define double @entry(ptr addrspace(10) %m, ptr %d, i64 %k) #0 {
+        define double @entry(ptr addrspace(10) %m, ptr %d, $_ad_llvm_index %k) #0 {
         top:
           %b = call ptr addrspace(13) @julia.gc_loaded(ptr addrspace(10) %m, ptr %d)
-          %q = getelementptr inbounds double, ptr addrspace(13) %b, i64 %k
-          %v = load double, ptr addrspace(13) %q, align 8$(mark)
+          %q = getelementptr inbounds double, ptr addrspace(13) %b, $_ad_llvm_index %k
+          %v = load double, ptr addrspace(13) %q, align $(Base.datatype_alignment(Float64))$(mark)
           ret double %v
         }
         attributes #0 = { alwaysinline }
@@ -62,11 +64,11 @@ end
 
 let ir = """
         declare noundef nonnull ptr addrspace(13) @julia.gc_loaded(ptr addrspace(10) nocapture noundef nonnull readnone, ptr noundef nonnull readnone) #1
-        define void @entry(ptr addrspace(10) %m, ptr %d, i64 %k, double %v) #0 {
+        define void @entry(ptr addrspace(10) %m, ptr %d, $_ad_llvm_index %k, double %v) #0 {
         top:
           %b = call ptr addrspace(13) @julia.gc_loaded(ptr addrspace(10) %m, ptr %d)
-          %q = getelementptr inbounds double, ptr addrspace(13) %b, i64 %k
-          store double %v, ptr addrspace(13) %q, align 8
+          %q = getelementptr inbounds double, ptr addrspace(13) %b, $_ad_llvm_index %k
+          store double %v, ptr addrspace(13) %q, align $(Base.datatype_alignment(Float64))
           ret void
         }
         attributes #0 = { alwaysinline }
@@ -81,12 +83,12 @@ end
 # A marked load of an integer array (receiver offsets).
 let ir = """
         declare noundef nonnull ptr addrspace(13) @julia.gc_loaded(ptr addrspace(10) nocapture noundef nonnull readnone, ptr noundef nonnull readnone) #1
-        define i64 @entry(ptr addrspace(10) %m, ptr %d, i64 %k) #0 {
+        define $_ad_llvm_index @entry(ptr addrspace(10) %m, ptr %d, $_ad_llvm_index %k) #0 {
         top:
           %b = call ptr addrspace(13) @julia.gc_loaded(ptr addrspace(10) %m, ptr %d)
-          %q = getelementptr inbounds i64, ptr addrspace(13) %b, i64 %k
-          %v = load i64, ptr addrspace(13) %q, align 8, !enzyme_nocache !0
-          ret i64 %v
+          %q = getelementptr inbounds $_ad_llvm_index, ptr addrspace(13) %b, $_ad_llvm_index %k
+          %v = load $_ad_llvm_index, ptr addrspace(13) %q, align $(Base.datatype_alignment(Int)), !enzyme_nocache !0
+          ret $_ad_llvm_index %v
         }
         attributes #0 = { alwaysinline }
         attributes #1 = { norecurse nosync nounwind speculatable willreturn memory(none) }
