@@ -132,21 +132,31 @@ never estimates a scale from the function value or retries the call.
 function ad_gradient(f::F, x::Vector{Float64}; seed_exponent::Int=0) where {F<:Function}
     -1022 <= seed_exponent <= 1022 ||
         throw(ArgumentError("seed_exponent must be between -1022 and 1022"))
+    iszero(seed_exponent) ||
+        return _uninferred(_seeded_ad_gradient)(f, x, seed_exponent)::Vector{Float64}
     dx = zeros(length(x))
-    if iszero(seed_exponent)
-        Enzyme.autodiff(Enzyme.Reverse, Enzyme.Const(f), Enzyme.Active, Enzyme.Duplicated(x, dx))
-    else
-        value = Enzyme.Duplicated(Ref(0.0), Ref(ldexp(1.0, seed_exponent)))
-        Enzyme.autodiff(Enzyme.Reverse, _ad_value!, Enzyme.Const, value,
-                        Enzyme.Const(f), Enzyme.Duplicated(x, dx))
-        dx .*= ldexp(1.0, -seed_exponent)
-    end
+    Enzyme.autodiff(Enzyme.Reverse, Enzyme.Const(f), Enzyme.Active, Enzyme.Duplicated(x, dx))
+    return _finite_ad_gradient(dx)
+end
+
+# `ad_gradient` with the nonunit seed `2^seed_exponent`.
+function _seeded_ad_gradient(f::F, x, seed_exponent) where {F}
+    dx = zeros(length(x))
+    value = Enzyme.Duplicated(Ref(0.0), Ref(ldexp(1.0, seed_exponent)))
+    Enzyme.autodiff(Enzyme.Reverse, _ad_value!, Enzyme.Const, value,
+                    Enzyme.Const(f), Enzyme.Duplicated(x, dx))
+    dx .*= ldexp(1.0, -seed_exponent)
+    return _finite_ad_gradient(dx)
+end
+
+function _finite_ad_gradient(dx)
     all(isfinite, dx) || throw(DomainError(extrema(dx), "nonfinite Enzyme gradient"))
     return dx
 end
 
 # Only the new shot may carry a nonunit seed. Use the checkpoint sweep's
 # margins for products of a field and a residual in the coefficient pullback.
+# The derivatives with scaled seeds are compiled when a waveform needs them.
 function _add_enzyme_shot!(g, f::F, x, config, obs, wave, args::Vararg{Any,N}) where {F,N}
     peak = maximum(abs, wave)
     shift = 0 < peak < 0x1p-450 ? 128 : peak > 0x1p450 ? -128 : 0
@@ -156,19 +166,26 @@ function _add_enzyme_shot!(g, f::F, x, config, obs, wave, args::Vararg{Any,N}) w
     # When reducing the seed, protect any pulse with time to propagate.
     if first_drive !== nothing && ((shift < 0 && first_drive < length(wave)) ||
                                   (shift == 0 && abs(wave[first_drive]) < 0x1p-450))
-        high, low = zeros(length(x)), zeros(length(x))
-        seeds = Enzyme.BatchDuplicated(Ref(0.0), (Ref(0x1p128), Ref(ldexp(1.0, shift))))
-        Enzyme.autodiff(Enzyme.Reverse, _ad_value!, Enzyme.Const, seeds, Enzyme.Const(loss),
-                        Enzyme.BatchDuplicated(x, (high, low)))
-        factor = ldexp(1.0, -shift)
-        @. g += ifelse(isfinite(high), high * 0x1p-128, low * factor)
+        _uninferred(_add_two_seed_shot!)(g, loss, x, shift)
     elseif iszero(shift)
         Enzyme.autodiff(Enzyme.Reverse, f, Enzyme.Active, Enzyme.Duplicated(x, g),
                         Enzyme.Const(config), Enzyme.Const(obs), Enzyme.Const(wave),
                         map(Enzyme.Const, args)...)
     else
-        g .+= ad_gradient(loss, x; seed_exponent=shift)
+        g .+= _uninferred(_seeded_ad_gradient)(loss, x, shift)::Vector{Float64}
     end
+    return g
+end
+
+# One reverse call with the seeds 2^128 and 2^shift. Each component uses the
+# larger seed when finite.
+function _add_two_seed_shot!(g, loss::L, x, shift) where {L}
+    high, low = zeros(length(x)), zeros(length(x))
+    seeds = Enzyme.BatchDuplicated(Ref(0.0), (Ref(0x1p128), Ref(ldexp(1.0, shift))))
+    Enzyme.autodiff(Enzyme.Reverse, _ad_value!, Enzyme.Const, seeds, Enzyme.Const(loss),
+                    Enzyme.BatchDuplicated(x, (high, low)))
+    factor = ldexp(1.0, -shift)
+    @. g += ifelse(isfinite(high), high * 0x1p-128, low * factor)
     return g
 end
 
@@ -882,7 +899,8 @@ function run_fwi_multisource(input_configs::Vector{FDTDConfig},
         for k in eachindex(configs)
             args = shot(k)
             if gradient_backend === :enzyme
-                _add_enzyme_shot!(g, forward_misfit, args...)
+                # Compiled only when this backend runs (see `_uninferred`).
+                _uninferred(_add_enzyme_shot!)(g, forward_misfit, args...)
             else
                 g .+= checkpointed_gradient(args...; block_size, scratch).gradient
             end

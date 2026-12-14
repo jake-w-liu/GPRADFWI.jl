@@ -206,8 +206,9 @@ function run_fwi_multipole(input_configs::AbstractVector{FDTDConfig},
                 g .+= checkpointed_gradient(x, config, observations[k], waveforms[k],
                                             eps_init, medium, sigma, mask; block_size, scratch).gradient
             else
-                _add_enzyme_shot!(g, multipole_forward_misfit_eps, x, configs[k],
-                                  observations[k], waveforms[k], eps_init, medium, sigma, mask)
+                # Compiled only when this backend runs (see `_uninferred`).
+                _uninferred(_add_enzyme_shot!)(g, multipole_forward_misfit_eps, x, configs[k],
+                                               observations[k], waveforms[k], eps_init, medium, sigma, mask)
             end
         end
         return g

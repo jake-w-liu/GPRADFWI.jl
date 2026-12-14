@@ -1,5 +1,11 @@
 using Enzyme
 
+# Enzyme compiles the derivative of an `autodiff` call while Julia infers the
+# function that contains the call, even if the call never runs. A call through
+# this barrier is inferred, and its derivatives compiled, only when it runs.
+# Seed variants and other backends' derivatives use it.
+_uninferred(f) = Base.inferencebarrier(f)
+
 # Default block length of the 2D reverse sweep. One level of saved states holds
 # nt/B + r*B states for blocks of B steps, fewest at B = sqrt(nt/r). Enzyme
 # records r = 1.8 states per step of the one-pole Debye-CPML step (Enzyme
