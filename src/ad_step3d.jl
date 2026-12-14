@@ -407,12 +407,15 @@ end
 function _ad3_group_loss(sample, observations, n, indices, a, b)
     parts = (0.,0.)
     s = c = 0.
+    lost = false
     @inbounds for t in a:b
         residual = _r3_residual(sample,observations[n,indices[t]])
         parts = _add_receiver_loss(parts,residual)
-        s,c = _r3_add_seed(s,c,residual)
+        s,c,tail = _receiver_seed_step(s,c,residual)
+        lost |= !iszero(tail)
     end
-    return sample,s+c,parts
+    seed = lost ? _exact_receiver_seed_sum(t->_r3_residual(sample,observations[n,indices[t]]),a:b) : s+c
+    return sample,seed,parts
 end
 EnzymeRules.inactive(::typeof(_ad3_group_loss), args...) = nothing
 

@@ -543,14 +543,6 @@ function _r3_receiver_layout(points)
     return [points[i][4] for i in eachindex(indices)],(;indices,starts,representatives)
 end
 
-# Neumaier summation retains a small receiver residual between large,
-# opposite residuals, including when the incoming term is the larger one.
-@inline function _r3_add_seed(s,c,x)
-    t=s+x
-    e=abs(s)>=abs(x) ? (s-t)+x : (x-t)+s
-    return t,c+e
-end
-
 function _r3_combine_seeds!(residual,groups)
     (;indices,starts,representatives)=groups
     @inbounds for k in eachindex(representatives)
@@ -558,13 +550,11 @@ function _r3_combine_seeds!(residual,groups)
         a==b && continue
         r=representatives[k]
         for n in axes(residual,1)
-            s,c=residual[n,r],0.
-            for t in a+1:b
-                j=indices[t]
-                s,c=_r3_add_seed(s,c,residual[n,j])
-                residual[n,j]=0.
-            end
-            residual[n,r]=s+c
+            residual[n,r]=_receiver_seed_sum(t->residual[n,indices[t]],a:b)
+        end
+        # Only the combined seeds enter the peak used for Float32 scaling.
+        for t in a+1:b, n in axes(residual,1)
+            residual[n,indices[t]]=0.
         end
     end
     return nothing

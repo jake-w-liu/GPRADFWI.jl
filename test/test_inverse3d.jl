@@ -137,6 +137,15 @@ function test_collocated3d(backend,precision,gradient_backend=:adjoint)
         # Even two terms need to be summed before rounding to Float32.
         pair=shot([p,p],-1. .- [0x1p30+0x1p-10,-0x1p30])
         @test only(pair.gradient.eps_inf)==0x1p-12
+        # Two cancelling pairs can also swallow the low part of a
+        # compensated sum. Form all five observations without rounding.
+        nested=setprecision(BigFloat,160) do
+            big(-1.) .- [0x1p50,0x1p-10,0x1p-80,-0x1p50,-0x1p-10]
+        end
+        r=shot(fill(p,5),nested)
+        @test r.misfit ≈ 0x1p100 rtol=4eps()
+        @test only(r.gradient.eps_inf)==0x1p-82
+        @test only(r.gradient.sigma)==0x1p-81
         # A different component at the same node has zero derivative here.
         # Reverse both field and residual in the second, weighted shot.
         obs=reshape([data[1],-1.,data[2],data[3]],1,4)
