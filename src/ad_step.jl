@@ -873,12 +873,16 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
         lo = (b - 1) * schedule.block_size + 1
         hi = lo + min(schedule.block_size - 1, config.nt - lo)
         _field_mode_2d(config.dt) do
+            # Inference sees the window of a nonempty mask with an abstract type (its
+            # source flag is a value type), so this call dispatches at run time. Hiding
+            # the empty window as well keeps inference from compiling a derivative for
+            # a mask without interior cells, once for each receiver-group type.
             Enzyme.autodiff(
                 Enzyme.Reverse, _ad_block_loss!, Enzyme.Active,
                 Enzyme.Duplicated(start, dstate), Enzyme.Duplicated(material, dmaterial),
                 Enzyme.Duplicated(rows, drows), Enzyme.Const(fixed), Enzyme.Const(polarization),
                 Enzyme.Const(prof), Enzyme.Const(config), Enzyme.Const(waveform), Enzyme.Const(obs),
-                Enzyme.Const(window), Enzyme.Const(record), Enzyme.Const(receivers),
+                Enzyme.Const(_uninferred(window)), Enzyme.Const(record), Enzyme.Const(receivers),
                 Enzyme.Const(lo), Enzyme.Const(hi),
                 Enzyme.Const(block_parts), Enzyme.Const(kind), Enzyme.Const(traces),
                 Enzyme.Const(seed_scale), Enzyme.Const(groups))
