@@ -273,3 +273,51 @@ end
         @test fit.gradient ≈ [-3*2.0^52,-3*2.0^53] rtol=4eps()
     end
 end
+
+@testset "3D receiver samples round once after subtraction" begin
+    # -1 - (2^53+1) is representable, but ((-1 - 2^53) - 1) rounds twice.
+    # The rational differs from a midpoint by less than one binary64 low part.
+    n = Int64(2)^53 + 1
+    q = big(1) << 320
+    values = Real[Int64(n), UInt64(n), Int128(n), UInt128(n), big(n), BigFloat(n),
+                  (big(n)*q+1)//q, -n, -Int128(n), -big(n), -BigFloat(n), -(big(n)*q+1)//q]
+    for datum in values
+        polarity = signbit(datum) ? -1. : 1.
+        a = GPRADFWI._r3_observations(fill(datum,1,1),false)
+        for field in (-polarity,0.,polarity)
+            expected = setprecision(1024) do
+                Float64(BigFloat(field)-BigFloat(datum))
+            end
+            @test GPRADFWI._r3_residual(field,only(a)) == expected
+        end
+    end
+
+    # With unit voxel volume and dt=4eps0 the collocated field is -wave
+    # and its two derivatives are -E/4 and -E/2. The duplicate has zero residual.
+    g = YeeGrid3D(5,5,5;spacing=1.,dt=4eps0)
+    p = YeePoint3D(3,3,3,:Ex)
+    m = DebyeModel3D(4.,0.)
+    mask = falses(size(g))
+    mask[3,3,3] = true
+    data = Real[n -1.]
+    r = -(2.0^53+2)
+    args = (g,m,p,[p,p],[1.],data)
+    @test compute_misfit(fill(-1.,1,2),data) == r^2/2
+    for T in (Float32,Float64), backend in (nothing,GPRADFWI.KA.CPU())
+        shot = gradient3d(args...;mask,backend,precision=T)
+        @test shot.misfit == r^2/2
+        @test only(shot.gradient.eps_inf) == Float64(T(r/4))
+        @test only(shot.gradient.sigma) == Float64(T(r/2))
+    end
+    ad = ad_gradient3d(args...;mask)
+    @test ad.misfit == r^2/2
+    @test only(ad.gradient.eps_inf) == r/4
+    @test only(ad.gradient.sigma) == r/2
+    for (gradient_backend,T) in ((:adjoint,Float32),(:adjoint,Float64),(:enzyme,Float64))
+        fit = run_fwi3d(g,m,[p,p],[p,p],[[1.],[-1.]],[data,-data],mask;
+                         gradient_backend,precision=T,shot_weights=[1.,4.],
+                         param_type=:material,max_iter=0,verbose=false)
+        @test only(fit.loss_history) ≈ 5*(r^2/2) rtol=4eps()
+        @test fit.gradient == 5*Float64.(T.([r/4,r/2]))
+    end
+end

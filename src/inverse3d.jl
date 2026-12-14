@@ -507,9 +507,15 @@ function _r3_inputs(grid,source,rx,waveform,observed)
     return _yee3_point(grid,source;source=true),map(r->_yee3_point(grid,r),rx)
 end
 
-# Round only after subtraction when a count or a higher-precision sample
-# falls between Float64 values. Store its rounding error alongside the high
-# part so the differentiated loop still uses only Float64 arithmetic.
+# Keep any observation that is not exactly representable in Float64 until
+# its simulated sample is known. Adding a saved low part to a rounded
+# difference can round twice, including for 64-bit integer observations.
+# One layout suffices for the rare wide records, including mixed arrays.
+# The common Float64 path needs neither a wrapper nor dynamic dispatch.
+struct _R3WideSample
+    value::Real
+end
+
 function _r3_observations(observed,borrow)
     if eltype(observed) <: _ReceiverSample
         return borrow ? convert(Matrix{Float64},observed) : Matrix{Float64}(observed)
@@ -517,11 +523,12 @@ function _r3_observations(observed,borrow)
     host = observed isa Matrix ? observed : Matrix(observed)
     high = Matrix{Float64}(host)
     all(i -> high[i] == host[i],eachindex(high)) && return high
-    return map((h,x) -> (h,_receiver_residual(h,x)),high,host)
+    return map(_R3WideSample,host)
 end
 
 @inline _r3_residual(x,y::Real) = Float64(x)-y
-@inline _r3_residual(x,y::NTuple{2,Float64}) = (Float64(x)-y[1])+y[2]
+_r3_residual(x,y::_R3WideSample) = _receiver_residual(Float64(x),y.value)::Float64
+EnzymeRules.@easy_rule(_r3_residual(x::Float64,y::_R3WideSample), (1.0,@Constant))
 
 function _r3_plan(grid,source,rx,waveform,observed,backend,T;borrow=false)
     src,specs=_r3_inputs(grid,source,rx,waveform,observed)
@@ -1137,8 +1144,10 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     x0 = [fields[field][cell] for cell in cells for field in selected]
     plans=[_r3_plan(grid,sources[k],rx[k],waveforms[k],observations[k],backend,precision) for k in 1:ns]
     # The line search evaluates the accepted objective before its gradient.
-    # A weighted Enzyme shot reuses this residual as the linear receiver seed.
-    seed_cache=[gradient_backend===:enzyme && weights[k]>0 && weights[k]!=1 ?
+    # Reuse the residual for weighted or wide observations. This also keeps
+    # arbitrary-precision arithmetic outside concurrent Enzyme sweeps.
+    seed_cache=[gradient_backend===:enzyme && weights[k]>0 &&
+                (weights[k]!=1 || eltype(plans[k].observed)===_R3WideSample) ?
                 similar(plans[k].observed,Float64) : nothing for k in 1:ns]
     shot_norms=zeros(ns)
     fixed_sens=_r3_pole_sens(grid,initial,cells,backend,precision,false)
@@ -1239,7 +1248,7 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
         function enzyme_shot(k)
             weight=weights[k]
             iszero(weight) && return nothing
-            # A shot of unit weight has no stored seeds and forms its own residuals.
+            # An ordinary shot of unit weight forms its own residuals.
             seeds=seed_cache[k]
             plan=plans[k]
             steps,segment=_ad3_schedule(length(plan.density),block_size,segment_size,ad_state_bytes[],ad_record_bytes)
