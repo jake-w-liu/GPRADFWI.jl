@@ -1,14 +1,22 @@
 include("trace_fit.jl")
 
-# For a sample between two Float64 numbers, store the signed rounding
-# error as well as the rounded value. Only Float64 arithmetic enters AD.
+# Keep the original observation until the field is known. A stored rounding
+# error alone cannot resolve a tie after a second rounded subtraction.
 struct _InclusionSample
     high::Float64
     error::Float64
+    value::Real
 end
 Base.isfinite(y::_InclusionSample) = isfinite(y.high) && isfinite(y.error)
-@inline Base.:-(x::Float64, y::_InclusionSample) = (x - y.high) + y.error
-@inline _receiver_residual(x::Float64, y::_InclusionSample) = x - y
+function _receiver_residual(x::Float64, y::_InclusionSample)
+    # Exact binary64 observations need no correction. At x == high the
+    # stored error already is the correctly rounded residual.
+    iszero(y.error) && return x - y.high
+    x == y.high && return y.error
+    return _receiver_residual(x,y.value)::Float64
+end
+EnzymeRules.@easy_rule(_receiver_residual(x::Float64,y::_InclusionSample), (1.0,@Constant))
+@inline Base.:-(x::Float64, y::_InclusionSample) = _receiver_residual(x,y)
 
 # All five local coefficients vary when both relaxation parameters are active.
 @inline function _dispersive_step!(state, coefficients, profiles, config, sample, unused)

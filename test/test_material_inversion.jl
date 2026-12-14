@@ -245,6 +245,31 @@ end
     for a in (big"1e400",big"1e-400")
         @test_throws ArgumentError GPRADFWI._inclusion_observations(fill(a,1,1))
     end
+
+    # With a field near -1/2, subtracting the rounded count first loses
+    # the field. The difference rounds to -(2^53+2) before weighting.
+    n = Int64(2)^53 + 1
+    pulse = [-.5 / only(run_forward!(c,m...,[1.]))]
+    field = only(run_forward!(c,m...,pulse))
+    @test -1 < field < 0
+    r = -(2.0^53+2)
+    off_midpoint = big(n) + 1 // (big(1) << 320)
+    @test 0.0 - only(GPRADFWI._inclusion_observations(fill(off_midpoint,1,1))) == r
+    for sample in (n,BigFloat(n),off_midpoint)
+        obs = fill(sample,1,1)
+        fit = fit_dispersive_inclusion([c],[obs],[pulse],bg...,mask,m[1];fixed_support=mask,
+                                       fit_poles=false,shot_weights=[.5],sigma_profile=[.004])
+        @test first(fit.history).loss == only(fit.profile).loss == (.5r)^2/2
+    end
+    counts = GPRADFWI._inclusion_observations(fill(n,1,1))
+    runs,ncells = GPRADFWI._hand_cell_runs(mask)
+    shot = GPRADFWI._hand_shot_forward(c,counts,pulse,m...,runs,ncells)
+    @test only(shot.residual) == r
+    @test debye_gradient(c,counts,pulse,m...,mask).misfit == r^2/2
+    for precision in (Float32,Float64)
+        result = device_gradient(backend,[16.,.004],c,counts,pulse,m...,mask,:both;precision)
+        @test result.misfit == r^2/2
+    end
 end
 
 @testset "One boundary flip depends on fractions of a receiver spacing" begin

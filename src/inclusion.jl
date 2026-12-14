@@ -118,7 +118,7 @@ function _inclusion_observations(a)
             err = _receiver_residual(h,y)
             h != y && abs(err) < floatmin(Float64) &&
                 throw(ArgumentError("observation correction is below the normal Float64 range"))
-            _InclusionSample(h,err)
+            _InclusionSample(h,err,y)
         end
     end
 end
