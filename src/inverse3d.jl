@@ -653,8 +653,8 @@ function _r3_shared_workspace(grid,backend,np,T,nc,np_grad,native::Val)
     # all planes before the reverse sweep reuses them.
     state = _yee3_state(backend,(n=dims,p=grid.npml),np,T;pad_e=nc>0 && native===Val(true))
     transpose = if nc > 0
-        grad = (e=KA.zeros(backend,T,nc),s=KA.zeros(backend,T,nc),
-                de=KA.zeros(backend,T,nc,np_grad),tau=KA.zeros(backend,T,nc,np_grad))
+        grad = (e=_yee3_zeros(backend,T,(nc,)),s=_yee3_zeros(backend,T,(nc,)),
+                de=_yee3_zeros(backend,T,(nc,np_grad)),tau=_yee3_zeros(backend,T,(nc,np_grad)))
         _r3_transpose(native,backend,T,dims,grad)
     end
     return (;state,transpose)
@@ -665,10 +665,10 @@ end
 # transpose workspace are shared, because the transpose resets them.
 function _r3_shot_buffers(shared,backend,T,nc,np_grad,nt,trace_length)
     # All shots start at rest, so the first history column stays zero when reused.
-    tape = KA.zeros(backend,T,nc,3,nt+1)
-    qtape = KA.zeros(backend,T,nc,3,np_grad,nt+1)
-    trace = KA.allocate(backend,T,(trace_length,))
-    host_trace = backend isa KA.CPU ? trace : Vector{T}(undef,trace_length)
+    tape = _yee3_zeros(backend,T,(nc,3,nt+1))
+    qtape = _yee3_zeros(backend,T,(nc,3,np_grad,nt+1))
+    trace = _yee3_allocate(backend,T,(trace_length,))
+    host_trace = _yee3_host_storage(backend) ? trace : Vector{T}(undef,trace_length)
     residual = T===Float64 ? host_trace : Vector{Float64}(undef,trace_length)
     return (;shared.state,tape,qtape,shared.transpose,trace,host_trace,residual,seed=Ref((0,0.0,0.0)))
 end
@@ -676,7 +676,7 @@ end
 function _r3_shot_buffer_bytes(backend,T,nc,np_grad,nt,trace_length)
     tape = sizeof(T)*3nc*(nt+1)*(1+np_grad)
     trace = sizeof(T)*trace_length
-    return tape + trace + (backend isa KA.CPU ? 0 : trace) + (T===Float64 ? 0 : 8trace_length)
+    return tape + trace + (_yee3_host_storage(backend) ? 0 : trace) + (T===Float64 ? 0 : 8trace_length)
 end
 
 # Split a survey weight around each waveform residual using an exact binary
@@ -734,8 +734,8 @@ function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,rev
         prepared.native===Val(true) || nt==0 ||
             prepared.gather(state.E,state.H,recorder,nt;ndrange=length(recorder.nodes))
     end
-    KA.synchronize(bk)
-    bk isa KA.CPU || copyto!(buffers.host_trace,1,buffers.trace,1,samples)
+    _yee3_synchronize(bk)
+    buffers.host_trace === buffers.trace || copyto!(buffers.host_trace,1,buffers.trace,1,samples)
     recorded=reshape(view(buffers.host_trace,1:samples),nt,nr)
     residual=T===Float64 ? recorded : reshape(view(buffers.residual,1:samples),nt,nr)
     shift=fld(exponent(weight),2)
@@ -764,7 +764,7 @@ function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,rev
         shift+=extra
         all(isfinite,recorded) || throw(DomainError(extrema(residual),"receiver residual exceeds the adjoint precision"))
     end
-    bk isa KA.CPU || copyto!(buffers.trace,1,buffers.host_trace,1,samples)
+    buffers.host_trace === buffers.trace || copyto!(buffers.trace,1,buffers.host_trace,1,samples)
     return (;shift,misfit,residual_norm)
 end
 
@@ -831,7 +831,7 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
             magnetic(state,qe,qh,prepared.profiles.h,g;ndrange=g.n)
         end
     end
-    KA.synchronize(bk)
+    _yee3_synchronize(bk)
     gradient = if isnothing(gradient_view)
         (;eps_inf=Float64.(_r3_host(grad.e)),sigma=Float64.(_r3_host(grad.s)),
           strengths=_r3_pole_gradient(grad.de,sens.strength_shift,np_grad),
@@ -887,11 +887,10 @@ function gradient3d(grid::YeeGrid3D,model::DebyeModel3D,source::YeePoint3D,recei
                     mask=trues(grid.nx,grid.ny,grid.nz),pole_gradients::Bool=false,
                     backend=nothing,precision::Type=_field_precision(backend))
     precision in (Float32,Float64) || throw(ArgumentError("field precision must be Float32 or Float64"))
-    bk=isnothing(backend) ? KA.CPU() : backend
     prepared=_yee3_prepare(grid,model,backend,precision;compact=true)
     domain=_r3_domain(grid,mask,backend)
-    plan=_r3_plan(grid,source,receivers,waveform,observed,bk,precision;borrow=true)
-    sens=_r3_pole_sens(grid,model,domain.cells,bk,precision,pole_gradients)
+    plan=_r3_plan(grid,source,receivers,waveform,observed,backend,precision;borrow=true)
+    sens=_r3_pole_sens(grid,model,domain.cells,backend,precision,pole_gradients)
     result=_r3_shot(grid,prepared,plan,domain,sens,precision)
     return (;result.misfit,result.gradient,result.stats)
 end
@@ -1090,7 +1089,6 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
         length(receivers)==ns || throw(DimensionMismatch("receiver lists must match source count"))
         receivers
     end
-    bk=isnothing(backend) ? KA.CPU() : backend
     domain=gradient_backend===:enzyme ? (;cells=_r3_mask_cells(grid,mask)) : _r3_domain(grid,mask,backend)
     cells=domain.cells
     _yee3_validate_model(grid,initial)
@@ -1112,42 +1110,42 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     scales = expand_options(eps_scale,sigma_scale,ds.scale,ts.scale)
     penalties = _r3_channels(lambda,lambda_sigma,ds.weight,ts.weight)
     x0 = [fields[field][cell] for cell in cells for field in selected]
-    plans=[_r3_plan(grid,sources[k],rx[k],waveforms[k],observations[k],bk,precision) for k in 1:ns]
+    plans=[_r3_plan(grid,sources[k],rx[k],waveforms[k],observations[k],backend,precision) for k in 1:ns]
     # The line search evaluates the accepted objective before its gradient.
     # A weighted Enzyme shot reuses this residual as the linear receiver seed.
     seed_cache=[gradient_backend===:enzyme && weights[k]>0 && weights[k]!=1 ?
                 similar(plans[k].observed,Float64) : nothing for k in 1:ns]
     shot_norms=zeros(ns)
-    fixed_sens=_r3_pole_sens(grid,initial,cells,bk,precision,false)
+    fixed_sens=_r3_pole_sens(grid,initial,cells,backend,precision,false)
     fit_poles = !isempty(strengths)
     adjoint_cells = gradient_backend === :adjoint ? length(cells) : 0
     # Staged shots: an objective evaluation keeps the forward stage of every shot,
     # and the gradient at the same point (the accepted trial, and the start) runs
     # only the transposes, when the tapes fit in keep_forward_bytes.
     np_fit = adjoint_cells>0 ? length(strengths) : 0
-    shared = _r3_shared_workspace(grid,bk,length(initial.strengths),precision,adjoint_cells,np_fit,
+    shared = _r3_shared_workspace(grid,backend,length(initial.strengths),precision,adjoint_cells,np_fit,
                                   Val(isnothing(backend)))
     # The survey sums each gradient before the next transpose resets its
     # buffers. Reuse the host arrays directly for Float64, and a single
     # set of Float64 conversion buffers for the scaled Float32 derivatives.
-    gradient_view = if adjoint_cells>0 && bk isa KA.CPU
+    gradient_view = if adjoint_cells>0 && _yee3_host_storage(backend)
         grad = shared.transpose.grad
         storage(a) = precision===Float64 ? a : similar(a,Float64)
         columns(a) = ntuple(p -> view(a,:,p),np_fit)
         (;eps_inf=storage(grad.e),sigma=storage(grad.s),
           strengths=columns(storage(grad.de)),relaxation_times=columns(storage(grad.tau)))
     end
-    kept_bytes = sum(weights[k]>0 ? _r3_shot_buffer_bytes(bk,precision,adjoint_cells,np_fit,
+    kept_bytes = sum(weights[k]>0 ? _r3_shot_buffer_bytes(backend,precision,adjoint_cells,np_fit,
                      length(waveforms[k]),length(plans[k].observed)) : 0 for k in 1:ns)
     keep = gradient_backend===:adjoint && adjoint_cells>0 && kept_bytes<=keep_forward_bytes
-    shot_buffers = keep ? [weights[k]>0 ? _r3_shot_buffers(shared,bk,precision,adjoint_cells,np_fit,
+    shot_buffers = keep ? [weights[k]>0 ? _r3_shot_buffers(shared,backend,precision,adjoint_cells,np_fit,
                            length(waveforms[k]),length(plans[k].observed)) : nothing for k in 1:ns] : nothing
     # Staged shots can reuse their own buffers on a backtracking trial. Only
     # the recomputation path needs a single buffer sized for the largest shot.
     common_buffers = if !keep
         active_nt = maximum(length(waveforms[k]) for k in 1:ns if weights[k]>0)
         trace_length = maximum(length(plans[k].observed) for k in 1:ns if weights[k]>0)
-        _r3_shot_buffers(shared,bk,precision,adjoint_cells,np_fit,active_nt,trace_length)
+        _r3_shot_buffers(shared,backend,precision,adjoint_cells,np_fit,active_nt,trace_length)
     end
     staged = Ref(false)
     # Only the first objective evaluation after a gradient (and the start) is staged:
@@ -1195,13 +1193,13 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
             m = working
             prepared = last_parts[].prepared
             sens = !needs_sens ? fixed_sens :
-                   !isnothing(last_parts[].sens) ? last_parts[].sens : _r3_pole_sens(grid,m,cells,bk,precision,true)
+                   !isnothing(last_parts[].sens) ? last_parts[].sens : _r3_pole_sens(grid,m,cells,backend,precision,true)
         else
             m=material(x)
             # Every Enzyme shot of one gradient reads the same voxel coefficients.
             prepared = use_enzyme ? _yee3_prepare(grid,m,nothing,Float64) :
                                     _yee3_prepare(grid,m,backend,precision;compact=true)
-            sens = needs_sens ? _r3_pole_sens(grid,m,cells,bk,precision,true) : fixed_sens
+            sens = needs_sens ? _r3_pole_sens(grid,m,cells,backend,precision,true) : fixed_sens
             if use_enzyme
                 # Enzyme coefficients are of another kind; the next point builds its own.
                 last_parts[] = nothing

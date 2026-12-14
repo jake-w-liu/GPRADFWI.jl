@@ -299,8 +299,15 @@ function _yee3_axis_profile(grid,axis,magnetic,::Type{T}) where T
     return (; b,c,ik)
 end
 
-_yee3_upload(::KA.CPU,a) = a
+_yee3_host_storage(backend) = backend isa Union{Nothing,KA.CPU}
+_yee3_upload(::Union{Nothing,KA.CPU},a) = a
 _yee3_upload(backend,a) = _upload(backend,eltype(a),a)
+_yee3_zeros(::Nothing,T,dims) = zeros(T,dims)
+_yee3_zeros(backend,T,dims) = KA.zeros(backend,T,dims...)
+_yee3_allocate(::Nothing,T,dims) = Array{T}(undef,dims)
+_yee3_allocate(backend,T,dims) = KA.allocate(backend,T,dims)
+_yee3_synchronize(::Nothing) = nothing
+_yee3_synchronize(backend) = KA.synchronize(backend)
 
 @inline function _yee3_site_properties(model,i)
     vals(maps) = map(a -> _yee3_sample(a,i),maps)
@@ -358,11 +365,12 @@ end
 function _yee3_prepare(grid,model,backend,::Type{T}; compact=false) where T
     T in (Float32,Float64) || throw(ArgumentError("3D field precision must be Float32 or Float64"))
     native = isnothing(backend)
-    ka = native ? KA.CPU() : backend
-    ka isa KA.Backend || throw(ArgumentError("supply a KernelAbstractions backend"))
-    T===Float64 && !KA.supports_float64(ka) && throw(ArgumentError("backend requires Float32 precision"))
+    if !native
+        backend isa KA.Backend || throw(ArgumentError("supply a KernelAbstractions backend"))
+        T===Float64 && !KA.supports_float64(backend) && throw(ArgumentError("backend requires Float32 precision"))
+    end
     _yee3_validate_model(grid,model)
-    upload(a) = _yee3_upload(ka,a)
+    upload(a) = _yee3_upload(backend,a)
     # A homogeneous forward solve reads the same small set of scalars at every
     # edge. Keep voxel arrays for material differentiation and for long pole
     # lists, which could exceed device kernel argument limits if passed inline.
@@ -398,18 +406,19 @@ function _yee3_prepare(grid,model,backend,::Type{T}; compact=false) where T
     # serial one (two threads: 1.7x at 512 cells, 1.1x at 1728, 0.9x at 4096).
     threaded = Threads.nthreads()>1 && prod(g.n)>=1024min(Threads.nthreads(),grid.nz)
     threads = (32,4,2)
-    return (; backend=ka,native=Val(native),threaded,g,dc,profiles,
-            hkernel=_yee3_hkernel!(ka,threads),ekernel=_yee3_ekernel!(ka,threads),
-            gather=_yee3_gather!(ka,128))
+    return (; backend,native=Val(native),threaded,g,dc,profiles,
+            hkernel=native ? nothing : _yee3_hkernel!(backend,threads),
+            ekernel=native ? nothing : _yee3_ekernel!(backend,threads),
+            gather=native ? nothing : _yee3_gather!(backend,128))
 end
 
 function _yee3_state(backend,g,np,::Type{T};pad_e=false) where T
-    full() = KA.zeros(backend,T,g.n...)
-    pole() = KA.zeros(backend,T,g.n...,np)
+    full() = _yee3_zeros(backend,T,g.n)
+    pole() = _yee3_zeros(backend,T,(g.n...,np))
     dimaxes = (2,3,3,1,1,2)
     function strip(a,pad)
         width = 2g.p[a] + (pad && g.p[a]>0 ? 2 : 0)
-        return KA.zeros(backend,T,ntuple(k->k==a ? width : g.n[k],3)...)
+        return _yee3_zeros(backend,T,ntuple(k->k==a ? width : g.n[k],3))
     end
     return (E=ntuple(_->full(),3), H=ntuple(_->full(),3), Q=ntuple(_->pole(),3),
             psiH=map(a->strip(a,false),dimaxes), psiE=map(a->strip(a,pad_e),dimaxes))
@@ -949,14 +958,14 @@ function _yee3_record_shot!(ctx,state,source,density,rec)
     end
     ctx.native === Val(true) || isempty(density) ||
         ctx.gather(state.E,state.H,rec,length(density);ndrange=length(rec.nodes))
-    KA.synchronize(ctx.backend)
+    _yee3_synchronize(ctx.backend)
     return nothing
 end
 
 function _yee3_recorder(ctx,grid,points,nt,T)
     isempty(points) && throw(ArgumentError("supply at least one receiver"))
     rx = [_yee3_point(grid,p) for p in points]
-    values = KA.allocate(ctx.backend,T,(nt,length(rx)))
+    values = _yee3_allocate(ctx.backend,T,(nt,length(rx)))
     ctx.native === Val(true) && return (; points=rx,values)
     linear = LinearIndices(ctx.g.n)
     index_type = length(linear)<=typemax(Int32) ? Int32 : Int64

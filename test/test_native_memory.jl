@@ -17,6 +17,24 @@ using Test, GPRADFWI
     end
 end
 
+struct Float32OnlyYeeBackend <: GPRADFWI.KA.Backend end
+GPRADFWI.KA.supports_float64(::Float32OnlyYeeBackend) = false
+
+@testset "Native 3D field allocation and portable precision checks" begin
+    # Each Float32 field occupies 1 MiB, enough to exercise accelerator-backed
+    # fills if a native CPU allocation accidentally enters the portable backend.
+    grid = YeeGrid3D(64,64,64;spacing=.02)
+    model = DebyeModel3D(2.0,0.0)
+    point = YeePoint3D(32,32,32,:Ez)
+    wave = [1e-6]
+    expected = -grid.dt*only(wave)/(2eps0*prod(grid.spacing))
+    field = only(forward3d(grid,model,point,[point],wave;precision=Float32))
+    @test field isa Float32
+    @test field ≈ expected rtol=4eps(Float32)
+    @test_throws ArgumentError forward3d(grid,model,point,[point],wave;
+                                        backend=Float32OnlyYeeBackend(),precision=Float64)
+end
+
 @testset "Native forward and hand adjoint at a collocated receiver" begin
     c = create_config(nx=7, ny=7, dx=0.01, fc=4e8, npml=0, src_ix=4, src_iy=4,
                       rx_ix_list=[4], rx_iy=4, nt=1)

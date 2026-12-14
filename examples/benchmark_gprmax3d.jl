@@ -125,7 +125,7 @@ function julia_worker(folder,case,device,bits,threads,repeats,nt,cells)
     result=Matrix{T}(undef,0,0)
     for _ in 1:repeats
         GPRADFWI._yee3_initialize!(state,ctx.g,nothing,true)
-        GPRADFWI.KA.synchronize(ctx.backend)
+        GPRADFWI._yee3_synchronize(ctx.backend)
         start=time_ns()
         result=timed_shot!(ctx,state,src,density,rec)
         push!(samples,(time_ns()-start)*1e-9)

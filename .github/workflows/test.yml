@@ -85,3 +85,5 @@ jobs:
           Pkg.instantiate()
           @assert Sys.WORD_SIZE == 32
           include(joinpath(pwd(), "test", "test_native_memory.jl"))
+          include(joinpath(pwd(), "test", "test_reference3d.jl"))
+          test_reference3d()
