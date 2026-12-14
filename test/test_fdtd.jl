@@ -519,6 +519,29 @@ end
     end
 end
 
+@testset "Collocated receiver seeds round once after summation" begin
+    seed(x) = GPRADFWI._receiver_seed_sum(i->x[i],eachindex(x))
+    tiny = nextfloat(0.)
+    # The low part itself can lose a term when two large pairs cancel.
+    nested = [0x1p50,0x1p-10,0x1p-80,-0x1p50,-0x1p-10]
+    for p in (24,256)
+        setprecision(BigFloat,p) do
+            for x in (nested,reverse(nested),circshift(nested,2))
+                @test seed(x)==0x1p-80
+                @test seed(-x)==-0x1p-80
+            end
+            # One bit at the smallest binary64 spacing decides this tie.
+            @test seed([1.,0x1p-53,tiny])==nextfloat(1.)
+            @test seed([1.,0x1p-53,-tiny])==1.
+            @test seed([floatmax(),floatmax(),-floatmax()])==floatmax()
+            @test precision(BigFloat)==p
+        end
+    end
+    ordinary = [0x1p50,0x1p-10,-0x1p50]
+    @test seed(ordinary)==0x1p-10
+    @test (@allocated seed(ordinary))==0
+end
+
 @testset "Mixed receiver differences round once to binary64" begin
     residual = GPRADFWI._receiver_residual
     limit = Int64(1) << 53

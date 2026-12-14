@@ -546,6 +546,41 @@ end
 end
 @inline _receiver_loss(parts) = parts[1] + parts[2] * 0x1p-128
 
+# Collocated receivers contribute one cotangent to the same field. Recover
+# the rounding error of both additions, including when a later term has
+# greater magnitude. A zero tail leaves the exact sum in the pair (s,c).
+@inline function _receiver_two_sum(s,x)
+    t = s+x
+    return t, abs(s)>=abs(x) ? (s-t)+x : (x-t)+s
+end
+@inline function _receiver_seed_step(s,c,x)
+    t,e = _receiver_two_sum(s,Float64(x))
+    u,tail = _receiver_two_sum(c,e)
+    return t,u,tail
+end
+
+# If the correction itself rounded, or a partial sum overflowed, add this
+# group again in a private accumulator. Binary64 spans powers -1074 to
+# 1023. At most typemax(Int) terms need fewer than 64 extra bits.
+@noinline function _exact_receiver_seed_sum(f::F,indices) where F
+    total = BigFloat(0;precision=2162)
+    for i in indices
+        ccall((:mpfr_add_d, Base.MPFR.libmpfr), Cint,
+              (Ref{BigFloat}, Ref{BigFloat}, Cdouble, Base.MPFR.MPFRRoundingMode),
+              total, total, Float64(f(i)), Base.MPFR.MPFRRoundNearest)
+    end
+    return Float64(total, RoundNearest)
+end
+
+@inline function _receiver_seed_sum(f::F,indices) where F
+    s = c = 0.
+    for i in indices
+        s,c,tail = _receiver_seed_step(s,c,f(i))
+        iszero(tail) || return _exact_receiver_seed_sum(f,indices)
+    end
+    return s+c
+end
+
 # All values of these sample types are exactly representable in Float64.
 const _ReceiverFloat = Union{Float16,Float32,Float64}
 const _ReceiverCount = Union{Bool,Int8,UInt8,Int16,UInt16,Int32,UInt32}
