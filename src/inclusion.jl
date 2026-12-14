@@ -1,16 +1,36 @@
+# Each threshold partitions the same contrast values. Keep both classes in
+# their original cell order so their means retain the dense reduction order.
+function _inclusion_threshold(contrast)
+    lo,hi = extrema(contrast)
+    hi > lo || throw(ArgumentError("initial image contains no spatial contrast in the search region"))
+    thresholds = range(lo,hi;length=64)[2:end-1]
+    classes = similar(contrast)
+    function between_class(t)
+        n = count(>=(t),contrast)
+        # An interior threshold can round to the lower endpoint.
+        0 < n < length(contrast) || return -Inf
+        above, below = 0, n
+        @inbounds for value in contrast
+            if value >= t
+                above += 1
+                classes[above] = value
+            else
+                below += 1
+                classes[below] = value
+            end
+        end
+        difference = mean(@view classes[1:n]) - mean(@view classes[n+1:end])
+        return n*(length(contrast)-n)*difference^2
+    end
+    return argmax(between_class,thresholds)
+end
+
 # The inclusion is represented on the original Yee grid. Lengths in the
 # radial expansion are in x-grid spacings so rectangular cells are supported.
 function _inclusion_seed(image, host_eps, cells, aspect)
-    d = abs.(image[cells] .- host_eps[cells])
-    lo,hi = extrema(d)
-    hi > lo || throw(ArgumentError("initial image contains no spatial contrast in the search region"))
-    thresholds = range(lo,hi;length=64)[2:end-1]
-    function between_class(t)
-        keep = d .>= t
-        n = count(keep)
-        return n*(length(d)-n)*(mean(d[keep])-mean(d[.!keep]))^2
-    end
-    seed = cells[d .>= thresholds[argmax(between_class.(thresholds))]]
+    d = map(I -> abs(image[I]-host_eps[I]),cells)
+    threshold = _inclusion_threshold(d)
+    seed = cells[d .>= threshold]
     eligible = Set(cells)
     center(points) = (mean(I->I[1],points),mean(I->I[2],points))
     cx,cy = center(seed)

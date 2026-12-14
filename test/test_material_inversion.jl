@@ -1,6 +1,33 @@
 using GPRADFWI, Test, LinearAlgebra
 import KernelAbstractions
 
+@testset "Nonempty contrast classes seed the inclusion" begin
+    host = fill(4.,11,11)
+    mask = falses(size(host))
+    mask[3:8,3:8] .= true
+    cells = findall(mask)
+    image = fill(12.,size(host))
+    image[4,4:5] .= nextfloat(12.)
+    # There is only one partition into two nonempty contrast classes.
+    shape, material = GPRADFWI._inclusion_seed(image,host,cells,1.)
+    @test shape[1:3] == [4.,4.5,sqrt(2/pi)]
+    @test material == nextfloat(12.)
+
+    # Equally populated contrasts 2, 3 and 4 give equal between-class
+    # variance at both splits. The first threshold selects the top two levels.
+    image[3:4,:] .= 6.
+    image[5:6,:] .= 7.
+    image[7:8,:] .= 8.
+    shape, material = GPRADFWI._inclusion_seed(image,host,cells,1.)
+    @test shape[1:3] == [6.5,5.5,sqrt(24/pi)]
+    @test material == 7.5
+
+    contrast = [abs(sin(i)) for i in 1:4096]
+    GPRADFWI._inclusion_threshold(contrast)
+    bytes = @allocated GPRADFWI._inclusion_threshold(contrast)
+    @test bytes < 2sizeof(contrast)  # one reusable partition plus allocation overhead
+end
+
 @testset "Four physical Debye gradients through checkpointed ADE" begin
     c = create_config(nx=19,ny=17,dx=.01,fc=400e6,npml=4,nt=75,src_ix=4,src_iy=6,
                       rx_iy=6,rx_ix_list=[3,4,8,4,13])
