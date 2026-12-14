@@ -248,19 +248,38 @@ end
     c2(x) = only(GPRADFWI.init_debye_coeffs(ones(1,1),reshape(x,1,1),fill(dt,1,1),
                                             zeros(1,1),dt,1,1).c2)
     @test only(ad_gradient(c2,[1e-305])) ≈ 2eps0/3 rtol=4eps()
+
+    for (h,t) in ((1e-20,1.0), (1e-10,1e5), (1e-12,1e-4))
+        c1(x) = only(GPRADFWI.init_debye_coeffs(ones(1,1),ones(1,1),reshape(x,1,1),
+                                                zeros(1,1),h,1,1).c1)
+        expected = Float64(BigFloat(h)/(BigFloat(t)+BigFloat(h)/2)^2)
+        @test only(ad_gradient(c1,[t])) ≈ expected rtol=4eps()
+    end
 end
 
 @testset "Electric coefficients with a wide or subnormal material balance" begin
     for (h, ei, sg, strengths, times) in (
             (2.0, 4.0, floatmax(), [0.0], [0.0]),
             (4.0, 4.0, floatmax(), [2.0], [4.0]),
+            (4.0, 4.0, floatmax(), [2.0, 0.0, 0.0], [1.0, 0.0, 0.1]),
             (1e-303, 3e-310, 1e-17, [1e-290], [2e-277]),
             (1e-303, 3e-310, 1e-17, [1e-290, 4e-311], [2e-277, 1e-303]),
             (1e-11, floatmax(), 0.0, [floatmax()], [0.0]))
         expected = setprecision(256) do
             H, E, S, F = BigFloat.((h, ei, sg, eps0))
             D, T = BigFloat.(strengths), BigFloat.(times)
-            rates = [iszero(t) || iszero(d) ? zero(H) : 2H/(2t+H) for (d,t) in zip(D,T)]
+            function rate(d,t)
+                (iszero(d) || iszero(t)) && return zero(H)
+                H <= t && return 2H/(2t+H)
+                left, keep = H, one(H)
+                while left > 0
+                    step = min(left,t)
+                    keep *= (2t-step)/(2t+step)
+                    left -= step
+                end
+                return 1-keep
+            end
+            rates = map(rate,D,T)
             dielectric = F * (E + sum((iszero(t) ? d : zero(H)) for (d,t) in zip(D,T)))
             loss = S*H/2
             total = dielectric + F*sum(D .* rates) + loss
@@ -284,6 +303,10 @@ end
             end
         end
     end
+    @test_throws ArgumentError MultiPoleDebyeMedium(fill(1.0,1,1,1),zeros(1,1,1))
+    invalid = MultiPoleDebyeMedium(ones(1,1,1),ones(1,1,1))
+    invalid.tau[1] = 0.0
+    @test_throws DomainError init_multipole_coeffs(ones(1,1),invalid,fill(floatmax(),1,1),4.0,1,1)
 
     # Differentiate ca at a cell whose two dimensional terms are subnormal.
     h, e, s = 1e-303, 3e-310, 1e-17

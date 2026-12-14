@@ -178,9 +178,12 @@ function init_debye_coeffs(eps_inf::AbstractMatrix{<:Real}, deps::AbstractMatrix
                     c1[i, j] = (ta - dt/2) / half_denom
                     c2[i, j] = numerator / half_denom
                     relaxation = 1.0 - c1[i, j]
-                    # A very slow pole can round c1 to one.
+                    # For a slow pole the derivative of the numerator/denominator
+                    # quotient cancels. Form c1 from the small relaxation so that
+                    # its time derivative also survives when c1 rounds to one.
                     if relaxation < sqrt(eps(Float64))
                         relaxation = dt/half_denom
+                        c1[i, j] = 1.0 - relaxation
                     end
                 else
                     c1[i, j], relaxation = _normalized_pole(dt, ta)
