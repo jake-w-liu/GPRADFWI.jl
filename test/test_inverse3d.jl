@@ -111,6 +111,21 @@ function inverse3d_fd(model,field,voxel,loss)
     return (loss(shifted(1))-loss(shifted(-1)))/(2h)
 end
 
+@testset "Independent times in a collocated 3D receiver group" begin
+    # A single lost tail in the middle of a trace requires exact recovery.
+    # Neither the other times nor a distinct component share its correction.
+    p,q=(3,3,3,2),(3,3,3,6)
+    _,groups=GPRADFWI._r3_receiver_layout([p,q,p,p,p,p])
+    a=zeros(33,6)
+    for n in axes(a,1)
+        a[n,:].=(0x1p50,n,0x1p-10,n==17 ? 0x1p-80 : n*0x1p-22,-0x1p50,-0x1p-10)
+    end
+    GPRADFWI._r3_combine_seeds!(a,groups)
+    @test a[:,1]==[n==17 ? 0x1p-80 : n*0x1p-22 for n in axes(a,1)]
+    @test a[:,2]==collect(1:33)
+    @test all(iszero,a[:,3:end])
+end
+
 function test_collocated3d(backend,precision,gradient_backend=:adjoint)
     @testset "Collocated receiver sums $backend, $precision, $gradient_backend" begin
         g=YeeGrid3D(5,5,5;spacing=1.,dt=4eps0)
