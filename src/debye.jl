@@ -36,6 +36,18 @@ struct DebyeCoeffs
     cp::Matrix{Float64}     # E^{n+1} correction from P^n
 end
 
+# Normalize extreme time scales before division: its reverse derivative can
+# contain the square of the denominator even when the derivative is finite.
+@inline _ordinary_pole_time(tau) = sqrt(floatmin(Float64)) <= tau <= sqrt(floatmax(Float64))/2
+
+@inline function _debye_time_ratio(dt, tau)
+    if dt isa Float64 && tau isa Float64 && !_ordinary_pole_time(tau)
+        shift = exponent(tau)
+        return ldexp(dt, -shift)/ldexp(tau, -shift)
+    end
+    return dt/tau
+end
+
 # Holding Enew fixed, an ADE substep h contracts P - eps0*deps*Enew by
 # (2tau-h)/(2tau+h). A negative contraction gives the discrete susceptibility
 # the gain sign. Compose full substeps h=tau and one fractional remainder.
@@ -46,7 +58,7 @@ end
     # zero, and not the product of zero with dt/tau^2, which is infinite once tau^2
     # underflows (tau below about 1e-162 s).
     dt >= 679tau && return 0.0
-    ratio = dt/tau
+    ratio = _debye_time_ratio(dt, tau)
     full = floor(Int,ratio)
     fraction = ratio - full
     return (1/3)^full * ((2-fraction)/(2+fraction))
@@ -57,14 +69,14 @@ end
 function _scaled_pole_ratio(multiplier, factor, dt, tau, divisor, divisor_shift=0)
     em, eh, et, ed = exponent(multiplier), exponent(dt), exponent(tau), exponent(divisor)
     numerator = (ldexp(multiplier, -em) * factor) * ldexp(dt, -eh)
-    denominator = ldexp(tau, -et) * (1 + 0.5 * (dt/tau)) * ldexp(divisor, -ed)
+    denominator = ldexp(tau, -et) * (1 + 0.5 * _debye_time_ratio(dt, tau)) * ldexp(divisor, -ed)
     return ldexp(numerator/denominator, em + eh - et - ed - divisor_shift)
 end
 
 # A resolved pole has dt/tau <= 1. This form also works when half a
 # subnormal time step or the sum tau + dt/2 is outside Float64 range.
 @inline function _normalized_pole(dt, tau)
-    ratio = dt / tau
+    ratio = _debye_time_ratio(dt, tau)
     return (1 - 0.5ratio)/(1 + 0.5ratio), ratio/(1 + 0.5ratio)
 end
 
@@ -173,7 +185,7 @@ function init_debye_coeffs(eps_inf::AbstractMatrix{<:Real}, deps::AbstractMatrix
             if dt <= ta
                 half_denom = ta + dt/2
                 numerator = eps0 * de * dt
-                if isfinite(half_denom) && dt >= floatmin(Float64) &&
+                if _ordinary_pole_time(ta) && dt >= floatmin(Float64) &&
                    floatmin(Float64) <= numerator < Inf
                     c1[i, j] = (ta - dt/2) / half_denom
                     c2[i, j] = numerator / half_denom

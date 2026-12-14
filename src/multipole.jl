@@ -111,7 +111,7 @@ function init_multipole_coeffs(eps_inf::AbstractMatrix{<:Real},
         else
             if dt <= ta
                 half_denom = ta + 0.5 * dt
-                if isfinite(half_denom) && dt >= floatmin(Float64)
+                if _ordinary_pole_time(ta) && dt >= floatmin(Float64)
                     relaxation = dt / half_denom
                     c1[i, j, p] = 1.0 - relaxation
                 else

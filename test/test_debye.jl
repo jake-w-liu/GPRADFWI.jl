@@ -319,3 +319,30 @@ end
     end
     @test only(ad_gradient(ca,[s])) ≈ expected rtol=5eps()
 end
+
+@testset "Debye time derivatives at extreme absolute time scales" begin
+    d = 2.0
+    for (h,t) in ((1e-320,1e-310), (1e-200,1e-190), (1e-160,1e-160),
+                  (1e180,1e180), (2.7e-200,1e-200), (2.7e200,1e200))
+        expected = setprecision(256) do
+            H,T = BigFloat.((h,t))
+            if H <= T
+                slope = H/(T+H/2)^2
+            else
+                # Inside a fixed substep-count interval only the trapezoidal
+                # remainder depends on the ratio h/t.
+                full = floor(Int,H/T)
+                fraction = H/T-full
+                slope = (one(T)/3)^full * 4H/((2+fraction)*T)^2
+            end
+            Float64(slope), Float64(-BigFloat(eps0)*d*slope)
+        end
+        e, s = ones(1,1), zeros(1,1)
+        single(x) = GPRADFWI.init_debye_coeffs(e,fill(d,1,1),reshape(x,1,1),s,h,1,1)
+        multi(x) = init_multipole_coeffs(e,MultiPoleDebyeMedium(fill(d,1,1,1),reshape(x,1,1,1)),s,h,1,1)
+        for init in (single,multi), (key,slope) in zip((:c1,:c2),expected)
+            g = ad_gradient(x -> only(getproperty(init(x),key)),[t])
+            @test only(g) ≈ slope rtol=8eps()
+        end
+    end
+end
