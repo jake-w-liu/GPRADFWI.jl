@@ -74,7 +74,7 @@ function estimate_3d_resources(dims::NTuple{3,Int}, nt::Int; poles::Int, npml::I
     per = isnothing(segment_size) ? blocks : min(Int(segment_size) ÷ span, blocks)
     segments = cld(blocks, per)
     restart_states = (segments - 1) + (per - 1)
-    replayed = big((segments - 1) * per + blocks - segments) * span
+    replayed = (big(segments - 1) * per + (blocks - segments)) * span
     restart_bytes = state_bytes * restart_states
     block_bytes = state_bytes + record_bytes * span
     interface_area = (px-1)*ny*nz + (py-1)*nx*nz + (pz-1)*nx*ny

@@ -107,6 +107,11 @@ include(joinpath(@__DIR__, "..", "examples", "estimate_3d_resources.jl"))
     @test iszero(one.halo_sent_bytes_per_step_per_shot)
     huge = estimate_3d_resources((100000,100000,100000), 1000; args...)
     @test huge.per_shot_store_all_bytes > typemax(Int64)
+    # Each complete two-step segment replays both steps to reach the next
+    # segment and its first step to reverse the first block.
+    nt = typemax(Int)
+    many_steps = estimate_3d_resources((4,5,6), nt; args..., block_size=1, segment_size=2)
+    @test many_steps.replay_steps_per_survey == 3 * big(nt ÷ 2) * args.shots
     @test_throws ArgumentError estimate_3d_resources((4,5,6), 7; args..., npml=2)
     @test_throws ArgumentError estimate_3d_resources((4,5,6), 7; args..., active_shots=6)
     @test_throws ArgumentError estimate_3d_resources((4,5,6), 7; args..., partitions=(5,1,1))
