@@ -585,16 +585,26 @@ end
     @test same(poles(),poles(;keep_forward_bytes=0))
     @test_throws ArgumentError poles(;keep_forward_bytes=-1)
     # With one thread, the objective of the start comes from the gradients: no forward
-    # solve runs, each of which allocates at least its four fields. The traces and the
-    # gradient count against the budget.
+    # survey runs. The shots of a survey share one set of fields and coefficients, so the
+    # start saves what the survey allocates, less what the stored trials keep instead:
+    # the traces and the gradient, which count against the budget, and a copy of the trial
+    # point. The 2 KiB cover the headers of the seven arrays and structs of the stage
+    # (0.6 KiB) and the few hundred bytes by which repeated starts differ. A start that
+    # also ran the survey, or never used the stored gradients, saves nothing.
     if GPRADFWI._shot_pool()[2] == 1
         budget = GPRADFWI._ad_first_trial_bytes(shots,cells)
         @test budget == sizeof(Float64)*(cells + 3*nt*nr)
+        x_start = eps_bg[mask]
+        survey_bytes(forward,data,physics) =
+            warmed_bytes(() -> GPRADFWI._native_survey_misfit(forward,x_start,shots,data,waves,eps_bg,physics,
+                                                              sigma,mask,:eps_inf))
+        one_pole, two_poles = survey_bytes(run_forward!,obs,(deps,tau)), survey_bytes(run_forward_multipole!,obs_poles,(medium,))
+        @test min(one_pole,two_poles) >= 4*nx*ny*sizeof(Float64)   # at least the fields of the one worker
+        saved(survey) = survey - budget - sizeof(x_start) - 2048
         start(;kw...) = warmed_bytes(() -> fit(;max_iter=0,kw...))
-        @test start(;keep_forward_bytes=budget-1) - start(;keep_forward_bytes=budget) >=
-              length(shots)*4*nx*ny*sizeof(Float64)
+        @test start(;keep_forward_bytes=budget-1) - start(;keep_forward_bytes=budget) >= saved(one_pole)
         start_poles(;kw...) = warmed_bytes(() -> poles(;max_iter=0,kw...))
-        @test start_poles(;keep_forward_bytes=0) - start_poles() >= length(shots)*4*nx*ny*sizeof(Float64)
+        @test start_poles(;keep_forward_bytes=0) - start_poles() >= saved(two_poles)
     end
 end
 
