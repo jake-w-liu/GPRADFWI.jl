@@ -176,3 +176,24 @@ end
         @test history == [.5]
     end
 end
+
+@testset "Bounded trace fits reuse the probe and factorization storage" begin
+    # Disjoint channels give an identity Gram matrix up to a common factor.
+    # Every call to the predictor returns the same storage.
+    sample = zeros(16384)
+    function predict(x)
+        for j in eachindex(x)
+            sample[j:4:end] .= x[j]
+        end
+        return sample
+    end
+    data = copy(predict([-1.,2.,-3.,4.]))
+    fit() = TraceFit.fit_traces(predict, data, zeros(4), ones(4), [0.,-5.,0.,-5.],
+                               fill(5.,4); max_iter=1, ridge=0.01)
+    x, loss = fit()
+    @test x ≈ [0.,2.,0.,4.] ./ (1 + 0.01^2) rtol=1e-10  # finite-difference Jacobian
+    @test last(loss) ≈ sum(abs2, predict(x) .- data) / 2 rtol=8eps()
+    # Four Jacobian columns, the trace snapshots, and room for LAPACK work.
+    # A full residual for each of the eight probes alone exceeds the spare room.
+    @test (@allocated fit()) < 10sizeof(sample)
+end

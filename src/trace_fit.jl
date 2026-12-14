@@ -79,9 +79,14 @@ function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, rid
     # Extreme trace units are scaled before forming normal-equation products.
     # Retain physical half-squared residuals in the reported history.
     unit = (amplitude==0 || 0x1p-200<=amplitude<=0x1p200) ? 1.0 : amplitude
-    residual(z) = _receiver_residual.(_check_trace(predict(z),n),data) ./ unit
-    # The residuals at x: those of the start, then those of each accepted trial.
     differences = _receiver_residual.(first_trace,data) ./ unit
+    # The Jacobian snapshots the residual at x before its first probe. Reuse
+    # the original buffer for probes and line-search trials until one is accepted.
+    buffer = differences
+    function residual(z)
+        prediction = _check_trace(predict(z),n)
+        return buffer .= _receiver_residual.(prediction,data) ./ unit
+    end
     residual_norm = norm(differences)
     halfsquare(n) = (0.5*n)*n
     history = [halfsquare(residual_norm*unit)]
@@ -98,11 +103,17 @@ function fit_traces(predict, observed, x0, scales, lower, upper; max_iter=8, rid
         isempty(free) && break
         # Orthogonally compress the tall waveform Jacobian before the SVD.
         # The damped solution is identical to one from a full thin SVD.
-        F = qr!(length(free) == length(x) ? J : J[:,free])
+        # The free indices increase, so moving a column to the left cannot
+        # overwrite a later source. The full Jacobian is no longer needed.
+        for (column, source) in enumerate(free)
+            column == source || copyto!(view(J,:,column), view(J,:,source))
+        end
+        F = qr!(view(J,:,1:length(free)))
         U, s, V = svd(F.R)
         first(s) > 0 || break
         step = zeros(length(x))
-        rhs = F.Q' * differences
+        # A trial that is accepted supplies the residual for the next iteration.
+        rhs = lmul!(F.Q', differences)
         relative = s ./ first(s)
         damped = hypot.(relative,ridge)
         step[free] = -(V * ((relative ./ damped ./ damped) .* ((U' * view(rhs,1:length(s))) ./ first(s))))
