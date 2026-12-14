@@ -519,6 +519,80 @@ end
     end
 end
 
+@testset "Mixed receiver differences round once to binary64" begin
+    residual = GPRADFWI._receiver_residual
+    limit = Int64(1) << 53
+    tiny = nextfloat(0.0)
+    # This precision spans the distance from the overflow midpoint to the
+    # smallest subnormal and resolves the extra 128 bits in the rational cases.
+    reference(a,b) = setprecision(BigFloat,4096) do
+        Float64(BigFloat(a) - BigFloat(b))
+    end
+    half_tiny = 1 // (big(1) << 1075)
+    offset = half_tiny / (3 * big(2)^128)
+    overflow_midpoint = big(2)^1024 - big(2)^970
+    for x in (-tiny,-0.0,0.0,tiny), s in (-1,1),
+            y in (s*(limit+1), s*(limit+3), s*(limit+1)//1,
+                  s*(limit+1) + s*offset, s*overflow_midpoint,
+                  s*half_tiny, s*(half_tiny-offset), s*(half_tiny+offset))
+        @test isequal(residual(x,y),reference(x,y))
+        @test isequal(residual(y,x),reference(y,x))
+    end
+    for x in (-0.0,0.0,-1.0,1.0), y in (Int64(x),Int64(x)//1)
+        @test isequal(residual(x,y),reference(x,y))
+        @test isequal(residual(y,x),reference(y,x))
+    end
+    n = limit + 1
+    r = -Float64(limit+2)  # -tiny - n lies just below the midpoint.
+    for y in (n, n//1)
+        @test compute_misfit(fill(-tiny,1,1),fill(y,1,1)) == (0.5*r)*r
+    end
+    # An exact integer or rational zero also retains the side of this midpoint.
+    delta = 1 // (big(3) << 1200)
+    for zero_sample in (Int64(0),0//1,big(0)//1), s in (-1,1)
+        for (y,want) in ((s*n,s*Float64(limit)), (s*(n+delta),s*Float64(n+1)))
+            @test residual(zero_sample,y) == -want
+            @test residual(y,zero_sample) == want
+        end
+        @test residual(zero_sample+delta,s*n+delta) == -s*Float64(limit)
+    end
+
+    # Stored MPFR exponents can be far outside binary64. The small operand
+    # still selects the side of a midpoint without an exponent-sized integer.
+    small = ldexp(BigFloat(1),-100_000_000)
+    large = ldexp(BigFloat(1),100_000_000)
+    midpoint = (big(limit)+1)//big(limit)
+    @test residual(small,midpoint) == -1.0
+    @test residual(-small,midpoint) == -nextfloat(1.0)
+    @test residual(midpoint,-small) == nextfloat(1.0)
+    @test isequal(residual(-small,0//1),-0.0)
+    @test isequal(residual(0//1,small),-0.0)
+    @test residual(large,midpoint) == residual(midpoint,-large) == Inf
+    @test residual(floatmin(BigFloat),midpoint) == -1.0
+    @test residual(-floatmin(BigFloat),midpoint) == -nextfloat(1.0)
+    @test residual(floatmax(BigFloat),4//3) == Inf
+    @test residual(-4//3,floatmax(BigFloat)) == -Inf
+    allocated(x,y) = @allocated GPRADFWI._receiver_residual(x,y)
+    allocated(1.375,Int64(4))
+    @test allocated(1.375,Int64(4)) == 0
+    allocated(small,midpoint)
+    @test allocated(small,midpoint) < 8192
+end
+
+@testset "Public gradients for mixed receiver samples" begin
+    n = (Int64(1) << 53) + 1
+    x = [-nextfloat(0.0)]
+    for y in (n, n//1, (3 * big(n) + 1)//3, BigFloat(n; precision=128))
+        data = fill(y,1,1)
+        forward(u) = compute_misfit(reshape(u,1,1),data)
+        reversed(u) = compute_misfit(data,reshape(u,1,1))
+        # Each difference lies below -(2^53+1) and rounds to -(2^53+2).
+        expected = -Float64(n+1)
+        @test only(ad_gradient(forward,x)) == expected
+        @test only(ad_gradient(reversed,x)) == expected
+    end
+end
+
 @testset "Forward solves and misfit check a subnormal relaxation time alike" begin
     # The input checks must treat 5e-324 s as a stiff pole at each entry point.
     cfg = create_config(nx=30, ny=28, dx=0.01, fc=600e6, npml=5, src_ix=15, src_iy=9, rx_iy=9,

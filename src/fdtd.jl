@@ -530,41 +530,124 @@ const _ReceiverCount = Union{Bool,Int8,UInt8,Int16,UInt16,Int32,UInt32}
 const _ReceiverSample = Union{_ReceiverFloat,_ReceiverCount}
 @inline _receiver_residual(a::_ReceiverSample,b::_ReceiverSample) = Float64(a) - Float64(b)
 
-# Preserve a one-count residual near the limits of wider integer types. Enzyme
-# needs only the derivative in the floating sample, not MPFR's conversion code.
+# Round the exact ratio once at the binary64 spacing. Integer division keeps
+# the side of a midpoint even when the remainder has thousands of leading bits.
+function _round_receiver_ratio(q::Rational{BigInt})
+    n, d = abs(numerator(q)), denominator(q)
+    iszero(n) && return 0.0
+    e = ndigits(n; base=2) - ndigits(d; base=2)
+    e > 1024 && return signbit(q) ? -Inf : Inf
+    e < -1075 && return signbit(q) ? -0.0 : 0.0
+    # The bit lengths give either floor(log2(n/d)) or its successor.
+    below = e >= 0 ? n < (d << e) : (n << -e) < d
+    spacing = max(e - below - 52, -1074)
+    m = spacing >= 0 ? div(n, d << spacing, RoundNearest) :
+                       div(n << -spacing, d, RoundNearest)
+    r = ldexp(Float64(m), spacing)
+    return signbit(q) ? -r : r
+end
+_round_receiver_ratio(n::BigInt) = Float64(n)
+
+function _nonfinite_receiver_difference(a,b)
+    isfinite(a) && return -Float64(b)
+    isfinite(b) && return Float64(a)
+    return Float64(a) - Float64(b)
+end
+
+# For q=n/d, every nonzero distance from q to a binary64 midpoint is at
+# least 1/(d*2^1075). An even smaller x only selects the side of an exact
+# tie. Bound its exponent before forming the dyadic rational. A large x
+# beyond both q and binary64 instead gives a signed overflow directly.
+function _exact_receiver_difference(x::Union{Float64,BigFloat}, q, reversed=false)
+    if !isfinite(x) || !isfinite(q)
+        r = _nonfinite_receiver_difference(x,q)
+        return reversed ? -r : r
+    end
+    if iszero(x) && iszero(q)
+        return reversed ? 0.0 : Float64(x)
+    end
+    if iszero(x)
+        dyadic = big(0)//1
+    else
+        e = exponent(x)
+        dbits = ndigits(denominator(q); base=2)
+        max_q_exp = ndigits(numerator(q); base=2) - dbits + 1
+        if e > max(1024, max_q_exp)
+            return xor(signbit(x),reversed) ? -Inf : Inf
+        end
+        floor_exp = -1075 - dbits
+        if e < floor_exp
+            dyadic = (signbit(x) ? -big(1) : big(1)) // (big(1) << -floor_exp)
+        else
+            m, shift, sign = Base.decompose(x)
+            dyadic = (sign * big(m) << max(shift,0)) // (big(1) << max(-shift,0))
+        end
+    end
+    r = dyadic - big(q)
+    return _round_receiver_ratio(reversed ? -r : r)
+end
+
+function _exact_receiver_difference(a::Union{Integer,Rational}, b::Union{Integer,Rational})
+    isfinite(a) && isfinite(b) || return _nonfinite_receiver_difference(a,b)
+    return _round_receiver_ratio(big(a) - big(b))
+end
+_receiver_residual(a::Rational,b::Union{Integer,Rational}) = _exact_receiver_difference(a,b)
+_receiver_residual(a::Integer,b::Rational) = _exact_receiver_difference(a,b)
+
+# Every binary64 rounding boundary, including those at zero and overflow,
+# fits in 54 bits. MPFR's return gives the side of an inexact difference.
+# A 55-bit point toward it lies in the same binary64 rounding interval.
+function _rounded_receiver_difference(x::BigFloat, y::BigFloat)
+    z = BigFloat(; precision=54)
+    side = ccall((:mpfr_sub, Base.MPFR.libmpfr), Cint,
+                 (Ref{BigFloat}, Ref{BigFloat}, Ref{BigFloat}, Base.MPFR.MPFRRoundingMode),
+                 z, x, y, Base.MPFR.MPFRRoundNearest)
+    if !iszero(side) && isfinite(z) && !iszero(z)
+        inner = BigFloat(z; precision=55)
+        z = side > 0 ? prevfloat(inner) : nextfloat(inner)
+    end
+    return Float64(z, RoundNearest)
+end
+
+# All counts from -2^53 through 2^53 are exact in binary64.
+# The Enzyme rule differentiates the sample without differentiating integer arithmetic.
 const _WideCount = Union{Int64,UInt64,Int128,UInt128,BigInt}
-function _wide_residual(x::Float64,n::_WideCount)
-    -2^53 <= n <= 2^53 && return x - Float64(n)
-    # An integer-valued field can be hundreds of bits from the lowest
-    # significant bit of a count. Subtract the two integers exactly.
-    isinteger(x) && return Float64(BigInt(x) - n)
-    return _floating_residual(x, n)
+const _ExactFloat64Count = Int64(1) << 53
+function _wide_residual(x::Float64, n::_WideCount, reversed=false)
+    if -_ExactFloat64Count <= n <= _ExactFloat64Count
+        return reversed ? Float64(n) - x : x - Float64(n)
+    end
+    if isinteger(x)
+        difference = BigInt(x) - n
+        return Float64(reversed ? -difference : difference)
+    end
+    return _exact_receiver_difference(x,n,reversed)
 end
-EnzymeRules.@easy_rule(_wide_residual(x::Float64,n::_WideCount), (1.0,@Constant))
+EnzymeRules.@easy_rule(_wide_residual(x::Float64,n::_WideCount,reversed::Bool),
+                       (ifelse(reversed,-1.0,1.0),@Constant,@Constant))
 @inline _receiver_residual(a::_ReceiverFloat,b::_WideCount) = _wide_residual(Float64(a),b)
-@inline _receiver_residual(a::_WideCount,b::_ReceiverFloat) = -_wide_residual(Float64(b),a)
-# Converting an exact rational to BigFloat before subtraction can discard
-# the entire residual, even when the difference is a normal Float64.
-function _receiver_residual(a::_ReceiverFloat,b::Rational)
-    isfinite(a) && isfinite(b) || return Float64(a) - Float64(b)
-    residual = Rational{BigInt}(a) - big(b)
-    return setprecision(BigFloat, max(precision(BigFloat), 128)) do
-        Float64(residual)
+@inline _receiver_residual(a::_WideCount,b::_ReceiverFloat) = _wide_residual(Float64(b),a,true)
+
+function _rational_residual(x::Float64, q::Rational, reversed::Bool)
+    if isone(denominator(q))
+        n = numerator(q)
+        return reversed ? _receiver_residual(n,x) : _receiver_residual(x,n)
     end
+    return _exact_receiver_difference(x,q,reversed)
 end
-function _receiver_residual(a::BigFloat,b::Rational)
-    isfinite(a) && isfinite(b) || return Float64(a) - Float64(b)
-    # Keep a*d exact before subtracting the numerator. This uses the
-    # stored precision of a without expanding its exponent into a BigInt.
-    d = big(denominator(b))
-    bits = precision(a) + ndigits(d; base=2)
-    return setprecision(BigFloat, max(precision(BigFloat), bits, 128)) do
-        Float64((a*d - big(numerator(b))) / d)
-    end
-end
-_receiver_residual(a::Rational,b::Union{_ReceiverFloat,BigFloat}) = -_receiver_residual(b,a)
-# Preserve both source operands if a caller has lowered MPFR precision.
-# BigFloat uses the stored operands at full precision for subtraction.
+EnzymeRules.@easy_rule(_rational_residual(x::Float64,q::Rational,reversed::Bool),
+                       (ifelse(reversed,-1.0,1.0),@Constant,@Constant))
+_receiver_residual(a::_ReceiverFloat,b::Rational) = _rational_residual(Float64(a),b,false)
+_receiver_residual(a::Rational,b::_ReceiverFloat) = _rational_residual(Float64(b),a,true)
+_receiver_residual(a::BigFloat,b::Union{Integer,Rational}) = _exact_receiver_difference(a,b)
+_receiver_residual(a::Union{Integer,Rational},b::BigFloat) = _exact_receiver_difference(b,a,true)
+_receiver_residual(a::BigFloat,b::BigFloat) = _rounded_receiver_difference(a,b)
+_receiver_residual(a::BigFloat,b::_ReceiverFloat) = _rounded_receiver_difference(a,BigFloat(Float64(b); precision=53))
+_receiver_residual(a::_ReceiverFloat,b::BigFloat) = _rounded_receiver_difference(BigFloat(Float64(a); precision=53),b)
+EnzymeRules.@easy_rule(_receiver_residual(a::BigFloat,b::_ReceiverFloat), (1,-1))
+EnzymeRules.@easy_rule(_receiver_residual(a::_ReceiverFloat,b::BigFloat), (1,-1))
+
+# Other Real sample types use their arbitrary-precision arithmetic.
 function _floating_residual(a, b)
     return setprecision(BigFloat, max(precision(BigFloat), 128)) do
         Float64(big(a) - big(b))
