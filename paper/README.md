@@ -79,7 +79,12 @@ Windows and Linux. The figure scripts need network access at export, because
 PlotlySupply typesets the mathematics through MathJax. The tables in
 `data.zip` were produced on an Intel Core Ultra 7 265K with an NVIDIA RTX PRO
 4000. Summary tables record run conditions in comments. Maps and iteration
-histories can share the conditions of their corresponding summary.
+histories can share the conditions of their corresponding summary. The primary
+inversions at commit `9040d74` reproduce the archived 99.51% misfit reduction
+and 74.18% target contrast recovery. The AD line search stopped after 184
+iterations in that repeat and 179 in the archive. The hand adjoint stopped
+after 175 iterations in both. Use the archived histories for the iteration
+counts and model differences reported in the article.
 
 To run all Julia checks from `paper/`, extract the archive and instantiate
 the solver and plotting environments as above. Run each test in a new
