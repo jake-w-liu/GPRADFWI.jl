@@ -27,15 +27,19 @@ end
 
 # The inclusion is represented on the original Yee grid. Lengths in the
 # radial expansion are in x-grid spacings so rectangular cells are supported.
-function _inclusion_seed(image, host_eps, cells, aspect)
-    d = map(I -> abs(image[I]-host_eps[I]),cells)
+function _inclusion_seed(image, host_eps, cells, aspect, eligible_cells=cells)
+    eligible = Set(eligible_cells)
+    d = if length(eligible_cells) == length(cells)
+        map(I -> abs(image[I]-host_eps[I]),cells)
+    else
+        map(I -> I in eligible ? abs(image[I]-host_eps[I]) : 0.0,cells)
+    end
     threshold = _inclusion_threshold(d)
     seed = cells[d .>= threshold]
-    eligible = Set(cells)
     center(points) = (mean(I->I[1],points),mean(I->I[2],points))
     cx,cy = center(seed)
     radius(points) = sqrt(length(points)*aspect/pi)
-    projected(x,y,r) = any(I->hypot(I[1]-x,aspect*(I[2]-y))<=r,cells)
+    projected(x,y,r) = any(I->hypot(I[1]-x,aspect*(I[2]-y))<=r,eligible_cells)
     if !(CartesianIndex(round(Int,cx),round(Int,cy)) in eligible) || !projected(cx,cy,radius(seed))
         # A disconnected mask may place the aggregate center in a hole.
         # Pick the four-connected seed component with largest contrast energy.
@@ -157,6 +161,27 @@ function _fit_subset(response, reference, x, active, scales, lower, upper, iters
     return expand(z), history
 end
 
+# Every occupied cell uses the same inclusion permittivity. A fixed,
+# instantaneous pole lowers the required permittivity by its local strength.
+# All search cells can contribute during the smooth geometry fit.
+function _inclusion_lower_bounds(lower, required, deps, tau, cells, support, fit_poles)
+    lower[1] >= required && return lower
+    instantaneous = 0.0
+    if !fit_poles
+        instantaneous = Inf
+        for (k,I) in pairs(cells)
+            isnothing(support) || support[k] || continue
+            instantaneous = min(instantaneous,iszero(tau[I]) ? deps[I] : 0.0)
+            iszero(instantaneous) && break
+        end
+    end
+    floor = _eps_floor_with_pole(required,instantaneous)
+    floor <= lower[1] && return lower
+    stable = copy(lower)
+    stable[1] = floor
+    return stable
+end
+
 # Start at the smallest listed group that covers all available cells,
 # or at 16 if more cells are available. Rank 1 is the last group.
 function _boundary_trials(n)
@@ -213,6 +238,14 @@ Any nonzero rounding correction must lie in the normal Float64 range.
 Material
 bounds and scales are in physical units in the order `(eps_inf, deps, tau, sigma)`.
 The default bounds are `[(1,25), (0.05,30), (0.05e-9,2e-9), (0,0.08)]`.
+The time steps of all shots impose a further lower bound on permittivity.
+For a binary support, only its occupied cells constrain this bound. A retained
+instantaneous pole contributes its local strength to the stable permittivity.
+The free geometry search excludes cells that cannot be occupied even at the
+upper permittivity bound.
+If a fitted pole replaces an instantaneous host pole that supplies this stability,
+the smooth transition mixes the host's static permittivity with the fitted
+material. The original host is recovered at zero occupancy.
 `fit_poles=false` holds the original local pole maps. In this case the
 inactive entries of `material` and `profile` report the medians of the fixed
 maps within the fitted support. `fixed_support` may
@@ -269,7 +302,7 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     _validate_param_mask(mask,c)
     size(initial_image) == size(mask) && all(isfinite,initial_image) ||
         throw(ArgumentError("initial image must be finite and match the grid"))
-    cells = findall(mask)
+    search_cells = findall(mask)
     bg = (eps_bg,deps_bg,tau_bg,sigma_bg)
     for (k,cfg) in enumerate(configs)
         (cfg.nx,cfg.ny,cfg.dx,cfg.dy) == (c.nx,c.ny,c.dx,c.dy) ||
@@ -290,6 +323,26 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     h = precision === Float32 ? cbrt(Float64(eps(Float32))) : 2e-4
     forward(m) = run_forward_survey(configs,waves,m...;backend,precision,batch_size)
     base = forward(bg)
+    # A partly occupied cell with a fitted positive-time pole can no longer
+    # borrow stability from the stored zero-time host pole.
+    instant_hosts = fit_poles && isnothing(fixed_support) ?
+        findall(I -> eps_bg[I] < 1.0 && iszero(tau_bg[I]) && deps_bg[I] > 0,search_cells) : Int[]
+    required = lower[1] < 1.0 || !isempty(instant_hosts) ? _stable_eps_floor(configs) : 0.0
+    filter!(k -> eps_bg[search_cells[k]] < required,instant_hosts)
+    # A subunit upper bound can make individual cells impossible to occupy.
+    # Keep the supplied geometry aperture while limiting the material fit to
+    # cells that can belong to at least one stable binary inclusion.
+    cells = if isnothing(fixed_support) && !fit_poles && upper[1] < required
+        filter(I -> iszero(tau_bg[I]) && upper[1]+deps_bg[I] >= required,search_cells)
+    else
+        search_cells
+    end
+    isempty(cells) && throw(DomainError(upper[1],"no search cell admits a stable inclusion permittivity"))
+    if length(cells) < length(search_cells)
+        mask = falses(size(mask))
+        mask[cells] .= true
+    end
+    stable_bounds(support) = _inclusion_lower_bounds(lower,required,deps_bg,tau_bg,cells,support,fit_poles)
     # Differencing two large scattered fields can erase a small mismatch.
     # Use the background only for stopping scales and the material Jacobian.
     observed = _weighted_traces(base,data,shot_weights)
@@ -320,11 +373,13 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     geometry = Float64[]
     initial_geometry = Float64[]
     if isnothing(fixed_support)
-        xspan, yspan = extrema(I->I[1],cells), extrema(I->I[2],cells)
+        xspan, yspan = extrema(I->I[1],search_cells), extrema(I->I[2],search_cells)
         radius_max = min(xspan[2]-xspan[1],aspect*(yspan[2]-yspan[1]))/2
         radius_max > 1 || throw(ArgumentError("search region is too small to fit a contour"))
-        shape, material[1] = _inclusion_seed(initial_image,eps_bg,cells,aspect)
-        lo = vcat(float(xspan[1]),float(yspan[1]),1.,fill(-.35,6),lower)
+        shape, material[1] = _inclusion_seed(initial_image,eps_bg,search_cells,aspect,cells)
+        search_lower = stable_bounds(nothing)
+        search_lower[1] <= upper[1] || throw(DomainError(upper[1],"no stable inclusion permittivity in the search bounds"))
+        lo = vcat(float(xspan[1]),float(yspan[1]),1.,fill(-.35,6),search_lower)
         hi = vcat(float(xspan[2]),float(yspan[2]),radius_max,fill(.35,6),upper)
         scale = vcat(4.,4.,3.,fill(.12,6),pscale)
         indices = vcat(collect(1:9),9 .+ active)
@@ -334,7 +389,20 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
         for w in widths
             function soft_response(x)
                 q = (1 .+ tanh.(_radial_distances(cells,aspect,x) ./ w)) ./ 2
-                return traces(model(q,@view(x[10:13])))
+                properties = @view x[10:13]
+                maps = model(q,properties)
+                for k in instant_hosts
+                    fraction = q[k]
+                    0 < fraction < 1 || continue
+                    I = cells[k]
+                    # An instantaneous host has no frequency dependence. Its
+                    # mixture with one Debye pole has the target relaxation time.
+                    static_eps = eps_bg[I]+deps_bg[I]
+                    maps[1][I] = max(required,static_eps + fraction*(properties[1]-static_eps))
+                    maps[2][I] = fraction*properties[2]
+                    maps[3][I] = properties[3]
+                end
+                return traces(maps)
             end
             p,hist = _fit_subset(soft_response, observed,p,indices,scale,lo,hi,iterations,ridge,h)
             record!(:smooth,w,hist)
@@ -363,11 +431,13 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
         support = BitVector(fixed_support[cells])
         material[1] = mean(initial_image[fixed_support])
     end
-    material[active] = clamp.(material[active],lower[active],upper[active])
+    support_lower = stable_bounds(support)
+    support_lower[1] <= upper[1] || throw(DomainError(upper[1],"no stable inclusion permittivity on the selected support"))
+    material[active] = clamp.(material[active],support_lower[active],upper[active])
     responses(q, props) = traces(model(q,props))
-    fit_properties(q,p) = _fit_subset(z->responses(q,z), observed,p,active,pscale,
-                                      lower,upper,max(20,iterations),ridge,h)
-    material,hist = fit_properties(support,material)
+    fit_properties(q,p,lo) = _fit_subset(z->responses(q,z), observed,p,active,pscale,
+                                         lo,upper,max(20,iterations),ridge,h)
+    material,hist = fit_properties(support,material,support_lower)
     record!(:binary,0.,hist)
     # Restart and shadow arrays shared by the four-property gradients of every shot.
     debye_scratch = Any[]
@@ -419,9 +489,22 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
             trial = copy(support)
             ids = @view candidates[range]
             trial[ids] .= .!trial[ids]
-            if any(trial) && loss(model(trial,material)) < last(hist)
+            any(trial) || continue
+            trial_lower = stable_bounds(trial)
+            # A newly occupied cell may lack the instantaneous pole of the
+            # current support. Compare the outline at a feasible material value.
+            trial_lower[1] <= upper[1] || continue
+            trial_material = if material[1] < trial_lower[1]
+                adjusted = copy(material)
+                adjusted[1] = trial_lower[1]
+                adjusted
+            else
+                material
+            end
+            if loss(model(trial,trial_material)) < last(hist)
                 support = trial
-                material,hist = fit_properties(support,material)
+                support_lower = trial_lower
+                material,hist = fit_properties(support,trial_material,support_lower)
                 record!(:boundary,0.,hist)
                 accepted = true
                 break
@@ -435,13 +518,13 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     end
     # The closures below capture the final support and properties under names
     # assigned once, so that they are not boxed.
-    final_support, final_material = support, material
+    final_support, final_material, final_lower = support, material, support_lower
     reduced(z) = begin
         m = copy(final_material)
         m[active] = z
         weighted(forward(model(final_support,m)),base)
     end
-    _,J = TraceFit.trace_jacobian(reduced, material[active], pscale[active], lower[active], upper[active];h)
+    _,J = TraceFit.trace_jacobian(reduced, material[active], pscale[active], final_lower[active], upper[active];h)
     singular_values = svdvals(J)
     tolerance = maximum(size(J))*eps(Float64)*first(singular_values)
     material_rank = count(>(tolerance),singular_values)
@@ -456,7 +539,7 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
         start = copy(final_material)
         start[4] = sigma
         estimate,history = _fit_subset(z->responses(final_support,z),observed,start,active[1:end-1],
-                                       pscale,lower,upper,max(20,iterations),ridge,h)
+                                       pscale,final_lower,upper,max(20,iterations),ridge,h)
         (;sigma,material=estimate,loss=last(history))
     end
     maps = model(support,material)

@@ -28,6 +28,108 @@ import KernelAbstractions
     @test bytes < 2sizeof(contrast)  # one reusable partition plus allocation overhead
 end
 
+@testset "Inclusion material and profile probes respect all shot CFL bounds" begin
+    c = create_config(nx=9,ny=9,dx=.01,fc=5e8,npml=1,nt=1,
+                      src_ix=4,src_iy=4,rx_iy=4,rx_ix_list=[4])
+    slow = FDTDConfig(c.nx,c.ny,c.dx,c.dy,c.dt/2,c.nt,c.cpml,c.source,c.rx_ix,c.rx_iy)
+    shots = [slow,c]
+    waves = [[1e-4] for _ in shots]
+    e = fill(4.,9,9)
+    d,t,s = zero(e),zero(e),zero(e)
+    mask = falses(size(e)); mask[4:5,4:5] .= true
+    support = falses(size(e)); support[4,4] = true
+    # After one current impulse the curls and old fields vanish. The local
+    # constitutive denominator alone determines the receiver amplitude.
+    signal(eps,strength,sigma) = [fill(only(w)*g.dt / (g.dx*g.dy) /
+        (eps0*(eps+strength) + sigma*g.dt/2),1,1) for (g,w) in zip(shots,waves)]
+    function fit(obs,low,high;fit_poles=false,profile=())
+        return fit_dispersive_inclusion(shots,obs,waves,e,d,t,s,mask,e;
+            fixed_support=support,fit_poles,sigma_profile=profile,iterations=1,
+            bounds=((low,high),(.05,30.),(.05e-9,2e-9),(0.,.08)))
+    end
+    # The first unconstrained GN step would overshoot from 4 to below the
+    # stability limit even though the true relative permittivity equals one.
+    result = fit(signal(1.,0.,.004),.3,25.)
+    @test result.material[1] ≈ 1. rtol=1e-7
+    @test result.material[4] ≈ .004 rtol=1e-6
+    @test last(result.history).loss < 1e-13*first(result.history).loss
+
+    # Only the target cell has instantaneous polarization. Other search cells
+    # would need a larger permittivity, but have zero occupancy in this fit.
+    e[support] .= .4; d[support] .= .75
+    obs = signal(.52,.75,.013)
+    result = fit(obs,.25,.8;profile=(.013,))
+    @test result.material[1] ≈ .52 rtol=1e-7
+    @test result.material[4] ≈ .013 rtol=1e-6
+    @test only(result.profile).loss < 1e-16
+    @test result.eps_inf_est[mask .& .!support] == e[mask .& .!support]
+    # A newly fitted positive-time pole loses that instantaneous contribution.
+    @test_throws DomainError fit(obs,.25,.8;fit_poles=true)
+
+    # Locate the discrete boundary via the forward inequality, independently
+    # of the inversion's bisection. Only the longer time step imposes it.
+    vacuum_dt = inv(c0*hypot(1/c.dx,1/c.dy))
+    floor = (c.dt/vacuum_dt)^2
+    while sqrt(prevfloat(floor))*vacuum_dt >= c.dt
+        floor = prevfloat(floor)
+    end
+    while sqrt(floor)*vacuum_dt < c.dt
+        floor = nextfloat(floor)
+    end
+    e[support] .= floor; d[support] .= 0.
+    result = fit(signal(floor,0.,.011),.3,floor;profile=(.011,))
+    @test result.material[1] == floor
+    @test result.material[4] ≈ .011 rtol=1e-7
+    @test result.material_rank == 1 && isinf(result.condition)
+    @test only(result.profile).loss < 1e-16
+    @test_throws DomainError fit(signal(floor,0.,0.),.3,prevfloat(floor))
+end
+
+@testset "Smooth inclusion in an instantaneous host" begin
+    c = create_config(nx=13,ny=13,dx=.01,fc=5e8,npml=1,nt=1,
+                      src_ix=5,src_iy=5,rx_iy=5,rx_ix_list=[5])
+    e = fill(.7,13,13); d = ones(size(e)); t,s = zero(e),zero(e)
+    mask = falses(size(e)); mask[4:9,4:9] .= true
+    image = copy(e); image[5:7,5:7] .= 1.8
+    wave = [1e-4]
+    current_step = only(wave)*c.dt/(c.dx*c.dy)
+    host_field = current_step/(eps0*1.7)
+    fit = fit_dispersive_inclusion([c],[fill(host_field,1,1)],[wave],e,d,t,s,
+        mask,image;iterations=1,widths=(1.,),refinement_steps=0)
+
+    # The nine high-contrast cells center the initial circle at (6,6).
+    # A fractional mixture keeps the instantaneous host's static response
+    # and has just the target pole, with its strength scaled by occupancy.
+    q = (1+tanh(sqrt(9/pi)-sqrt(2.)))/2
+    mixed_eps = (1-q)*1.7 + q*1.8
+    pole_drive = eps0*q*c.dt/(.05e-9+c.dt/2)
+    mixed_field = current_step/(eps0*mixed_eps+pole_drive)
+    @test first(fit.history).stage == :smooth
+    @test first(fit.history).loss ≈ .5*(mixed_field-host_field)^2 rtol=2e-13
+    @test fit.eps_inf_est[.!fit.support] == e[.!fit.support]
+    @test fit.deps_est[.!fit.support] == d[.!fit.support]
+    @test fit.tau_est[.!fit.support] == t[.!fit.support]
+end
+
+@testset "Stable subsets of a free inclusion search" begin
+    c = create_config(nx=15,ny=15,dx=.01,fc=5e8,npml=1,nt=1,
+                      src_ix=7,src_iy=7,rx_iy=7,rx_ix_list=[7])
+    e = fill(4.,15,15); d = zero(e); t,s = zero(e),zero(e)
+    d[5:9,5:9] .= 1.
+    mask = falses(size(e)); mask[3:11,3:11] .= true
+    image = copy(e); image[6:8,6:8] .= .6
+    # A spurious stronger image feature lies outside the only region where
+    # the requested inclusion permittivity can satisfy the shot CFL limit.
+    image[10:11,10:11] .= 15.
+    wave = [1e-4]; field = only(wave)*c.dt/(c.dx*c.dy*eps0*1.6)
+    fit = fit_dispersive_inclusion([c],[fill(field,1,1)],[wave],e,d,t,s,mask,image;
+        fit_poles=false,widths=(.5,),iterations=1,refinement_steps=0,
+        bounds=((.4,.85),(.05,30.),(.05e-9,2e-9),(0.,.08)))
+    @test fit.initial_geometry[1:2] == [7.,7.]
+    @test fit.support[7,7] && all(.!fit.support .| (d .> 0))
+    @test last(fit.history).loss < 1e-18
+end
+
 @testset "Four physical Debye gradients through checkpointed ADE" begin
     c = create_config(nx=19,ny=17,dx=.01,fc=400e6,npml=4,nt=75,src_ix=4,src_iy=6,
                       rx_iy=6,rx_ix_list=[3,4,8,4,13])
