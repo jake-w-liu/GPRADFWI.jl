@@ -20,9 +20,12 @@ using .Inversion3DExample: CASES, problem, rows_from_csv, validate_replay_setup
     @test_throws DimensionMismatch pack(a,b,w[1:1])
     records=[fill(1.,500,40),fill(3.,200,40)]
     host=zero.(records)
-    bytes=sizeof(pack(records,host,w))
-    # Allow 4 KiB for vector metadata and runtime overhead, far below one extra gather.
-    @test @allocated(pack(records,host,w)) <= bytes+4096
+    samples=sum(length,records)
+    # The allocator can round a large vector up to a platform-specific size.
+    # Measure one live output vector and retain the 4 KiB allowance for overhead.
+    bytes=@allocated Base.donotdelete(Vector{Float64}(undef,samples))
+    @test bytes >= samples*sizeof(Float64)
+    @test (@allocated Base.donotdelete(pack(records,host,w))) <= bytes+4096
 end
 
 @testset "Scalar trial costs and band scores reuse storage" begin
