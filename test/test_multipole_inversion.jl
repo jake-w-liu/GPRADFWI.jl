@@ -170,6 +170,28 @@ end
     end
 end
 
+@testset "A fixed physical parameter has no feasible trace derivative" begin
+    calls = Ref(0)
+    function predict(x)
+        @assert x[1] == 2.0
+        calls[] += 1
+        return [x[1] + 3x[2], x[1] - x[2]]
+    end
+    x, lower, upper = [2.,1.], [2.,0.], [2.,4.]
+    base, J = TraceFit.trace_jacobian(predict,x,ones(2),lower,upper)
+    @test calls[] == 3
+    @test base == [5.,1.]
+    @test J ≈ [0. 3.; 0. -1.] rtol=2e-12
+    fit, history = TraceFit.fit_traces(predict,[11.,-1.],x,ones(2),lower,upper)
+    @test fit ≈ [2.,3.] rtol=1e-11
+    @test last(history) < 1e-19
+    calls[] = 0
+    fixed, loss = TraceFit.fit_traces(predict,zeros(2),x,ones(2),x,x)
+    @test fixed == x && calls[] == 1
+    @test loss ≈ [13.] rtol=2eps()
+    @test_throws ArgumentError TraceFit.trace_jacobian(predict,x,ones(2),[3.,0.],upper)
+end
+
 @testset "Trace fits preserve one-count residuals" begin
     for (a,b) in ((2.0^54,Int64(2)^54+1), (2.0^64,typemax(UInt64)))
         _, history = TraceFit.fit_traces(x->[a],[b],[1.],[1.],[0.],[2.];max_iter=0)

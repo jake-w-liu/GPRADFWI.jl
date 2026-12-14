@@ -9,7 +9,7 @@ function _check_domain(x, scales, lower, upper)
         throw(DimensionMismatch("parameter, bound and scale lengths differ"))
     all(isfinite, x) && all(isfinite, scales) && all(>(0), scales) ||
         throw(ArgumentError("parameters and positive scales must be finite"))
-    all(lower .<= x .<= upper) && all(lower .< upper) ||
+    all(lower .<= x .<= upper) ||
         throw(ArgumentError("parameters must lie within nonempty bounds"))
 end
 
@@ -34,11 +34,15 @@ function trace_jacobian(predict, x, scales, lower, upper; h=2e-4, prediction=not
     J = Matrix{Float64}(undef, length(prediction), length(x))
     probe = copy(x)
     for k in eachindex(x)
+        column = view(J,:,k)
+        if lower[k] == upper[k]
+            fill!(column, 0.0)
+            continue
+        end
         step = min(h * scales[k], (upper[k] - lower[k]) / 4)
         a,b = _fd_points(x[k],step,lower[k],upper[k])
         da,db = a-x[k],b-x[k]
         probe[k] = a
-        column = view(J,:,k)
         # Consume each probe before the next call, including when predict reuses storage.
         column .= (checked(probe) .- prediction) ./ da
         if a != b
