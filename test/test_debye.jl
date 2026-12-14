@@ -249,3 +249,50 @@ end
                                             zeros(1,1),dt,1,1).c2)
     @test only(ad_gradient(c2,[1e-305])) ≈ 2eps0/3 rtol=4eps()
 end
+
+@testset "Electric coefficients with a wide or subnormal material balance" begin
+    for (h, ei, sg, strengths, times) in (
+            (2.0, 4.0, floatmax(), [0.0], [0.0]),
+            (4.0, 4.0, floatmax(), [2.0], [4.0]),
+            (1e-303, 3e-310, 1e-17, [1e-290], [2e-277]),
+            (1e-303, 3e-310, 1e-17, [1e-290, 4e-311], [2e-277, 1e-303]),
+            (1e-11, floatmax(), 0.0, [floatmax()], [0.0]))
+        expected = setprecision(256) do
+            H, E, S, F = BigFloat.((h, ei, sg, eps0))
+            D, T = BigFloat.(strengths), BigFloat.(times)
+            rates = [iszero(t) || iszero(d) ? zero(H) : 2H/(2t+H) for (d,t) in zip(D,T)]
+            dielectric = F * (E + sum((iszero(t) ? d : zero(H)) for (d,t) in zip(D,T)))
+            loss = S*H/2
+            total = dielectric + F*sum(D .* rates) + loss
+            Float64((dielectric-loss)/total), Float64(H/total), Float64.(rates ./ total)
+        end
+        e, s = fill(ei,1,1), fill(sg,1,1)
+        sets = if length(strengths) == 1
+            (GPRADFWI.init_debye_coeffs(e,fill(only(strengths),1,1),fill(only(times),1,1),s,h,1,1),)
+        else
+            ()
+        end
+        if all(p -> iszero(strengths[p]) || times[p] > 0, eachindex(times))
+            medium = MultiPoleDebyeMedium(reshape(strengths,1,1,:),reshape(times,1,1,:))
+            sets = (sets..., init_multipole_coeffs(e,medium,s,h,1,1))
+        end
+        for dc in sets
+            @test only(dc.ca) ≈ expected[1] rtol=5eps()
+            @test only(dc.cb) ≈ expected[2] rtol=5eps() atol=nextfloat(0.0)
+            for (cp, ref) in zip(dc.cp, expected[3])
+                @test cp ≈ ref rtol=5eps() atol=nextfloat(0.0)
+            end
+        end
+    end
+
+    # Differentiate ca at a cell whose two dimensional terms are subnormal.
+    h, e, s = 1e-303, 3e-310, 1e-17
+    ca(x) = only(GPRADFWI.init_debye_coeffs(fill(e,1,1),zeros(1,1),zeros(1,1),
+                                            reshape(x,1,1),h,1,1).ca)
+    expected = setprecision(256) do
+        dielectric = BigFloat(eps0) * BigFloat(e)
+        H = BigFloat(h)
+        Float64(-H * dielectric/(dielectric + BigFloat(s)*H/2)^2)
+    end
+    @test only(ad_gradient(ca,[s])) ≈ expected rtol=5eps()
+end

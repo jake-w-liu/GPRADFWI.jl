@@ -76,9 +76,47 @@ end
 
 @inline function _pole_feedback(relaxation, dt, tau, denominator, shift=0)
     if relaxation >= floatmin(Float64)
-        return ldexp(relaxation / denominator, -shift)
+        return _balance_ratio(relaxation, denominator, shift)
     end
     return _scaled_pole_ratio(1.0, 1.0, dt, tau, denominator, shift)
+end
+
+# Ampere's balance is homogeneous in the dielectric, pole and conduction
+# terms. At the exponent limits put them in common power-of-two units before
+# adding. The ratios then survive even if the dimensional sum is out of range.
+@inline function _balance_ratio(x, denominator, shift)
+    iszero(shift) && return x/denominator
+    e = exponent(x)
+    return ldexp(ldexp(x, -e)/denominator, e - shift)
+end
+
+@inline function _scaled_product(x, y, shift)
+    ex, ey = iszero(x) ? 0 : exponent(x), exponent(y)
+    return ldexp(ldexp(x, -ex) * ldexp(y, -ey), ex + ey - shift)
+end
+
+@inline function _electric_power(ei, instantaneous, sigma, dt)
+    ed = exponent(max(ei, instantaneous)) + exponent(eps0)
+    return iszero(sigma) ? ed : max(ed, exponent(sigma) + exponent(dt) - 1)
+end
+
+@inline function _pole_power(de, tau, dt, electric_power)
+    (iszero(de) || iszero(tau)) && return electric_power
+    relative_power = dt <= tau ? exponent(dt) - exponent(tau) : 0
+    return max(electric_power, exponent(eps0) + exponent(de) + relative_power)
+end
+
+@inline function _scaled_drive(de, tau, dt, shift)
+    (iszero(de) || iszero(tau)) && return 0.0
+    if dt <= tau
+        return _scaled_pole_ratio(de, eps0, dt, tau, 1.0, shift)
+    end
+    return _scaled_product(de, eps0, shift) * (1.0 - _stiff_debye_retention(dt, tau))
+end
+
+@inline function _ordinary_balance(dielectric, conduction, denominator, sigma)
+    return dielectric >= floatmin(Float64) && isfinite(denominator) &&
+           (iszero(sigma) || conduction >= floatmin(Float64))
 end
 
 """
@@ -129,7 +167,8 @@ function init_debye_coeffs(eps_inf::AbstractMatrix{<:Real}, deps::AbstractMatrix
         isfinite(ta) && ta >= 0.0 || throw(DomainError(ta, "tau must be finite and nonnegative"))
         isfinite(sg) && sg >= 0.0 || throw(DomainError(sg, "sigma must be finite and nonnegative"))
 
-        if ta > 0.0 && de != 0.0
+        active = ta > 0.0 && de != 0.0
+        if active
             # Debye dispersive cell
             if dt <= ta
                 half_denom = ta + dt/2
@@ -153,39 +192,27 @@ function init_debye_coeffs(eps_inf::AbstractMatrix{<:Real}, deps::AbstractMatrix
                 c2[i, j] = eps0 * de * relaxation
             end
 
-            # Combined E-field update:
-            # From Maxwell: ε₀ε∞ * (E^{n+1} - E^n) + (P^{n+1} - P^n) + σ dt E^{n+1/2} = dt * curl H
-            # Using semi-implicit for σ: σ dt E^{n+1/2} ≈ σ dt/2 (E^n + E^{n+1})
-            # And P^{n+1} = c1 P^n + c2 E^{n+1}
-            #
-            # Gather E^{n+1} terms:
-            # (ε₀ε∞ + c2 + σdt/2) E^{n+1} = (ε₀ε∞ - σdt/2) E^n
-            #                                  + dt curl_H + (1 - c1) P^n
-            denom = eps0 * ei + c2[i, j] + sg * dt / 2.0
-            ca[i, j] = (eps0 * ei - sg * dt / 2.0) / denom
-            cb[i, j] = dt / denom
-            cp[i, j] = _pole_feedback(relaxation, dt, ta, denom)
-        elseif ta == 0.0 && de != 0.0
-            # Instantaneous-relaxation limit: P = eps0*deps*E, so the static
-            # increment contributes directly to the nondispersive permittivity.
-            effective_eps = ei + de
-            effective_eps > 0.0 || throw(DomainError(effective_eps,
-                "eps_inf + deps must be positive when tau is zero"))
-            c1[i, j] = 0.0
-            c2[i, j] = 0.0
-            denom = eps0 * effective_eps + sg * dt / 2.0
-            ca[i, j] = (eps0 * effective_eps - sg * dt / 2.0) / denom
-            cb[i, j] = dt / denom
-            cp[i, j] = 0.0
         else
-            # Non-dispersive cell (simple lossy dielectric)
             c1[i, j] = 0.0
             c2[i, j] = 0.0
-            denom = eps0 * ei + sg * dt / 2.0
-            ca[i, j] = (eps0 * ei - sg * dt / 2.0) / denom
-            cb[i, j] = dt / denom
-            cp[i, j] = 0.0
+            relaxation = 0.0
         end
+
+        # An instantaneous pole adds its static increment to the permittivity.
+        instantaneous = iszero(ta) ? de : 0.0
+        dielectric = eps0 * (ei + instantaneous)
+        conduction = sg * dt / 2.0
+        denom = dielectric + c2[i, j] + conduction
+        shift = 0
+        if !_ordinary_balance(dielectric, conduction, denom, sg)
+            shift = _pole_power(de, ta, dt, _electric_power(ei, instantaneous, sg, dt))
+            dielectric = _scaled_product(ei, eps0, shift) + _scaled_product(instantaneous, eps0, shift)
+            conduction = _scaled_product(sg, dt, shift + 1)
+            denom = dielectric + _scaled_drive(de, ta, dt, shift) + conduction
+        end
+        ca[i, j] = (dielectric - conduction) / denom
+        cb[i, j] = _balance_ratio(dt, denom, shift)
+        cp[i, j] = active ? _pole_feedback(relaxation, dt, ta, denom, shift) : 0.0
     end
 
     return DebyeCoeffs(c1, c2, ca, cb, cp)

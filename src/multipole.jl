@@ -134,14 +134,29 @@ function init_multipole_coeffs(eps_inf::AbstractMatrix{<:Real},
     end
 
     @inbounds for j in 1:ny, i in 1:nx
-        dielectric = eps0 * Float64(eps_inf[i, j])
-        conduction = Float64(sigma[i, j]) * dt / 2.0
+        ei, sg = Float64(eps_inf[i, j]), Float64(sigma[i, j])
+        dielectric = eps0 * ei
+        conduction = sg * dt / 2.0
         denom = dielectric + ca[i, j] + conduction
+        shift = 0
+        if !_ordinary_balance(dielectric, conduction, denom, sg)
+            shift = _electric_power(ei, 0.0, sg, dt)
+            for p in 1:npoles
+                shift = _pole_power(medium.deps[i, j, p], medium.tau[i, j, p], dt, shift)
+            end
+            dielectric = _scaled_product(ei, eps0, shift)
+            conduction = _scaled_product(sg, dt, shift + 1)
+            drives = 0.0
+            for p in 1:npoles
+                drives += _scaled_drive(medium.deps[i, j, p], medium.tau[i, j, p], dt, shift)
+            end
+            denom = dielectric + drives + conduction
+        end
         ca[i, j] = (dielectric - conduction) / denom
-        cb[i, j] = dt / denom
+        cb[i, j] = _balance_ratio(dt, denom, shift)
         for p in 1:npoles
             if medium.deps[i, j, p] != 0.0
-                cp[i, j, p] = _pole_feedback(cp[i, j, p], dt, medium.tau[i, j, p], denom)
+                cp[i, j, p] = _pole_feedback(cp[i, j, p], dt, medium.tau[i, j, p], denom, shift)
             end
         end
     end
