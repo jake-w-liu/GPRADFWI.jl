@@ -176,6 +176,10 @@ function _debye_increment(omega, dt)
             return iszero(r) ? d : d + (1 + d) * expm1(-im * r)
         end
     end
+    return _wide_debye_increment(ComplexF64, omega, dt)
+end
+
+function _wide_debye_increment(evaluate, omega, dt)
     # Allow enough bits for an exact integer or binary product. For a
     # rational, also retain fractional bits beyond the integer part.
     bits(x::Integer) = ndigits(x, base=2)
@@ -189,7 +193,23 @@ function _debye_increment(omega, dt)
         end
     end
     return setprecision(BigFloat, max(p, precision(BigFloat))) do
-        ComplexF64(expm1(-im * (BigFloat(omega) * BigFloat(dt))))
+        evaluate(expm1(-im * (BigFloat(omega) * BigFloat(dt))))
+    end
+end
+
+# The dimensionless relaxation or phase can underflow while their ratio in
+# the susceptibility is of order one. Round after the complex division.
+function _wide_debye_response(de, tau, omega, dt)
+    return _wide_debye_increment(omega, dt) do increment
+        t, h = BigFloat(tau), BigFloat(dt)
+        if h <= t
+            relaxation = h/(t+h/2)
+            retention = (t-h/2)/(t+h/2)
+        else
+            retention = BigFloat(_stiff_debye_retention(dt, tau))
+            relaxation = 1-retention
+        end
+        ComplexF64(de * relaxation / (relaxation - retention*increment))
     end
 end
 
@@ -221,14 +241,23 @@ function discrete_debye_susceptibility(deps::AbstractVector{<:Real},
         if de != 0.0
             ta > 0.0 || throw(ArgumentError("every active pole must have tau > 0"))
             if dt <= ta
-                relaxation = dt / (ta + 0.5 * dt)
+                half_denom = ta + 0.5 * dt
+                relaxation = dt / half_denom
                 retention = 1.0 - relaxation
+                wide_rate = !isfinite(half_denom) || dt < floatmin(Float64) ||
+                            relaxation < floatmin(Float64)
             else
                 retention = _stiff_debye_retention(dt, ta)
                 relaxation = 1.0 - retention
+                wide_rate = false
             end
-            chi += iszero(inverse_z_minus_one) ? de :
-                   de * (relaxation / (relaxation - retention * inverse_z_minus_one))
+            if iszero(omega)
+                chi += de
+            elseif wide_rate || abs(inverse_z_minus_one) < floatmin(Float64)
+                chi += _wide_debye_response(de, ta, omega, dt)
+            else
+                chi += de * (relaxation / (relaxation - retention * inverse_z_minus_one))
+            end
         end
     end
     return chi

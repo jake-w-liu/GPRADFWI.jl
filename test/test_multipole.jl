@@ -98,6 +98,30 @@ const MP = GPRADFWI
         end
     end
 
+    @testset "Susceptibility with extreme relaxation and phase scales" begin
+        for (d,t,w,h) in ((1e300,1e300,1.0,1e-30), (2.0,1e100,1e-100,1e-250),
+                          (1.0,floatmax(),1e-300,floatmax()), (1e300,6e-251,1e-100,1e-250))
+            expected = setprecision(512) do
+                D,T,W,H = BigFloat.((d,t,w,h))
+                if H <= T
+                    rate = 2H/(2T+H)
+                else
+                    left, keep = H, one(H)
+                    while left > 0
+                        step = min(left,T)
+                        keep *= (2T-step)/(2T+step)
+                        left -= step
+                    end
+                    rate = 1-keep
+                end
+                ComplexF64(D*rate/(rate-(1-rate)*expm1(-im*W*H)))
+            end
+            actual = discrete_debye_susceptibility([d],[t],w,h)
+            @test real(actual) ≈ real(expected) rtol=5eps()
+            @test imag(actual) ≈ imag(expected) rtol=5eps()
+        end
+    end
+
     @testset "two-pole constitutive frequency oracle" begin
         deps = [2.5, 1.5]
         tau = [0.15e-9, 1.2e-9]
