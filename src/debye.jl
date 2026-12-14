@@ -52,6 +52,35 @@ end
     return (1/3)^full * ((2-fraction)/(2+fraction))
 end
 
+# Compute multiplier * dt / ((tau + dt/2) * divisor) when the relaxation
+# itself is subnormal. Keep the binary exponents until the final rounding.
+function _scaled_pole_ratio(multiplier, factor, dt, tau, divisor, divisor_shift=0)
+    em, eh, et, ed = exponent(multiplier), exponent(dt), exponent(tau), exponent(divisor)
+    numerator = (ldexp(multiplier, -em) * factor) * ldexp(dt, -eh)
+    denominator = ldexp(tau, -et) * (1 + 0.5 * (dt/tau)) * ldexp(divisor, -ed)
+    return ldexp(numerator/denominator, em + eh - et - ed - divisor_shift)
+end
+
+# A resolved pole has dt/tau <= 1. This form also works when half a
+# subnormal time step or the sum tau + dt/2 is outside Float64 range.
+@inline function _normalized_pole(dt, tau)
+    ratio = dt / tau
+    return (1 - 0.5ratio)/(1 + 0.5ratio), ratio/(1 + 0.5ratio)
+end
+
+@inline function _resolved_drive(de, dt, tau, relaxation)
+    coupling = eps0 * relaxation
+    coupling >= floatmin(Float64) && return de * coupling
+    return _scaled_pole_ratio(de, eps0, dt, tau, 1.0)
+end
+
+@inline function _pole_feedback(relaxation, dt, tau, denominator, shift=0)
+    if relaxation >= floatmin(Float64)
+        return ldexp(relaxation / denominator, -shift)
+    end
+    return _scaled_pole_ratio(1.0, 1.0, dt, tau, denominator, shift)
+end
+
 """
     init_debye_coeffs(eps_inf, deps, tau, sigma, dt, nx, ny)
 
@@ -102,13 +131,26 @@ function init_debye_coeffs(eps_inf::AbstractMatrix{<:Real}, deps::AbstractMatrix
 
         if ta > 0.0 && de != 0.0
             # Debye dispersive cell
-            half_denom = ta + dt / 2
             if dt <= ta
-                c1[i, j] = (ta - dt/2) / half_denom
-                c2[i, j] = eps0 * de * dt / half_denom
+                half_denom = ta + dt/2
+                numerator = eps0 * de * dt
+                if isfinite(half_denom) && dt >= floatmin(Float64) &&
+                   floatmin(Float64) <= numerator < Inf
+                    c1[i, j] = (ta - dt/2) / half_denom
+                    c2[i, j] = numerator / half_denom
+                    relaxation = 1.0 - c1[i, j]
+                    # A very slow pole can round c1 to one.
+                    if relaxation < sqrt(eps(Float64))
+                        relaxation = dt/half_denom
+                    end
+                else
+                    c1[i, j], relaxation = _normalized_pole(dt, ta)
+                    c2[i, j] = _resolved_drive(de, dt, ta, relaxation)
+                end
             else
                 c1[i, j] = _stiff_debye_retention(dt, ta)
-                c2[i, j] = eps0 * de * (1.0 - c1[i, j])
+                relaxation = 1.0 - c1[i, j]
+                c2[i, j] = eps0 * de * relaxation
             end
 
             # Combined E-field update:
@@ -122,10 +164,7 @@ function init_debye_coeffs(eps_inf::AbstractMatrix{<:Real}, deps::AbstractMatrix
             denom = eps0 * ei + c2[i, j] + sg * dt / 2.0
             ca[i, j] = (eps0 * ei - sg * dt / 2.0) / denom
             cb[i, j] = dt / denom
-            # A very slow pole can round c1 to 1. Retain its polarization
-            # feedback by evaluating the small difference directly.
-            relaxation = 1.0 - c1[i, j]
-            cp[i, j] = (relaxation < sqrt(eps(Float64)) ? dt/half_denom : relaxation) / denom
+            cp[i, j] = _pole_feedback(relaxation, dt, ta, denom)
         elseif ta == 0.0 && de != 0.0
             # Instantaneous-relaxation limit: P = eps0*deps*E, so the static
             # increment contributes directly to the nondispersive permittivity.

@@ -215,3 +215,37 @@ end
     @test_throws DomainError GPRADFWI.init_debye_coeffs(
         eps_inf, fill(-1.0, 1, 1), tau, sigma, dt, 1, 1)
 end
+
+@testset "Resolved Debye poles across Float64 scales" begin
+    # Evaluate the trapezoidal ADE and Ampere balance before rounding each
+    # returned coefficient. The one-pole formulations represent the same cell.
+    for (h, t, d) in ((1e-10, 1e-10, 1e-305),  # tiny drive numerator
+                      (1e20, 1e20, 1e305),     # overflowing drive numerator
+                      (1e-30, 1e300, 1e300),   # relaxation below Float64 range
+                      (nextfloat(0.0), nextfloat(0.0), 1.0),
+                      (floatmax(), floatmax(), floatmax())) # overflowing time sum
+        expected = setprecision(256) do
+            H, T, D, F = BigFloat.((h, t, d, eps0))
+            rate = 2H/(2T+H)
+            drive = F * D * rate
+            total = 4F + drive
+            Float64.(((2T-H)/(2T+H), drive, 4F/total, H/total, rate/total))
+        end
+        e, de, ta, s = fill(4.0,1,1), fill(d,1,1), fill(t,1,1), zeros(1,1)
+        medium = MultiPoleDebyeMedium(reshape(de,1,1,1),reshape(ta,1,1,1))
+        for dc in (GPRADFWI.init_debye_coeffs(e,de,ta,s,h,1,1),
+                   init_multipole_coeffs(e,medium,s,h,1,1))
+            for (k, reference) in zip((:c1,:c2,:ca,:cb,:cp), expected)
+                # A few rounded products or divisions, or one subnormal ULP.
+                @test only(getproperty(dc,k)) ≈ reference rtol=4eps() atol=nextfloat(0.0)
+            end
+        end
+    end
+
+    # The drive is subnormal, but its derivative with respect to the strength
+    # is a normal number. Differentiate the same constructor as the shot.
+    dt = 1e-10
+    c2(x) = only(GPRADFWI.init_debye_coeffs(ones(1,1),reshape(x,1,1),fill(dt,1,1),
+                                            zeros(1,1),dt,1,1).c2)
+    @test only(ad_gradient(c2,[1e-305])) ≈ 2eps0/3 rtol=4eps()
+end

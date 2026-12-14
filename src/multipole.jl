@@ -110,13 +110,24 @@ function init_multipole_coeffs(eps_inf::AbstractMatrix{<:Real},
             cp[i, j, p] = 0.0
         else
             if dt <= ta
-                relaxation = dt / (ta + 0.5 * dt)
-                c1[i, j, p] = 1.0 - relaxation
+                half_denom = ta + 0.5 * dt
+                if isfinite(half_denom) && dt >= floatmin(Float64)
+                    relaxation = dt / half_denom
+                    c1[i, j, p] = 1.0 - relaxation
+                else
+                    c1[i, j, p], relaxation = _normalized_pole(dt, ta)
+                end
+                strength = eps0 * de
+                c2[i, j, p] = if strength >= floatmin(Float64) && relaxation >= floatmin(Float64)
+                    strength * relaxation
+                else
+                    _resolved_drive(de, dt, ta, relaxation)
+                end
             else
                 c1[i, j, p] = _stiff_debye_retention(dt, ta)
                 relaxation = 1.0 - c1[i, j, p]
+                c2[i, j, p] = eps0 * de * relaxation
             end
-            c2[i, j, p] = eps0 * de * relaxation
             cp[i, j, p] = relaxation
             ca[i, j] += c2[i, j, p]
         end
@@ -129,7 +140,9 @@ function init_multipole_coeffs(eps_inf::AbstractMatrix{<:Real},
         ca[i, j] = (dielectric - conduction) / denom
         cb[i, j] = dt / denom
         for p in 1:npoles
-            cp[i, j, p] /= denom
+            if medium.deps[i, j, p] != 0.0
+                cp[i, j, p] = _pole_feedback(cp[i, j, p], dt, medium.tau[i, j, p], denom)
+            end
         end
     end
 
