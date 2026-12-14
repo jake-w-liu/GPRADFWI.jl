@@ -2,5 +2,5 @@
 PlotlySupply = "a389b534-8bca-4fe3-8ff2-14829cd8824f"
 
 [compat]
-PlotlySupply = "2.0"
+PlotlySupply = "2.1"
 julia = "1.13"
