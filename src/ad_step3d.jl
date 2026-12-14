@@ -392,13 +392,29 @@ end
 
 # Zero-based cell offsets and components (1 to 6 for Ex, Ey, Ez, Hx, Hy, Hz) of the
 # receiver points of `_yee3_point` on a grid of `dims` cells.
-function _ad3_receivers(dims, points)
+function _ad3_receivers(dims, points, layout=_r3_receiver_layout(points))
     cell = LinearIndices(dims)
+    component,groups = layout
     # A survey can mix vector and matrix gathers. The offsets and components
     # must have one concrete layout when Enzyme compiles the first shot.
     return (; offset=vec([cell[p[1], p[2], p[3]] - 1 for p in points]),
-              component=vec([p[4] for p in points]))
+              component,groups)
 end
+
+# Linearize the sum of collocated half-squares at the sampled field. The
+# scalar loss still includes every observation. Its derivative at this point
+# is the compensated sum of the individual residuals.
+function _ad3_group_loss(sample, observations, n, indices, a, b)
+    parts = (0.,0.)
+    s = c = 0.
+    @inbounds for t in a:b
+        residual = _r3_residual(sample,observations[n,indices[t]])
+        parts = _add_receiver_loss(parts,residual)
+        s,c = _r3_add_seed(s,c,residual)
+    end
+    return sample,s+c,parts
+end
+EnzymeRules.inactive(::typeof(_ad3_group_loss), args...) = nothing
 
 # Component u of the fields at zero-based offset o; E and H hold (memory, pointer) pairs.
 # The array is chosen with `ifelse`: with six branches, Enzyme kept about 17 bytes per
@@ -434,14 +450,24 @@ function _ad3_window_block!(state, amp, pol, rows, fixed, profiles, g, source, r
     per = isnothing(w) ? 0 : 3 * w.cells
     source_active = source_activity === Val(true)
     offsets, components = _parts(receivers.offset), _parts(receivers.component)
+    groups = receivers.groups
+    count = isnothing(groups) ? length(receivers.offset) : length(groups.representatives)
     ordinary = tiny = raw_tiny = 0.0
     @inbounds for n in lo:hi
         _ad3_window_step!(S, K, state, amp, pol, fixed, profiles, g, source, current[n],
                           source_active, w, (n - lo) * per, poles)
-        for r in eachindex(receivers.offset)
+        for k in 1:count
+            r = isnothing(groups) ? k : groups.representatives[k]
             sample = _ad3_sample(S.E, S.H, _ldci(offsets..., r - 1), _ldci(components..., r - 1))
             if !isnothing(seeds)
                 ordinary += sample * seeds[n, r]
+                continue
+            end
+            if !isnothing(groups) && groups.starts[k+1] > groups.starts[k]+1
+                fixed_sample, seed, parts = _ad3_group_loss(sample,observations,n,groups.indices,
+                                                           groups.starts[k],groups.starts[k+1]-1)
+                ordinary += parts[1] + (sample-fixed_sample)*seed
+                tiny += parts[2]
                 continue
             end
             residual = _r3_residual(sample,observations[n, r])

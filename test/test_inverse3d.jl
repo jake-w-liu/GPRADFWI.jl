@@ -111,7 +111,51 @@ function inverse3d_fd(model,field,voxel,loss)
     return (loss(shifted(1))-loss(shifted(-1)))/(2h)
 end
 
+function test_collocated3d(backend,precision,gradient_backend=:adjoint)
+    @testset "Collocated receiver sums $backend, $precision, $gradient_backend" begin
+        g=YeeGrid3D(5,5,5;spacing=1.,dt=4eps0)
+        p=YeePoint3D(3,3,3,:Ey)
+        q=YeePoint3D(3,3,3,:Hz)
+        m=DebyeModel3D(4.,0.)
+        mask=falses(size(g))
+        mask[3,3,3]=true
+        # E=-1 exactly. Its derivatives with respect to permittivity and
+        # conductivity are 1/4 and 1/2. In every order the residuals sum to
+        # 2^-10, although ordinary addition can lose the entire gradient.
+        function shot(rx,data)
+            args=(g,m,p,rx,[1.],reshape(data,1,:))
+            return gradient_backend===:enzyme ? ad_gradient3d(args...;mask) :
+                   gradient3d(args...;mask,backend,precision)
+        end
+        data=-1. .- [0x1p50,0x1p-10,-0x1p50]
+        for ix in ([1,2,3],[2,1,3],[1,3,2],[2,3,1],[3,1,2],[3,2,1])
+            r=shot([p,p,p],data[ix])
+            @test r.misfit ≈ 0x1p100 rtol=4eps()
+            @test only(r.gradient.eps_inf)==0x1p-12
+            @test only(r.gradient.sigma)==0x1p-11
+        end
+        # Even two terms need to be summed before rounding to Float32.
+        pair=shot([p,p],-1. .- [0x1p30+0x1p-10,-0x1p30])
+        @test only(pair.gradient.eps_inf)==0x1p-12
+        # A different component at the same node has zero derivative here.
+        # Reverse both field and residual in the second, weighted shot.
+        obs=reshape([data[1],-1.,data[2],data[3]],1,4)
+        for keep_forward_bytes in (0,100000)
+            fit=run_fwi3d(g,m,[p,p],[p,q,p,p],[[1.],[-1.]],[obs,-obs],mask;
+                           gradient_backend,backend,precision,keep_forward_bytes,shot_weights=[1.,4.],
+                           param_type=:material,max_iter=0,verbose=false)
+            @test only(fit.loss_history) ≈ 5*0x1p100 rtol=4eps()
+            @test fit.gradient==5 .* [0x1p-12,0x1p-11]
+        end
+    end
+end
+
 function test_inverse3d_backend(backend;precision=GPRADFWI._field_precision(backend))
+    test_collocated3d(backend,precision)
+    if isnothing(backend) && precision===Float64
+        test_collocated3d(nothing,Float32)
+        test_collocated3d(nothing,Float64,:enzyme)
+    end
     @testset "3D discrete transpose $backend, $precision" begin
         (;grid,model,truth,mask,rx,w,source)=inverse3d_fixture()
         obs=forward3d(grid,truth,source,rx,w)

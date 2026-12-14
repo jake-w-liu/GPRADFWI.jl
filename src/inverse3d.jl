@@ -112,16 +112,13 @@ end
     end
 end
 
-@kernel function _r3_inject!(d,nodes,components,group_start,order,residual,n)
+@kernel function _r3_inject!(d,nodes,components,order,residual,n)
     k = @index(Global,Linear)
     @inbounds begin
-        r=order[group_start[k]]
+        r=isnothing(order) ? k : order[k]
         c=components[r]
         cell=nodes[r]
-        b=zero(eltype(residual))
-        for t in group_start[k]:(group_start[k+1]-1)
-            b += residual[n,order[t]]
-        end
+        b=residual[n,r]
         if c==1
             d.E[1][cell] += b
         elseif c==2
@@ -322,20 +319,16 @@ end
     return nothing
 end
 
-# Receiver cotangents of one time level, summed per edge or face in the order
-# of `_r3_inject!`. `electric` selects the electric or the magnetic channels.
+# One cotangent per edge or face, as in `_r3_inject!`.
+# `electric` selects the electric or the magnetic channels.
 function _r3n_inject!(d,plan,residual,n,electric::Bool)
-    nodes,components,order,group_start = plan.nodes,plan.components,plan.order,plan.group_start
-    @inbounds for k in 1:length(group_start)-1
-        r = order[group_start[k]]
+    nodes,components,order = plan.nodes,plan.components,plan.order
+    @inbounds for k in 1:(isnothing(order) ? length(nodes) : length(order))
+        r = isnothing(order) ? k : order[k]
         c = components[r]
         (c<=3)==electric || continue
-        b = zero(eltype(residual))
-        for t in group_start[k]:(group_start[k+1]-1)
-            b += residual[n,order[t]]
-        end
         field = electric ? d.E[c] : d.H[c-3]
-        field[nodes[r]] += b
+        field[nodes[r]] += residual[n,r]
     end
     return nothing
 end
@@ -530,26 +523,65 @@ end
 _r3_residual(x,y::_R3WideSample) = _receiver_residual(Float64(x),y.value)::Float64
 EnzymeRules.@easy_rule(_r3_residual(x::Float64,y::_R3WideSample), (1.0,@Constant))
 
+# Identical component and node imply identical samples, but the observations
+# and their contributions to the squared loss can differ.
+function _r3_receiver_layout(points)
+    indices=sortperm(1:length(points);alg=QuickSort,by=r->points[r])
+    # With unique channels the permutation can be reused for the components.
+    if all(k->points[indices[k-1]]!=points[indices[k]],2:length(indices))
+        for r in eachindex(indices)
+            indices[r]=points[r][4]
+        end
+        return indices,nothing
+    end
+    starts=[1]
+    for k in 2:length(indices)
+        points[indices[k-1]]==points[indices[k]] || push!(starts,k)
+    end
+    representatives=indices[starts]
+    push!(starts,length(points)+1)
+    return [points[i][4] for i in eachindex(indices)],(;indices,starts,representatives)
+end
+
+# Neumaier summation retains a small receiver residual between large,
+# opposite residuals, including when the incoming term is the larger one.
+@inline function _r3_add_seed(s,c,x)
+    t=s+x
+    e=abs(s)>=abs(x) ? (s-t)+x : (x-t)+s
+    return t,c+e
+end
+
+function _r3_combine_seeds!(residual,groups)
+    (;indices,starts,representatives)=groups
+    @inbounds for k in eachindex(representatives)
+        a,b=starts[k],starts[k+1]-1
+        a==b && continue
+        r=representatives[k]
+        for n in axes(residual,1)
+            s,c=residual[n,r],0.
+            for t in a+1:b
+                j=indices[t]
+                s,c=_r3_add_seed(s,c,residual[n,j])
+                residual[n,j]=0.
+            end
+            residual[n,r]=s+c
+        end
+    end
+    return nothing
+end
+
 function _r3_plan(grid,source,rx,waveform,observed,backend,T;borrow=false)
     src,specs=_r3_inputs(grid,source,rx,waveform,observed)
     lin=LinearIndices((grid.nx,grid.ny,grid.nz))
     nodes=[lin[r[1],r[2],r[3]] for r in specs]
-    components=[r[4] for r in specs]
-    indices=sortperm(1:length(rx);by=r->(components[r],nodes[r]))
-    starts=[1]
-    for k in 2:length(indices)
-        a,b=indices[k-1],indices[k]
-        if nodes[a]!=nodes[b] || components[a]!=components[b]
-            push!(starts,k)
-        end
-    end
-    push!(starts,length(rx)+1)
+    components,groups=_r3_receiver_layout(specs)
     upload(x)=_yee3_upload(backend,x)
+    order=isnothing(groups) ? nothing : upload(groups.representatives)
     density=_yee3_density(waveform,prod(grid.spacing),T)
     # Only a standalone gradient finishes reading the data before any user callback.
     data=_r3_observations(observed,borrow)
     return (;src,density,points=specs,observed=data,nodes=upload(nodes),
-             components=upload(components),order=upload(indices),group_start=upload(starts))
+             components=upload(components),order,groups)
 end
 
 function _r3_mask_cells(grid,mask)
@@ -778,6 +810,11 @@ function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,rev
     residual_norm=norm(residual)*sqrt(ldexp(weight,-2shift))
     misfit=(0.5*residual_norm)*residual_norm
     isfinite(misfit) || throw(DomainError(misfit,"3D waveform loss exceeds Float64 range"))
+    # Keep each channel in the norm. Only the transpose combines cotangents,
+    # before scaling or rounding them to the field precision.
+    if !isnothing(plan.groups) && (reverse || !isnothing(saved_seed))
+        _r3_combine_seeds!(residual,plan.groups)
+    end
     isnothing(saved_seed) || copyto!(saved_seed,residual)
     reverse || return (;shift,misfit,residual_norm)
     if T!==Float64
@@ -856,7 +893,7 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
         electric=_r3_e_bar!(bk,(32,4,2))
         magnetic=_r3_h_bar!(bk,(32,4,2))
         for n in nt:-1:1
-            inject(state,plan.nodes,plan.components,plan.group_start,plan.order,rec,n;ndrange=length(plan.group_start)-1)
+            inject(state,plan.nodes,plan.components,plan.order,rec,n;ndrange=isnothing(plan.order) ? nr : length(plan.order))
             electric(state,qh,qe,dc,prepared.profiles.e,g,domain.slots,tape,qtape,grad,sens.weights,n;ndrange=g.n)
             magnetic(state,qe,qh,prepared.profiles.h,g;ndrange=g.n)
         end
@@ -1208,7 +1245,8 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     # Record bytes per step of an Enzyme shot (`ad_step3d.jl`), whose window is that of the
     # selected cells, and the bytes of its shadows, coefficient copies and row buffers.
     ad_window = gradient_backend === :enzyme ? _ad3_window(grid,cells) : nothing
-    ad_receivers = gradient_backend === :enzyme ? [_ad3_receivers(size(grid),p.points) for p in plans] : nothing
+    ad_receivers = gradient_backend === :enzyme ?
+                   [_ad3_receivers(size(grid),p.points,(p.components,p.groups)) for p in plans] : nothing
     ad_record_bytes = _ad3_record_step_bytes(ad_window,length(initial.strengths),fit_poles)
     ad_shadow_bytes = _ad3_shadow_bytes(grid,length(initial.strengths),fit_poles)
     # Variants of the Enzyme shot already compiled in this inversion (`_concurrent_enzyme_shots`).
@@ -1271,7 +1309,7 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
         end
         # Enzyme also specializes the source update on its coefficient activity.
         shot_variant(k) = (isnothing(seed_cache[k]),_ad3_source_active(ad_window,plans[k].src),
-                           eltype(plans[k].observed))
+                           eltype(plans[k].observed),isnothing(plans[k].groups))
         function shot_memory(k)
             nt=length(plans[k].density)
             block,segment=_ad3_schedule(nt,block_size,segment_size,ad_state_bytes[],ad_record_bytes)
