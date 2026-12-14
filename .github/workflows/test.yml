@@ -3,6 +3,19 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
+  single-thread:
+    # A plain `julia` session has one shot worker; the tests then check the
+    # single-worker paths (stored first trials, shared survey storage) that the
+    # jobs below, with interactive threads, skip.
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.13.5'
+      - uses: julia-actions/cache@v2
+      - run: julia --startup-file=no --project=. -e "using Pkg; Pkg.instantiate(); Pkg.test()"
   test:
     strategy:
       fail-fast: false
