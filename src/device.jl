@@ -89,16 +89,15 @@ end
 end
 
 @kernel function _device_e_bar!(Ebar, Pbar, exbar, eybar, qx, qy, wx, wy,
-                                ex, ey, dc, grid, first_rx, next_rx, residual,
+                                ex, ey, dc, grid, first_rx, residual,
                                 slots, tape, ge, gs, n)
     ii,jj,shot = @index(Global, NTuple)
     i, j = ii+1, jj+1
     @inbounds begin
         eb = Ebar[i,j,shot] + (wx[i-1,j,shot]-wx[i,j,shot]) + (wy[i,j-1,shot]-wy[i,j,shot])
         r = first_rx[i,j,shot]
-        while r != 0
+        if r != 0
             eb += residual[n,r]
-            r = next_rx[r]
         end
         for pole in axes(Pbar,3)
             eb += dc.c2[i,j,pole]*Pbar[i,j,pole,shot]
@@ -332,6 +331,16 @@ function _device_group(backend, configs, observations, waveforms, ids, model,
                 shot_parts = _add_receiver_loss(shot_parts, v)
             end
             loss_parts = map(+, loss_parts, shot_parts)
+            # Each node reads one seed. Sum in Float64 before choosing a
+            # Float32 scale or transferring the residuals to the device.
+            if nc != 0
+                groups = _collocated_receivers(configs[s])
+                if !isnothing(groups)
+                    for indices in groups.ranges
+                        _combine_receiver_group!(residual, groups.order, indices)
+                    end
+                end
+            end
             if nc != 0 && T !== Float64
                 # Independent shots can have very different residual scales. Keep each
                 # peak in [1,2) before casting its channels to the transpose precision.
@@ -349,7 +358,7 @@ function _device_group(backend, configs, observations, waveforms, ids, model,
         _zero_device_fields!(adj)
         for n in nt:-1:1
             ebar!(state.E,state.P,state.ex,state.ey,adj.qx,adj.qy,adj.wx,adj.wy,
-                  model.ex,model.ey,model.dc,model.grid,buf.first_rx,buf.next_rx,
+                  model.ex,model.ey,model.dc,model.grid,buf.first_rx,
                   buf.rec,model.slots,buf.tape,adj.ge,adj.gs,n; ndrange=interior)
             hbar!(state.Hx,state.Hy,state.hx,state.hy,adj.wx,adj.wy,adj.qx,adj.qy,
                   model.hx,model.hy,model.grid; ndrange=full)

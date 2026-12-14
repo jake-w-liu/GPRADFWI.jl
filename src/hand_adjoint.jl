@@ -286,8 +286,8 @@ function _hand_reverse_coefficients(config, cp)
               cp.be_x, cp.ce_x, cp.bh_x, cp.ch_x, cp.be_y, cp.ce_y, cp.bh_y, cp.ch_y)
 end
 
-# Receiver channels ordered by row, column and channel. Channels on the same
-# cell form one group, and their residuals are added in channel order.
+# Receiver channels ordered by row, column and channel. The first channel
+# of each group carries the combined residual in the reverse sweep.
 function _hand_receiver_groups(config)
     order = sort!(collect(eachindex(config.rx_ix)); by=r -> (config.rx_iy[r], config.rx_ix[r], r))
     gi, gj, first_channel = Int[], Int[], Int[]
@@ -497,7 +497,7 @@ end
         elseif j >= ny - p
             f.qy2[i, j - (ny - p - 1)] = rx.saved[4, t]
         end
-        _adj_e_point!(f, dc, k, g, i, j, jw, residual, n, rx.order, rx.first[t], rx.first[t+1] - 1)
+        _adj_e_point!(f, dc, k, g, i, j, jw, residual, n, rx.order[rx.first[t]])
         t += 1
     end
     return t
@@ -555,14 +555,12 @@ end
     return d
 end
 
-function _adj_e_point!(f, dc, k, g, i, j, jw, residual, n, order, lo, hi)
+function _adj_e_point!(f, dc, k, g, i, j, jw, residual, n, r)
     nx, ny, p = g.nx, g.ny, g.p
     @inbounds begin
         le = (((f.aE[i, j] - _adj_dy(f, k, g, i, j)) + _adj_dy(f, k, g, i - 1, j)) -
               _adj_dx(f, k, g, i, j)) + _adj_dx(f, k, g, i, j - 1)
-        for q in lo:hi
-            le += residual[n, order[q]]
-        end
+        r == 0 || (le += residual[n, r])
         lp = f.aP[i, j]
         le += dc.c2[i, j] * lp
         f.aE[i, j] = dc.ca[i, j] * le
@@ -589,12 +587,12 @@ function _hand_reverse_cells!(f, dc, k, g, rx, residual, n)
     nx, ny, p = g.nx, g.ny, g.p
     t, ngroups = 1, length(rx.gi)
     @inbounds for j in 2:ny-1, i in 2:nx-1
-        lo, hi = 1, 0
+        r = 0
         if t <= ngroups && rx.gj[t] == j && rx.gi[t] == i
-            lo, hi = rx.first[t], rx.first[t+1] - 1
+            r = rx.order[rx.first[t]]
             t += 1
         end
-        _adj_e_point!(f, dc, k, g, i, j, j, residual, n, rx.order, lo, hi)
+        _adj_e_point!(f, dc, k, g, i, j, j, residual, n, r)
     end
     @inbounds for j in 2:ny-1, i in 1:nx-1
         v = f.aHy[i, j]
@@ -661,12 +659,16 @@ end
 # Returns the permittivity and conductivity sums over the selected cells. The
 # vector of a parameter that is not requested is empty.
 function _hand_pullback(config, dc, state, profiles, residual, traces, runs, ncells, param_type)
+    rx = _hand_receiver_groups(config)
+    for k in eachindex(rx.gi)
+        _combine_receiver_group!(residual, rx.order, rx.first[k]:rx.first[k+1]-1)
+    end
     # Scale uniformly small residuals to retain precision in their products.
     # Even an ordinary residual can attenuate on its way back to the source.
     small = 0 < maximum(abs, residual) < 0x1p-450
     seed = small ? residual .* 0x1p128 : residual
     ge, gs = _field_mode_2d(_hand_transpose, config.dt, config, dc, state, profiles, seed,
-                            traces, runs, ncells, param_type)
+                            traces, runs, ncells, param_type, rx)
     if small
         ge .*= 0x1p-128
         gs .*= 0x1p-128
@@ -674,12 +676,11 @@ function _hand_pullback(config, dc, state, profiles, residual, traces, runs, nce
     return ge, gs
 end
 
-function _hand_transpose(config, dc, state, profiles, residual, traces, runs, ncells, param_type)
+function _hand_transpose(config, dc, state, profiles, residual, traces, runs, ncells, param_type, rx)
     nx, ny, p = config.nx, config.ny, config.cpml.npml
     g = (; nx, ny, p, regions=p == 0 || min(nx, ny) >= 2p + 2)
     f = _hand_reverse_workspace(config, state, g.regions)
     k = _hand_reverse_coefficients(config, profiles)
-    rx = _hand_receiver_groups(config)
     acc = (; geps=zeros(param_type === :sigma ? 0 : ncells),
              gsig=zeros(param_type === :eps_inf ? 0 : ncells), traces, runs, eps_scale=eps0 / config.dt)
     _hand_reverse_sweep!(acc, f, dc, k, g, rx, residual, config.nt)

@@ -484,7 +484,7 @@ function forward_misfit(params_flat::Vector{Float64},
                                deps_map, tau_map, sigma_bg, param_mask, param_type)
     eps_inf, sigma = _unpack_material_maps(params_flat, eps_inf_bg, sigma_bg, param_mask, param_type)
     syn_data = _run_forward!(config, eps_inf, deps_map, tau_map, sigma, src_waveform)
-    return compute_misfit(syn_data, obs_data)
+    return _waveform_misfit(config, syn_data, obs_data)
 end
 
 function _validate_objective_inputs(params_flat, config, obs_data, src_waveform, eps_inf_bg,
@@ -579,6 +579,76 @@ end
         iszero(tail) || return _exact_receiver_seed_sum(f,indices)
     end
     return s+c
+end
+
+# A receiver group contributes one derivative to Ez. Keep the first channel
+# as its representative, matching the head of the device's receiver list.
+# A strictly ordered line (the usual acquisition) needs no auxiliary storage.
+function _collocated_receivers(config)
+    ix, iy = config.rx_ix, config.rx_iy
+    length(ix) <= 1 && return nothing
+    node(r) = (iy[r], ix[r])
+    ascending = node(1) < node(length(ix))
+    all(r -> ascending ? node(r-1) < node(r) : node(r-1) > node(r), 2:length(ix)) && return nothing
+    order = sort!(collect(eachindex(ix)); by=r -> (iy[r], ix[r], r), alg=QuickSort)
+    all(k -> node(order[k-1]) != node(order[k]), 2:length(order)) && return nothing
+    ranges = fill(1:0, length(order))
+    a = 1
+    while a <= length(order)
+        b = a
+        while b < length(order) && node(order[a]) == node(order[b+1])
+            b += 1
+        end
+        ranges[order[a]] = a:b
+        a = b+1
+    end
+    return (; order, ranges)
+end
+EnzymeRules.inactive(::typeof(_collocated_receivers), args...) = nothing
+
+# The transpose consumes the residual buffer. Combine before finding the
+# peak used for scaling, then clear the other channels so they cannot set it.
+function _combine_receiver_group!(residual, order, indices)
+    length(indices) > 1 || return
+    r = order[first(indices)]
+    @inbounds for n in axes(residual,1)
+        residual[n,r] = _receiver_seed_sum(k -> residual[n,order[k]], indices)
+    end
+    @inbounds for k in first(indices)+1:last(indices)
+        fill!(@view(residual[:,order[k]]), 0.)
+    end
+end
+
+# Expand the group quadratic about the current field. The inactive value
+# preserves every original half-square, including the scaled tiny losses.
+# Only the representative channel carries the group's linear coefficient.
+function _receiver_origin_and_seed(field, observed, n, r, groups)
+    seed = _receiver_seed_sum(groups.ranges[r]) do k
+        @inbounds field - observed[n,groups.order[k]]
+    end
+    return field, seed
+end
+EnzymeRules.inactive(::typeof(_receiver_origin_and_seed), args...) = nothing
+
+@inline function _grouped_receiver_loss(parts, field, observed, n, r, groups)
+    fixed, seed = _receiver_origin_and_seed(field, observed, n, r, groups)
+    delta = field - fixed
+    # A nonfinite sum already implies an overflowing loss. Preserve its
+    # infinite value and slope without forming 0 * Inf.
+    isfinite(seed) || return _add_receiver_loss(parts, delta + seed)
+    normal, tiny = _add_receiver_loss(parts, fixed - observed[n,r])
+    # Each channel contributes one unit of curvature, even at zero residual.
+    return normal + delta * (seed + 0.5delta), tiny
+end
+
+function _waveform_misfit(config, synthetic, observed)
+    groups = _collocated_receivers(config)
+    isnothing(groups) && return compute_misfit(synthetic, observed)
+    parts = (0., 0.)
+    @inbounds for r in axes(observed,2), n in axes(observed,1)
+        parts = _grouped_receiver_loss(parts, synthetic[n,r], observed, n, r, groups)
+    end
+    return _receiver_loss(parts)
 end
 
 # All values of these sample types are exactly representable in Float64.

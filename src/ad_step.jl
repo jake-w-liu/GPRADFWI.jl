@@ -709,7 +709,7 @@ end
 # from slot 0 on. `receivers` holds the zero-based offsets of the receiver cells.
 function _ad_block_loss!(state, material, rows, fixed, polarization, prof, config, waveform,
                          observed, window, record, receivers, lo, hi, loss_parts, kind=Val(:single),
-                         traces=nothing, seed_scale=1.0)
+                         traces=nothing, seed_scale=1.0, groups=nothing)
     A, C = _ad_arrays(state, material, rows), _ad_constants(fixed, polarization, prof, record)
     g = _ad_geometry(config, state, kind, window)
     w = window
@@ -723,6 +723,10 @@ function _ad_block_loss!(state, material, rows, fixed, polarization, prof, confi
             # The trace of the forward part, which equals that of the forward solve: an
             # inversion driver takes the objective from it (`_ad_first_trial_misfit!`).
             traces === nothing || (traces[n, r] = field)
+            if !isnothing(groups)
+                normal, tiny = _grouped_receiver_loss((normal, tiny), field, observed, n, r, groups)
+                continue
+            end
             residual = field - observed[n, r]
             if _tiny_residual(residual)
                 tiny += _half_square(residual * 0x1p64)
@@ -801,6 +805,7 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     drows = _reuse!(scratch, 5, rows)
     record = _reuse_record!(scratch, 6, cells * schedule.block_size, npoles, kind isa Val{:poles})
     receivers = [(config.rx_iy[r] - 1) * nx + config.rx_ix[r] - 1 for r in eachindex(config.rx_ix)]
+    groups = _collocated_receivers(config)
     foreach(a -> fill!(a, 0.0), dstate)
     foreach(a -> fill!(a, 0.0), dmaterial)
     foreach(a -> fill!(a, 0.0), drows)
@@ -876,7 +881,7 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
                 Enzyme.Const(window), Enzyme.Const(record), Enzyme.Const(receivers),
                 Enzyme.Const(lo), Enzyme.Const(hi),
                 Enzyme.Const(block_parts), Enzyme.Const(kind), Enzyme.Const(traces),
-                Enzyme.Const(seed_scale))
+                Enzyme.Const(seed_scale), Enzyme.Const(groups))
         end
         loss_parts = (loss_parts[1] + block_parts[1], loss_parts[2] + block_parts[2])
         if b < schedule.nblocks

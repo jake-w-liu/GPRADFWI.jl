@@ -3,6 +3,7 @@ using Test, LinearAlgebra, GPRADFWI
 include("test_device.jl")
 include("test_device_survey.jl")
 include("test_2d_numerical_range.jl")
+include("test_2d_collocated.jl")
 include("test_modal2d.jl")
 include("test_reference3d.jl")
 include("test_inverse3d.jl")
@@ -18,6 +19,7 @@ if ARGS == ["cuda"]
     test_device_survey(CUDA.CUDABackend())
     for T in (Float64,Float32)
         test_2d_array_inputs(CUDA.CUDABackend();precision=T)
+        test_2d_collocated(CUDA.CUDABackend();precision=T)
         test_2d_modal_response(CUDA.CUDABackend();precision=T)
     end
     test_device_inputs3d(CUDA.CUDABackend())
@@ -36,6 +38,7 @@ elseif ARGS == ["metal"]
     test_device_backend(Metal.MetalBackend(); precisions=(Float32,))
     test_device_survey(Metal.MetalBackend(); precisions=(Float32,))
     test_2d_array_inputs(Metal.MetalBackend();precision=Float32)
+    test_2d_collocated(Metal.MetalBackend();precision=Float32)
     test_2d_modal_response(Metal.MetalBackend();precision=Float32)
     test_device_inputs3d(Metal.MetalBackend())
     test_yee3d_gather_backend(Metal.MetalBackend())

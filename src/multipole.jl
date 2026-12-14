@@ -404,5 +404,6 @@ function forward_misfit(params::Vector{Float64}, config::FDTDConfig,
                                @view(medium.deps[:,:,1]), @view(medium.tau[:,:,1]),
                                sigma_bg, mask, kind)
     eps_inf, sigma = _unpack_material_maps(params, eps_bg, sigma_bg, mask, kind)
-    return compute_misfit(_run_forward_multipole!(config, eps_inf, medium, sigma, waveform), observed)
+    synthetic = _run_forward_multipole!(config, eps_inf, medium, sigma, waveform)
+    return _waveform_misfit(config, synthetic, observed)
 end
