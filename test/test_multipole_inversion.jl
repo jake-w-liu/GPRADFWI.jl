@@ -214,7 +214,12 @@ end
                                fill(5.,4); max_iter=1, ridge=0.01)
     x, loss = fit()
     @test x ≈ [0.,2.,0.,4.] ./ (1 + 0.01^2) rtol=1e-10  # finite-difference Jacobian
-    @test last(loss) ≈ sum(abs2, predict(x) .- data) / 2 rtol=8eps()
+    # Each channel has one residual repeated equally often. Sum four squares
+    # in high precision so the reference is independent of the BLAS reduction.
+    repeats = length(sample) ÷ length(x)
+    reference_loss = repeats * sum(abs2, BigFloat.(x) .- data[1:length(x)]) / 2
+    # Allow Float64 rounding along a full-length sum and the final norm square.
+    @test last(loss) ≈ reference_loss rtol=(length(sample) + 4)*eps()
     # Four Jacobian columns, the trace snapshots, and room for LAPACK work.
     # A full residual for each of the eight probes alone exceeds the spare room.
     @test (@allocated fit()) < 10sizeof(sample)
