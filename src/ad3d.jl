@@ -76,7 +76,7 @@ function _ad3_material_gradient(model,bars,cells,dt,::Val{Poles}) where Poles
             polebars=map(bs->map(b->ldexp(b,-shift),bs),polebars)
         end
         active = Poles && !isempty(ds)
-        derivs, = _waveform_autodiff(Enzyme.Reverse,_ad3_local_pair,Enzyme.Active,
+        derivs, = Enzyme.autodiff(Enzyme.Reverse,_ad3_local_pair,Enzyme.Active,
             Enzyme.Active(_yee3_sample(model.eps_inf,i)),Enzyme.Active(_yee3_sample(model.sigma,i)),
             active ? Enzyme.Active(ds) : Enzyme.Const(ds), active ? Enzyme.Active(ts) : Enzyme.Const(ts),
             Enzyme.Const(dt),Enzyme.Const(ampbars),Enzyme.Const(polebars))
@@ -327,7 +327,7 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
                 boundaries[s-1]
             end
             _flush_subnormals() do
-                _waveform_autodiff(Enzyme.Reverse,_ad3_window_block!,Enzyme.Active,
+                Enzyme.autodiff(Enzyme.Reverse,_ad3_window_block!,Enzyme.Active,
                     Enzyme.Duplicated(start,state_bar), Enzyme.Duplicated(amp,amp_bar), pol_arg,
                     Enzyme.Duplicated(rows,rows_bar), Enzyme.Const(fixed),
                     Enzyme.Const(ctx.profiles), Enzyme.Const(ctx.g), Enzyme.Const(src),

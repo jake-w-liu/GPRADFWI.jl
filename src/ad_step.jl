@@ -868,7 +868,7 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
         lo = (b - 1) * schedule.block_size + 1
         hi = lo + min(schedule.block_size - 1, config.nt - lo)
         _field_mode_2d(config.dt) do
-            _waveform_autodiff(
+            Enzyme.autodiff(
                 Enzyme.Reverse, _ad_block_loss!, Enzyme.Active,
                 Enzyme.Duplicated(start, dstate), Enzyme.Duplicated(material, dmaterial),
                 Enzyme.Duplicated(rows, drows), Enzyme.Const(fixed), Enzyme.Const(polarization),

@@ -57,14 +57,6 @@ end
     central = (forward_misfit([4+h], args...) - forward_misfit([4-h], args...))/(2h)
     @test gradient ≈ central rtol=3e-9 # second-order error in h/4
 
-    if Sys.iswindows() && Sys.ARCH === :i686 && VERSION == v"1.13.5" &&
-       pkgversion(GPRADFWI.Enzyme) == v"0.13.221" &&
-       pkgversion(GPRADFWI.Enzyme.API.Enzyme_jll) == v"0.0.310+0"
-        # Both calls used to enter an incompatible LLVM backend on this build.
-        @test_throws ArgumentError ad_gradient(x -> sum(abs2,x),[3.0])
-        @test_throws ArgumentError checkpointed_gradient([4.0],args...;block_size=1)
-    else
-        @test ad_gradient(x -> sum(abs2,x),[3.0]) == [6.0]
-        @test only(checkpointed_gradient([4.0],args...;block_size=1).gradient) ≈ expected_slope rtol=16eps()
-    end
+    @test ad_gradient(x -> sum(abs2,x),[3.0]) == [6.0]
+    @test only(checkpointed_gradient([4.0],args...;block_size=1).gradient) ≈ expected_slope rtol=16eps()
 end

@@ -61,7 +61,7 @@ function checkpointed_gradient(x::Vector{Float64}, config::FDTDConfig, obs::Matr
                                schedule, scratch; kind=Val(npoles), step=_multipole_step!, traces, high_seed)
             (e,m,s),active,bars = _pullback_inputs(mask,(eps_bg,medium,sigma_bg),blocks.dmaterial)
             gradient = zeros(length(x))
-            _waveform_autodiff(Enzyme.Reverse, _multipole_material_pairing, Enzyme.Active,
+            Enzyme.autodiff(Enzyme.Reverse, _multipole_material_pairing, Enzyme.Active,
                             Enzyme.Duplicated(x, gradient), Enzyme.Const(e), Enzyme.Const(m),
                             Enzyme.Const(s), Enzyme.Const(active), Enzyme.Const(kind),
                             Enzyme.Const(config.dt), Enzyme.Const(bars))

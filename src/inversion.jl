@@ -134,10 +134,10 @@ function ad_gradient(f::F, x::Vector{Float64}; seed_exponent::Int=0) where {F<:F
         throw(ArgumentError("seed_exponent must be between -1022 and 1022"))
     dx = zeros(length(x))
     if iszero(seed_exponent)
-        _waveform_autodiff(Enzyme.Reverse, Enzyme.Const(f), Enzyme.Active, Enzyme.Duplicated(x, dx))
+        Enzyme.autodiff(Enzyme.Reverse, Enzyme.Const(f), Enzyme.Active, Enzyme.Duplicated(x, dx))
     else
         value = Enzyme.Duplicated(Ref(0.0), Ref(ldexp(1.0, seed_exponent)))
-        _waveform_autodiff(Enzyme.Reverse, _ad_value!, Enzyme.Const, value,
+        Enzyme.autodiff(Enzyme.Reverse, _ad_value!, Enzyme.Const, value,
                         Enzyme.Const(f), Enzyme.Duplicated(x, dx))
         dx .*= ldexp(1.0, -seed_exponent)
     end
@@ -158,12 +158,12 @@ function _add_enzyme_shot!(g, f::F, x, config, obs, wave, args::Vararg{Any,N}) w
                                   (shift == 0 && abs(wave[first_drive]) < 0x1p-450))
         high, low = zeros(length(x)), zeros(length(x))
         seeds = Enzyme.BatchDuplicated(Ref(0.0), (Ref(0x1p128), Ref(ldexp(1.0, shift))))
-        _waveform_autodiff(Enzyme.Reverse, _ad_value!, Enzyme.Const, seeds, Enzyme.Const(loss),
+        Enzyme.autodiff(Enzyme.Reverse, _ad_value!, Enzyme.Const, seeds, Enzyme.Const(loss),
                         Enzyme.BatchDuplicated(x, (high, low)))
         factor = ldexp(1.0, -shift)
         @. g += ifelse(isfinite(high), high * 0x1p-128, low * factor)
     elseif iszero(shift)
-        _waveform_autodiff(Enzyme.Reverse, f, Enzyme.Active, Enzyme.Duplicated(x, g),
+        Enzyme.autodiff(Enzyme.Reverse, f, Enzyme.Active, Enzyme.Duplicated(x, g),
                         Enzyme.Const(config), Enzyme.Const(obs), Enzyme.Const(wave),
                         map(Enzyme.Const, args)...)
     else

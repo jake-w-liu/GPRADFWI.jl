@@ -1,16 +1,5 @@
 using Enzyme
 
-# On this 32-bit toolchain, Enzyme aborts the process while compiling the
-# waveform reverse pass. Other toolchains call Enzyme's original function.
-const _waveform_autodiff = if Sys.iswindows() && Sys.ARCH === :i686 &&
-                              VERSION == v"1.13.5" && pkgversion(Enzyme) == v"0.13.221" &&
-                              pkgversion(Enzyme.API.Enzyme_jll) == v"0.0.310+0"
-    (args...) -> throw(ArgumentError("Waveform AD requires 64-bit Julia with Enzyme 0.13.221 " *
-        "on Windows. The native forward solver and hand adjoint support 32-bit Julia."))
-else
-    Enzyme.autodiff
-end
-
 # Default block length of the 2D reverse sweep. One level of saved states holds
 # nt/B + r*B states for blocks of B steps, fewest at B = sqrt(nt/r). Enzyme
 # records r = 1.8 states per step of the one-pole Debye-CPML step (Enzyme
@@ -191,7 +180,7 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
                                mask, schedule, scratch; traces, high_seed)
             (e,d,t,s),active,bars = _pullback_inputs(mask,(eps_bg,deps,tau,sigma_bg),blocks.dmaterial)
             gradient = zeros(length(params_flat))
-            _waveform_autodiff(Enzyme.Reverse, _material_pairing, Enzyme.Active,
+            Enzyme.autodiff(Enzyme.Reverse, _material_pairing, Enzyme.Active,
                             Enzyme.Duplicated(params_flat, gradient), Enzyme.Const(e),
                             Enzyme.Const(d), Enzyme.Const(t), Enzyme.Const(s),
                             Enzyme.Const(active), Enzyme.Const(param_type), Enzyme.Const(config.dt),
@@ -318,7 +307,7 @@ function _checkpoint_blocks(step!, state, material, polarization, profiles, conf
         lo = (b - 1) * schedule.block_size + 1
         hi = lo + min(schedule.block_size - 1, config.nt - lo)
         _field_mode_2d(config.dt) do
-            _waveform_autodiff(
+            Enzyme.autodiff(
                 Enzyme.Reverse, _wave_block_loss!, Enzyme.Active,
                 Enzyme.Const(step!),
                 Enzyme.Duplicated(start, dstate), Enzyme.Duplicated(material, dmaterial),

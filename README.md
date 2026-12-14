@@ -86,7 +86,7 @@ In row `n`, the electric sample is at `n * grid.dt` in V/m and the magnetic samp
 
 ## CPU and GPU execution
 
-The CPU solver runs on Windows, Linux, and macOS. Start Julia with `julia +1.13.5 --threads=auto` to enable CPU threading. Larger 3D grids are stepped on several threads, and the shots of a 2D objective evaluation or discrete-adjoint gradient run concurrently. For Enzyme gradients, use one default thread and N interactive threads, for example `julia +1.13.5 --threads=1,4`. The 3D Enzyme gradient can distribute shots across those four interactive threads. Extra default threads can slow down the differentiated time step. For GPU execution, add the device package to your Julia environment and load it before choosing the backend. The device package must support KernelAbstractions 0.10 (CUDA.jl 6.5.1 or later, Metal.jl 1.12.1 or later); Pkg selects such a version when the package is added to the same environment as GPRADFWI.
+The CPU solver is tested on 64-bit Windows, Linux, and macOS using the latest GitHub-hosted runner images. Start Julia with `julia +1.13.5 --threads=auto` to enable CPU threading. Larger 3D grids are stepped on several threads, and the shots of a 2D objective evaluation or discrete-adjoint gradient run concurrently. For Enzyme gradients, use one default thread and N interactive threads, for example `julia +1.13.5 --threads=1,4`. The 3D Enzyme gradient can distribute shots across those four interactive threads. Extra default threads can slow down the differentiated time step. For GPU execution, add the device package to your Julia environment and load it before choosing the backend. The device package must support KernelAbstractions 0.10 (CUDA.jl 6.5.1 or later, Metal.jl 1.12.1 or later); Pkg selects such a version when the package is added to the same environment as GPRADFWI.
 
 | Device | Load | Backend |
 |---|---|---|
@@ -94,13 +94,6 @@ The CPU solver runs on Windows, Linux, and macOS. Start Julia with `julia +1.13.
 | Apple silicon GPU | `using Metal` | `Metal.MetalBackend()` |
 
 Pass the backend with `backend=...` to the survey and inversion functions or to `forward3d`. For the single-shot 2D `run_forward!`, pass it as the first argument. GPU inversions use the discrete adjoint. Field precision defaults to `Float64` where supported and `Float32` on Metal.
-
-Use 64-bit Julia for Enzyme waveform gradients on Windows, Linux and macOS. On 32-bit Windows, Julia 1.13.5 and Enzyme 0.13.221 support the native forward solver and hand adjoint. Enzyme's LLVM compiler aborts when it builds the waveform reverse pass on that architecture. For native use, add the following preference to the active project's `LocalPreferences.toml` before installing the package. It skips Enzyme's AD precompilation workload and keeps normal package caching enabled.
-
-```toml
-[Enzyme]
-precompile_workload = false
-```
 
 ## Reproducing the article
 
