@@ -1652,7 +1652,7 @@ from("numRefSteps", "numRefRecordMB", "numRefBlock", "numRefMemoryGB", "numRefAd
 end
 # Match the five-shot estimates to the actual single-shot schedule. These payloads
 # omit working arrays and the receiver tape. The measured RSS rise is separate.
-from("numRefHalo", "numStateMB", "numCpmlMB", "numTrafficMB", "numAllGB", "numBlockedGB",
+from("numRefHalo", "numStateMB", "numCpmlMB", "numTrafficMB", "numFullStateTB", "numAllGB", "numBlockedGB",
      "numRestartCount", "numReplayCount", "numCheckpointIO", "numGradientMB"; partial_benchmark=true) do
     ad = ad3d_rows(ad3d(), "extruded")["two_level"]
     t = table(joinpath(PACKAGE_RESULTS, "resources_3d.csv"))
@@ -1685,6 +1685,7 @@ from("numRefHalo", "numStateMB", "numCpmlMB", "numTrafficMB", "numAllGB", "numBl
     define("numStateMB", megabytes(state, 3))
     define("numCpmlMB", megabytes(estimate("cpml_bytes")))
     define("numTrafficMB", megabytes(estimate("state_read_write_bytes_per_step"), 3))
+    define("numFullStateTB", sig(5 * (ad.nt + 1) * state / 1e12, 3))
     define("numAllGB", gigabytes(estimate("simultaneous_store_all_bytes"), 3))
     define("numBlockedGB", gigabytes(estimate("simultaneous_block_trajectory_bytes"), 3))
     define("numRestartCount", count_text(ad.restart_states))

@@ -75,6 +75,7 @@ end
         # Independently count double-precision fields, compact CPML and stored steps.
         state = 8 * (9 * 200 * 170^2 + 80 * (170^2 + 2 * 200 * 170))
         record = 8 * 9 * 51 * 41^2
+        @test parse(Float64,macros["numFullStateTB"]) == round(5 * 1313 * state / 1e12; digits=2)
         @test parse(Float64,macros["numAllGB"]) == round(5 * (state + 1312 * record) / 1e9; digits=1)
         @test parse(Float64,macros["numBlockedGB"]) == round(5 * (5 * state + 319 * record) / 1e9; digits=1)
         @test parse(Float64,macros["numCheckpointIO"]) == round(2 * 5 * 4 * state / 1e9; digits=1)
