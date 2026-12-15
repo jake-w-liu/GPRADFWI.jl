@@ -693,7 +693,17 @@ end
 # that Enzyme differentiates: the reverse of a difference writes to neighbours.
 macro _counted_lines(mode, levels, loop)
     mode in (:plain,:ivdep) || throw(ArgumentError("@_counted_lines mode must be plain or ivdep"))
-    return _counted_lines_expr(levels, loop, mode === :ivdep)
+    plain = _counted_lines_expr(levels, loop, false)
+    mode === :plain && return plain
+    # Also protect direct calls to a fast tile, independently of the caller.
+    fast = _counted_lines_expr(levels, loop, true)
+    return quote
+        if Enzyme.within_autodiff()
+            $plain
+        else
+            $fast
+        end
+    end
 end
 function _counted_lines_expr(levels, loop, ivdep::Bool)
     Meta.isexpr(loop,:for) || throw(ArgumentError("@_counted_lines expects a for loop"))

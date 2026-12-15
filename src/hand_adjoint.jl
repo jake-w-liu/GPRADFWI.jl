@@ -224,7 +224,7 @@ function _hand_forward_traces!(config, dc, source, runs, workspace, traces)
         _wave_step!(state, dc, profiles, config, source[n], dc, _ROWS)
         for r in axes(runs, 2)
             row, cell = runs[1, r], runs[2, r]
-            @simd ivdep for s in 0:runs[3, r]-1
+            @_primal_simd for s in 0:runs[3, r]-1
                 traces[row + s, n + 1] = Ez[cell + s]
             end
         end
@@ -339,13 +339,13 @@ end
                     hc=k.hy[j], hm=k.hy[j-1], cc=k.ch_y[j], cm=k.ch_y[j-1], be=k.be_y[j])
     xlo = (r=f.rx1, ro=0, q=f.qx1, qo=0)
     xhi = (r=f.rx2, ro=nx - p - 2, q=f.qx2, qo=nx - p - 1)
-    @inbounds @simd ivdep for i in 2:p+1
+    @inbounds @_primal_simd for i in 2:p+1
         _adj_e_cell!(f, dc, k, i, j, jw, xlo, ys)
     end
-    @inbounds @simd ivdep for i in p+2:nx-p-1
+    @inbounds @_primal_simd for i in p+2:nx-p-1
         _adj_e_cell!(f, dc, k, i, j, jw, nothing, ys)
     end
-    @inbounds @simd ivdep for i in nx-p:nx-1
+    @inbounds @_primal_simd for i in nx-p:nx-1
         _adj_e_cell!(f, dc, k, i, j, jw, xhi, ys)
     end
     return nothing
@@ -356,18 +356,18 @@ end
     nx, p = g.nx, g.p
     aHy, W = f.aHy, f.W
     q, r = f.qx1, f.rx1
-    @inbounds @simd ivdep for i in 1:p
+    @inbounds @_primal_simd for i in 1:p
         v = aHy[i, j] - (W[i+1, jw] * k.ex[i+1] + k.ce_x[i+1] * q[i+1, j])
         v += W[i, jw] * k.ex[i] + k.ce_x[i] * q[i, j]
         aHy[i, j] = v
         r[i, j] = k.bh_x[i] * r[i, j] + k.ax * v
     end
-    @inbounds @simd ivdep for i in p+1:nx-p-1
+    @inbounds @_primal_simd for i in p+1:nx-p-1
         aHy[i, j] = (aHy[i, j] - W[i+1, jw] * k.idx) + W[i, jw] * k.idx
     end
     q, r = f.qx2, f.rx2
     qo, ro = nx - p - 1, nx - p - 2
-    @inbounds @simd ivdep for i in nx-p:nx-1
+    @inbounds @_primal_simd for i in nx-p:nx-1
         v = aHy[i, j] - (W[i+1, jw] * k.ex[i+1] + k.ce_x[i+1] * q[i + 1 - qo, j])
         v += W[i, jw] * k.ex[i] + k.ce_x[i] * q[i - qo, j]
         aHy[i, j] = v
@@ -382,14 +382,14 @@ end
     aHx, W = f.aHx, f.W
     jn = 3 - jw
     if isnothing(ystrip)
-        @inbounds @simd ivdep for i in 2:nx-1
+        @inbounds @_primal_simd for i in 2:nx-1
             aHx[i, j] = (aHx[i, j] - -W[i, jn] * k.idy) + -W[i, jw] * k.idy
         end
     else
         q, r = ystrip.q, ystrip.r
         jq, jr = j - ystrip.qo, j - ystrip.ro
         eyc, eyp, cec, cep, bh = @inbounds k.ey[j], k.ey[j+1], k.ce_y[j], k.ce_y[j+1], k.bh_y[j]
-        @inbounds @simd ivdep for i in 2:nx-1
+        @inbounds @_primal_simd for i in 2:nx-1
             v = aHx[i, j] - (-W[i, jn] * eyp + cep * q[i, jq+1])
             v += -W[i, jw] * eyc + cec * q[i, jq]
             aHx[i, j] = v
@@ -629,12 +629,12 @@ end
     @inbounds while run <= size(runs, 2) && runs[2, run] <= last_cell
         row, cell, last = runs[1, run], runs[2, run] - shift, runs[3, run] - 1
         if !isempty(geps)
-            @simd ivdep for s in 0:last
+            @_primal_simd for s in 0:last
                 geps[row + s] += W[cell + s] * eps_scale * (traces[row + s, n] - traces[row + s, n + 1])
             end
         end
         if !isempty(gsig)
-            @simd ivdep for s in 0:last
+            @_primal_simd for s in 0:last
                 gsig[row + s] -= 0.5 * W[cell + s] * (traces[row + s, n] + traces[row + s, n + 1])
             end
         end

@@ -211,7 +211,7 @@ function _r3n_etile!(E,Q,W,Hv,Hw,dc,sv,sw,kaw,kbv,invhv,invhw,::Val{U},np::Val,r
     ca,cb,cp,c1,c0,c2 = dc.ca,dc.cb,dc.cp,dc.c1,dc.c0,dc.c2
     av,aw,ov,ow = _r3n_nbr(sv),_r3n_nbr(sw),_r3n_own(sv),_r3n_own(sw)
     @inbounds for k in rk, j in rj
-        @simd ivdep for i in ri
+        @_primal_simd for i in ri
             # E_u is differentiated along w by H_v and along v by H_w.
             i1,j1,k1 = i-(w==1),j-(w==2),k-(w==3)
             qa = _r3n_flux(aw,kaw*Hv[i1,j1,k1],i1,j1,k1,Val(w)) - _r3n_flux(aw,kaw*Hv[i,j,k],i,j,k,Val(w))
@@ -262,7 +262,7 @@ function _r3n_htile!(H,Wv,Ww,sv,sw,kav,kbw,invhv,invhw,::Val{U},ri,rj,rk) where 
     (isempty(ri) || isempty(rj) || isempty(rk)) && return nothing
     av,aw,ov,ow = _r3n_nbr(sv),_r3n_nbr(sw),_r3n_own(sv),_r3n_own(sw)
     @inbounds for k in rk, j in rj
-        @simd ivdep for i in ri
+        @_primal_simd for i in ri
             # H_u is differentiated along w by E_v and along v by E_w.
             i1,j1,k1 = i+(w==1),j+(w==2),k+(w==3)
             qa = _r3n_flux(aw,Wv[i,j,k]*invhw,i,j,k,Val(w)) - _r3n_flux(aw,Wv[i1,j1,k1]*invhw,i1,j1,k1,Val(w))
@@ -357,12 +357,12 @@ function _r3n_record!(tape,qtape,state,runs,columns,n,nvoxels)
         row,cell,last = runs[1,r],runs[2,r],runs[3,r]-1
         for u in 1:3
             Eu,Qu = state.E[u],state.Q[u]
-            @simd ivdep for s in 0:last
+            @_primal_simd for s in 0:last
                 tape[row+s,u,n+1] = Eu[cell+s]
             end
             for p in axes(qtape,3)
                 first_pole = cell+(p-1)*nvoxels
-                @simd ivdep for s in 0:last
+                @_primal_simd for s in 0:last
                     qtape[row+s,u,p,n+1] = Qu[first_pole+s]
                 end
             end
@@ -382,7 +382,7 @@ function _r3n_hold_poles!(qtape,Q,runs,columns,n,nvoxels)
         for p in axes(qtape,3), u in 1:3
             Qu = Q[u]
             first_pole = cell+(p-1)*nvoxels
-            @simd ivdep for s in 0:last
+            @_primal_simd for s in 0:last
                 qtape[row+s,u,p,n+1] = Qu[first_pole+s]
             end
         end
@@ -399,7 +399,7 @@ function _r3n_accumulate!(grad,W,tape,qtape,sens,runs,columns,epsdt,n)
         row,cell,last = runs[1,r],runs[2,r],runs[3,r]-1
         for u in 1:3
             Wu = W[u]
-            @simd ivdep for s in 0:last
+            @_primal_simd for s in 0:last
                 forcing_bar = Wu[cell+s]
                 e0,e1 = tape[row+s,u,n],tape[row+s,u,n+1]
                 # Implicit Ampere balance includes the impressed current at the source.
@@ -407,7 +407,7 @@ function _r3n_accumulate!(grad,W,tape,qtape,sens,runs,columns,epsdt,n)
                 gs[row+s] -= forcing_bar*(e0+e1)/2
             end
             for p in axes(qtape,3)
-                @simd ivdep for s in 0:last
+                @_primal_simd for s in 0:last
                     k = row+s
                     e0,e1 = tape[k,u,n],tape[k,u,n+1]
                     # Both the ADE and the implicit Ampere solve depend on the same weights.

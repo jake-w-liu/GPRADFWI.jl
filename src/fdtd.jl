@@ -1,6 +1,20 @@
 # fdtd.jl: 2D TM-mode FDTD forward solver with Debye ADE and CPML
 #
-using Enzyme: EnzymeRules
+using Enzyme: Enzyme, EnzymeRules
+
+# A caller can differentiate a forward solve or an individual kernel. The
+# transpose of a difference adds to adjacent entries, so the independent
+# iterations of the primal loop need not be independent in its reverse.
+# Enzyme resolves within_autodiff during inference, before loop lowering to LLVM.
+macro _primal_simd(loop)
+    return esc(quote
+        if Enzyme.within_autodiff()
+            $loop
+        else
+            @simd ivdep $loop
+        end
+    end)
+end
 
 # Time convention: e^{+iωt}
 # Field components: Ez (z-polarized), Hx, Hy (in-plane)
@@ -196,16 +210,15 @@ end
 # rows, column by column: Enzyme differentiates the steps that use it, and its
 # record is the one this file describes. `_ROWS` visits a strip row by row,
 # with unit stride and a loop free of dependences between iterations that
-# vectorizes; only steps that are never differentiated use it (the forward
-# solver, the forward stages of the gradients, the boundaries of the AD
-# sweep). No cell of a strip reads what another writes, and every cell has the
-# arithmetic of the column blocks, so both layouts give the same bits.
+# vectorizes outside differentiation. The public solver and the forward
+# stages of the gradients use this layout. No cell of a strip reads what
+# another writes. Both layouts perform the same arithmetic at each cell.
 const _COLUMNS = Val(:columns)
 const _ROWS = Val(:rows)
 
 @noinline function _magnetic_xrows!(H, Ez, memory, b, c, kappa, scale, irange, jrange, offset)
     @inbounds for j in jrange
-        @simd ivdep for i in irange
+        @_primal_simd for i in irange
             bk, ck, sk = b[i], c[i], scale / kappa[i]
             delta = Ez[i+1, j] - Ez[i, j]
             h = H[i, j] + sk * delta
@@ -225,7 +238,7 @@ end
         bey = isnothing(ymem) ? 0.0 : cp.be_y[j]
         cey = isnothing(ymem) ? 0.0 : cp.ce_y[j]
         jj = j - yoffset
-        @simd ivdep for i in irange
+        @_primal_simd for i in irange
             rx_eff = inv(cp.kappa_ex[i] * dx)
             _electric_cell!(Ez, Hx, Hy, Pz, dc, polarization, xmem, ymem, i, j, i - xoffset, jj,
                             rx_eff, ry_eff, cp.be_x[i], cp.ce_x[i], bey, cey, rdx, rdy)
