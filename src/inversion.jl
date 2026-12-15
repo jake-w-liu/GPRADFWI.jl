@@ -9,7 +9,7 @@ using Enzyme
 # can overflow at the subtraction. Round only after forming the quotient.
 function _fd_secant(fa::Union{Integer,Rational}, fb::Union{Integer,Rational}, a, b)
     Q = Rational{BigInt}
-    return Float64((Q(fb) - Q(fa)) / (Q(b) - Q(a)))
+    return _round_receiver_ratio((Q(fb) - Q(fa)) / (Q(b) - Q(a)))
 end
 
 @inline function _fd_secant(fa, fb, a, b)

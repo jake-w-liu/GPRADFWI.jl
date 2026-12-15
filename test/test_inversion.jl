@@ -78,6 +78,14 @@
         f(x) = Int(0x1p64*(only(x)-1))
         @test fd_gradient(f, [1.0]; h=0.25) == [0x1p64]
         @test fd_gradient(x -> f(x)//3, [1.0]; h=0.25) == [0x1p64/3]
+        # Rounding via a finite-precision intermediate can erase the bit
+        # just above a binary64 midpoint, even at default BigFloat precision.
+        Q = Rational{BigInt}
+        slope = 1 + Q(0x1p-53) + Q(0x1p-1000)
+        @test fd_gradient(z -> Q(only(z))*slope, [0.]; h=.5) == [nextfloat(1.)]
+        setprecision(BigFloat,32) do
+            @test fd_gradient(z -> (7-8Q(only(z)))/3, [0.]; h=.5) == [-8/3]
+        end
     end
 
     @testset "fd_gradient — Rosenbrock function" begin
