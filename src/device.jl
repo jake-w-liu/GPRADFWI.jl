@@ -421,7 +421,8 @@ positive in that precision.
 function run_forward!(backend::KA.Backend, config::FDTDConfig, eps_inf, deps, tau, sigma,
                       src; precision::Type=_field_precision(backend))
     dc = _device_coefficients(config,eps_inf,deps,tau,sigma,src)
-    return _device_trace(backend,config,dc,src,nothing,nothing,:eps_inf,precision)
+    # Without observations the trace is the gather; state it for inference.
+    return _device_trace(backend,config,dc,src,nothing,nothing,:eps_inf,precision)::Matrix{Float64}
 end
 
 """
@@ -433,7 +434,7 @@ the same device storage, host inputs, returned matrix and `precision` default.
 function run_forward_multipole!(backend::KA.Backend, config::FDTDConfig, eps_inf,
                                 medium::MultiPoleDebyeMedium, sigma, src; precision::Type=_field_precision(backend))
     dc = _device_coefficients(config,eps_inf,medium,sigma,src)
-    return _device_trace(backend,config,dc,src,nothing,nothing,:eps_inf,precision)
+    return _device_trace(backend,config,dc,src,nothing,nothing,:eps_inf,precision)::Matrix{Float64}
 end
 
 """

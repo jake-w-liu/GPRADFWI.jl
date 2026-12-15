@@ -48,9 +48,10 @@ function test_device_backend(backend; precisions=(Float64,Float32))
                 s_true[mask] .+= 0.001
                 obs = propagate(c,e_true,s_true)
                 for T in precisions
+                    # The public methods return a Float64 gather that inference can see.
                     device = length(physics)==1 ?
-                        run_forward_multipole!(backend,c,ei,physics...,sigma,src;precision=T) :
-                        run_forward!(backend,c,ei,physics...,sigma,src;precision=T)
+                        @inferred(run_forward_multipole!(backend,c,ei,physics...,sigma,src;precision=T)) :
+                        @inferred(run_forward!(backend,c,ei,physics...,sigma,src;precision=T))
                     @test norm(device-cpu)/norm(cpu) < (T===Float64 ? 3e-13 : 3e-5)
                     for kind in (:eps_inf,:sigma,:both)
                         x = kind===:eps_inf ? ei[mask] : kind===:sigma ? sigma[mask] :
