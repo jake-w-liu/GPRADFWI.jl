@@ -31,7 +31,7 @@ struct DebyeCoeffs
     c2::Matrix{Float64}
     # E-field update coefficients incorporating Debye + conductivity
     ca::Matrix{Float64}     # E^{n+1} multiplier for E^n
-    cb::Matrix{Float64}     # E^{n+1} multiplier for curl_H * dt
+    cb::Matrix{Float64}     # E^{n+1} multiplier for curl_H, including dt
     # Polarization feedback
     cp::Matrix{Float64}     # E^{n+1} correction from P^n
 end
