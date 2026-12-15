@@ -123,6 +123,24 @@ function _inclusion_observations(a)
     end
 end
 
+# Each gather is linear in its drive. Move a power of two from an extreme
+# weight into both traces so the boundary pullback can square the weight
+# without first losing the unweighted gradient or overflowing the square.
+function _inclusion_units(weights,waves,observations)
+    safe(w) = floatmin(Float64) <= Float64(w)^2 < Inf
+    all(safe,weights) && return weights,waves,observations
+    shifts = map(w -> safe(w) ? 0 : exponent(float(w)),weights)
+    scaled_weights = map((w,s) -> iszero(s) ? w : ldexp(float(w),-s),weights,shifts)
+    scaled_waves = map((a,s) -> iszero(s) ? a : ldexp.(Float64.(a),s),waves,shifts)
+    scaled_data = map(observations,shifts) do a,s
+        iszero(s) && return a
+        eltype(a) <: _ReceiverSample && return ldexp.(Float64.(a),s)
+        # Preserve the low bits used by _inclusion_observations.
+        return Rational{BigInt}.(a) .* (big(2)//1)^s
+    end
+    return scaled_weights,scaled_waves,scaled_data
+end
+
 # Pack ragged gathers directly in shot, receiver and time order. Apply
 # the weight after subtracting each observation, including its correction.
 function _weighted_traces(gathers, target, weights)
@@ -283,9 +301,6 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     n == length(waveforms) == length(observations) == length(shot_weights) ||
         throw(DimensionMismatch("each shot requires a waveform, observation and residual weight"))
     all(x -> isfinite(x) && x>0, shot_weights) || throw(ArgumentError("shot weights must be finite and positive"))
-    # Square the residual weights in the precision of the trace fit. Integer
-    # multiplication can wrap to zero before the result reaches a gradient.
-    squared_weights = map(w -> Float64(w)^2, shot_weights)
     iterations >= 1 && refinement_steps >= 0 || throw(ArgumentError("invalid iteration limits"))
     isfinite(ridge) && ridge>0 || throw(ArgumentError("ridge must be finite and positive"))
     length(scales) == length(bounds) == 4 || throw(DimensionMismatch("four property scales and bounds are required"))
@@ -318,8 +333,11 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     end
     precision in (Float32,Float64) && (!isnothing(backend) || precision === Float64) ||
         throw(ArgumentError("CPU compiler kernels use Float64; devices accept Float32 or Float64"))
-    data = map(_inclusion_observations,observations)
-    waves = map(a -> convert(Vector{Float64},a),waveforms)
+    weights,drives,targets = _inclusion_units(shot_weights,waveforms,observations)
+    # Convert before squaring to avoid wraparound for integer weights.
+    squared_weights = map(w -> Float64(w)^2,weights)
+    data = map(_inclusion_observations,targets)
+    waves = map(a -> convert(Vector{Float64},a),drives)
     h = precision === Float32 ? cbrt(Float64(eps(Float32))) : 2e-4
     forward(m) = run_forward_survey(configs,waves,m...;backend,precision,batch_size)
     base = forward(bg)
@@ -345,11 +363,11 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     stable_bounds(support) = _inclusion_lower_bounds(lower,required,deps_bg,tau_bg,cells,support,fit_poles)
     # Differencing two large scattered fields can erase a small mismatch.
     # Use the background only for stopping scales and the material Jacobian.
-    observed = _weighted_traces(base,data,shot_weights)
+    observed = _weighted_traces(base,data,weights)
     # Every trial consumes its residual before the next prediction. Keep
     # the reference separate for the stopping test and the final Jacobian.
     residual = similar(observed)
-    weighted(gathers,target) = _weighted_traces!(residual,gathers,target,shot_weights)
+    weighted(gathers,target) = _weighted_traces!(residual,gathers,target,weights)
     traces(m) = weighted(forward(m),data)
     function loss(m)
         residual_norm=norm(traces(m))

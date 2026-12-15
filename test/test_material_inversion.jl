@@ -522,4 +522,14 @@ end
     boundary = first(h for h in r.history if h.stage === :boundary)
     @test boundary.loss ≈ .2925 * step^2/2
     @test last(r.history).loss < .10 * step^2/2
+
+    # A change of amplitude units cancels against the residual weight.
+    # Squaring these weights directly would overflow or round to zero.
+    for exponent in (512,600,-600)
+        weight = 2.0^exponent
+        scaled = fit_dispersive_inclusion(configs,obs./weight,waves./weight,bg...,mask,image;
+            shot_weights=fill(weight,3),fit_poles=false,widths=(.01,),iterations=1,refinement_steps=1)
+        @test scaled.support == expected
+        @test scaled.history == r.history
+    end
 end
