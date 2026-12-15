@@ -47,7 +47,14 @@ const AD3D_METHODS = (small=("forward","forward_cell_tests","hand_adjoint","one_
                                        "two_level_2_34","two_level_8_64","two_level_13_91"),
                       extruded=("forward","hand_adjoint","two_level"),
                       extruded_short=("block_4","block_8","block_12"))
-const AD3D_REPEATS = parse(Int,get(ENV,"GPR_BENCH_REPEATS","3"))
+
+# Reject invalid settings before the driver opens the output file.
+function ad3d_repetitions(setting)
+    repeats = parse(Int, setting)
+    repeats > 0 || throw(ArgumentError("GPR_BENCH_REPEATS must be positive"))
+    return repeats
+end
+const AD3D_REPEATS = ad3d_repetitions(get(ENV,"GPR_BENCH_REPEATS","3"))
 
 # `cylinder`, `cylinder_blocks` and `cylinder_together` are the centre shot of the 3D inversion problem of the manuscript
 # and `extruded` the centre shot of the 2D primary problem extended to 3D

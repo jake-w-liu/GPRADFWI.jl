@@ -3,6 +3,14 @@ module TestBenchmarkAD3D
 using Test
 include(joinpath(@__DIR__, "..", "examples", "benchmark_ad3d.jl"))
 
+@testset "The 3D benchmark needs a positive number of repetitions" begin
+    for invalid in ("0", "-1", "bad")
+        @test_throws ArgumentError ad3d_repetitions(invalid)
+    end
+    @test ad3d_repetitions("1") == 1
+    @test ad3d_repetitions("5") == 5
+end
+
 @testset "The 3D trial records the block length actually used" begin
     nt = AD3D_SCALES.small[2]
     @test ad3d_lengths(nt, 128, nothing) == (nt, nothing)
