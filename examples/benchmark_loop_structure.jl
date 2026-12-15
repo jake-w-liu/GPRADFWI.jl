@@ -140,28 +140,40 @@ function refined_problem(p, k)
             s=refine(p.s), mask, x=e[mask])
 end
 
+# All three controls invert permittivity alone. The fixed conductivity
+# is read-only, and only selected cells enter the material pullback.
+loop_material_maps(p) = GPRADFWI._unpack_material_maps(p.x, p.e, p.s, p.mask, :eps_inf; borrow_fixed=true)
+
+function loop_material_gradient(p, dmaterial)
+    G = GPRADFWI
+    (e,d,t,s), active, bars = G._pullback_inputs(p.mask, (p.e,p.d,p.t,p.s), dmaterial)
+    gradient = zeros(length(p.x))
+    Enzyme.autodiff(Enzyme.Reverse, G._material_pairing, Enzyme.Active,
+                    Enzyme.Duplicated(p.x, gradient), Enzyme.Const(e), Enzyme.Const(d),
+                    Enzyme.Const(t), Enzyme.Const(s), Enzyme.Const(active),
+                    Enzyme.Const(:eps_inf), Enzyme.Const(p.cfg.dt), Enzyme.Const(bars))
+    return gradient
+end
+
 # The block-checkpointed reverse sweep of the package with a chosen step.
 function gradient_with(step!, p, block_size)
     G = GPRADFWI
+    G._validate_objective_inputs(p.x, p.cfg, p.obs, p.wave, p.e, p.d, p.t, p.s, p.mask, :eps_inf)
     schedule = checkpoint_schedule(p.cfg; block_size)
-    eps_inf, sigma = G._unpack_material_maps(p.x, p.e, p.s, p.mask, :eps_inf)
+    eps_inf, sigma = loop_material_maps(p)
     dc = G._forward_coefficients(p.cfg, eps_inf, p.d, p.t, sigma)
     material, polarization = (; dc.ca, dc.cb, dc.cp), (; dc.c1, dc.c2)
     state, profiles = G._wave_workspace(p.cfg)
     reverse = G._checkpoint_blocks(step!, state, material, polarization, profiles, p.cfg,
                                    p.wave, p.obs, schedule)
-    gradient = zeros(length(p.x))
-    Enzyme.autodiff(Enzyme.Reverse, G._material_pairing, Enzyme.Active,
-                    Enzyme.Duplicated(p.x, gradient), Enzyme.Const(p.e), Enzyme.Const(p.d),
-                    Enzyme.Const(p.t), Enzyme.Const(p.s), Enzyme.Const(p.mask),
-                    Enzyme.Const(:eps_inf), Enzyme.Const(p.cfg.dt), Enzyme.Const(reverse.dmaterial))
+    gradient = loop_material_gradient(p, reverse.dmaterial)
     return (; reverse.misfit, gradient)
 end
 
 # Time each method and its reference with the native 2D field arithmetic.
 function forward_with(step!, p)
     G = GPRADFWI
-    eps_inf, sigma = G._unpack_material_maps(p.x, p.e, p.s, p.mask, :eps_inf)
+    eps_inf, sigma = loop_material_maps(p)
     dc = G._forward_coefficients(p.cfg, eps_inf, p.d, p.t, sigma)
     state, profiles = G._wave_workspace(p.cfg)
     # The package step visits the CPML strips as `run_forward!` does, the

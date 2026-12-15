@@ -3,6 +3,24 @@ module TestBenchmarkSplit
 using Test
 include(joinpath(@__DIR__, "..", "examples", "benchmark_split.jl"))
 
+@testset "Direct AD controls use the same active maps as the window sweep" begin
+    cfg = create_config(nx=80,ny=64,nt=4,npml=3,dx=.01,fc=500e6,
+                        src_ix=8,src_iy=7,rx_ix_list=[8],rx_iy=7)
+    e,d,t,s = map(v -> fill(v,cfg.nx,cfg.ny), (4.,.5,3e-10,.004))
+    mask = falses(size(e)); mask[8,7] = true
+    q = (; cfg, e, d, t, s, mask, x=[5.])
+    active, fixed = loop_material_maps(q)
+    @test fixed === s
+    @test active !== e && active[8,7] == 5. && e[8,7] == 4.
+    bars = (ca=zero(e), cb=ones(size(e)), cp=zero(e))
+    # The local coefficient derivative is independent of the other cells.
+    g = loop_material_gradient(q,bars)
+    den = eps0*5 + cfg.dt*s[8,7]/2 + eps0*d[8,7]*cfg.dt/(t[8,7]+cfg.dt/2)
+    @test only(g) ≈ -eps0*cfg.dt/den^2 rtol=8eps(Float64)
+    # A one-cell pullback needs less storage than one full coefficient map.
+    @test (@allocated loop_material_gradient(q,bars)) < sizeof(e)
+end
+
 @testset "2D timing controls preserve the native first arrival" begin
     # At this spacing the last magnetic update is subnormal in Float64.
     cfg = create_config(nx=214, ny=11, dx=.005, fc=500e6, npml=4, nt=204,
