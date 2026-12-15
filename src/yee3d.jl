@@ -173,6 +173,42 @@ Base.IndexStyle(::Type{<:_Yee3Current}) = IndexLinear()
     return cb*curl - ((cb*T(0.0625))*x.factor)*x.value
 end
 
+# The derivative with respect to cb multiplies the seed by both factors of a
+# tiny drive in turn: their own product lies below the Float64 range. Enzyme
+# emits derivative code with fast-math flags, which allow a backend to form
+# that product first (an aarch64 build returned zero). These rules evaluate
+# the derivative in the order written, without fast-math flags.
+function EnzymeRules.augmented_primal(config::EnzymeRules.RevConfigWidth{1},
+        func::Enzyme.Const{typeof(_yee3_drive_term)}, ::Type{<:Enzyme.Annotation},
+        cb::Enzyme.Annotation{T}, curl::Enzyme.Annotation{T},
+        x::Enzyme.Annotation{_Yee3Drive{T}}) where {T<:AbstractFloat}
+    primal = EnzymeRules.needs_primal(config) ? func.val(cb.val, curl.val, x.val) : nothing
+    return EnzymeRules.AugmentedReturn(primal, nothing, nothing)
+end
+
+function _yee3_drive_partials(d::T, cb, curl, x::Enzyme.Annotation{_Yee3Drive{T}}) where {T<:AbstractFloat}
+    X = x.val
+    dcb = !(cb isa Enzyme.Active) ? nothing : iszero(X.factor) ? d*(curl.val - X.value) :
+          d*curl.val - ((d*T(0.0625))*X.factor)*X.value
+    dcurl = curl isa Enzyme.Active ? d*cb.val : nothing
+    dx = x isa Enzyme.Active ? _Yee3Drive(zero(T), zero(T)) : nothing
+    return (dcb, dcurl, dx)
+end
+
+function EnzymeRules.reverse(config::EnzymeRules.RevConfigWidth{1},
+        func::Enzyme.Const{typeof(_yee3_drive_term)}, dret::Enzyme.Active{T}, tape,
+        cb::Enzyme.Annotation{T}, curl::Enzyme.Annotation{T},
+        x::Enzyme.Annotation{_Yee3Drive{T}}) where {T<:AbstractFloat}
+    return _yee3_drive_partials(dret.val, cb, curl, x)
+end
+
+function EnzymeRules.reverse(config::EnzymeRules.RevConfigWidth{1},
+        func::Enzyme.Const{typeof(_yee3_drive_term)}, ::Type{<:Enzyme.Const}, tape,
+        cb::Enzyme.Annotation{T}, curl::Enzyme.Annotation{T},
+        x::Enzyme.Annotation{_Yee3Drive{T}}) where {T<:AbstractFloat}
+    return _yee3_drive_partials(zero(T), cb, curl, x)
+end
+
 function _yee3_scaled_drive!(samples,volume,density::Vector{T}) where T
     v,ev = frexp(volume)
     factors = zeros(T,length(density))
