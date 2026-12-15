@@ -1,5 +1,26 @@
 using Test, GPRADFWI, Enzyme
 
+@testset "Native misfits allocate only the active material maps" begin
+    c = create_config(nx=80,ny=64,nt=4,npml=3,dx=.01,fc=500e6,
+                      src_ix=8,src_iy=7,rx_ix_list=[8],rx_iy=7)
+    e,d,t,s = map(v -> fill(v,c.nx,c.ny), (4.,.5,3e-10,.004))
+    mask = falses(size(e)); mask[8,7] = true
+    obs, w = zeros(c.nt,1), [1e-4;zeros(c.nt-1)]
+    medium = MultiPoleDebyeMedium(cat(d,d;dims=3),cat(t,2t;dims=3))
+    for poles in ((d,t),(medium,))
+        loss(x,kind) = forward_misfit(x,c,obs,w,e,poles...,s,mask,kind)
+        bytes(x,kind) = minimum((@allocated loss(x,kind)) for _ in 1:3)
+        both = [4.,.004]
+        @test loss([4.],:eps_inf) == loss([.004],:sigma) == loss(both,:both)
+        joint = bytes(both,:both)
+        # The joint fit needs both copies. Allow one allocation size class
+        # of slack for small objects in the call.
+        for (x,kind) in (([4.],:eps_inf),([.004],:sigma))
+            @test joint - bytes(x,kind) >= sizeof(e) - 256
+        end
+    end
+end
+
 # Observe which layout the trace loop passes to the step, independently of
 # timing and of whether LLVM vectorizes a particular strip width.
 mutable struct _StripProbe

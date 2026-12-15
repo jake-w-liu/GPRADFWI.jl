@@ -552,7 +552,8 @@ function forward_misfit(params_flat::Vector{Float64},
                         param_type::Symbol)
     _validate_objective_inputs(params_flat, config, obs_data, src_waveform, eps_inf_bg,
                                deps_map, tau_map, sigma_bg, param_mask, param_type)
-    eps_inf, sigma = _unpack_material_maps(params_flat, eps_inf_bg, sigma_bg, param_mask, param_type)
+    eps_inf, sigma = _unpack_material_maps(params_flat, eps_inf_bg, sigma_bg, param_mask, param_type;
+                                           borrow_fixed=!Enzyme.within_autodiff())
     syn_data = _run_forward!(config, eps_inf, deps_map, tau_map, sigma, src_waveform)
     return _waveform_misfit(config, syn_data, obs_data)
 end
