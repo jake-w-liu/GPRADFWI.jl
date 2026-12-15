@@ -174,18 +174,25 @@ end
 function forward_with(step!, p)
     G = GPRADFWI
     eps_inf, sigma = loop_material_maps(p)
+    G._validate_forward_inputs(p.cfg, eps_inf, p.d, p.t, sigma, p.wave)
     dc = G._forward_coefficients(p.cfg, eps_inf, p.d, p.t, sigma)
     state, profiles = G._wave_workspace(p.cfg)
     # The package step visits the CPML strips as `run_forward!` does, the
     # layout of the forward stages of the gradients; the cell-branch step of
     # this file takes no layout.
     layout = G._native_layout(step!)
-    G._field_mode_2d(p.cfg.dt) do
-        for n in 1:p.cfg.nt
+    traces = G._field_mode_2d(p.cfg.dt) do
+        # Time a complete shot including the receiver gathers, as in run_forward!.
+        record = Matrix{Float64}(undef, p.cfg.nt, length(p.cfg.rx_ix))
+        @inbounds for n in 1:p.cfg.nt
             step!(state, dc, profiles, p.cfg, p.wave[n], dc, layout...)
+            for r in eachindex(p.cfg.rx_ix)
+                record[n,r] = state.Ez[p.cfg.rx_ix[r],p.cfg.rx_iy[r]]
+            end
         end
+        G._checked_wavefield(record)
     end
-    return state
+    return (; state..., traces)
 end
 
 # A problem of the same types on the smallest grid that holds the CPML.

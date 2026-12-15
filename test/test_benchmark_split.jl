@@ -21,6 +21,19 @@ include(joinpath(@__DIR__, "..", "examples", "benchmark_split.jl"))
     @test (@allocated loop_material_gradient(q,bars)) < sizeof(e)
 end
 
+@testset "Every timing reference records each receiver at every step" begin
+    cfg = create_config(nx=18,ny=15,dx=.01,fc=500e6,npml=3,nt=10,
+                        src_ix=8,src_iy=7,rx_ix_list=[8,9,8],rx_iy=7)
+    e,d,t,s = map(v -> fill(v,cfg.nx,cfg.ny), (4.,.5,3e-10,.004))
+    mask = falses(size(e)); mask[8,7] = true
+    q = (; cfg, e, d, t, s, mask, x=[5.], wave=[1e-4; zeros(cfg.nt-1)])
+    active = copy(e); active[mask] .= 5.
+    expected = run_forward!(cfg,active,d,t,s,q.wave)
+    for step! in (GPRADFWI._wave_step!,cell_test_step!)
+        @test forward_with(step!,q).traces == expected
+    end
+end
+
 @testset "2D timing controls preserve the native first arrival" begin
     # At this spacing the last magnetic update is subnormal in Float64.
     cfg = create_config(nx=214, ny=11, dx=.005, fc=500e6, npml=4, nt=204,
