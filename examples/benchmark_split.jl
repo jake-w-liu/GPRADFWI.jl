@@ -80,19 +80,32 @@ function split_steps!(a, q)
     end
 end
 
+function split_hand_parts(q)
+    G = GPRADFWI
+    # Both methods start with prepared coefficients, state storage and
+    # history arrays. As for the split AD pass, time resetting the state.
+    runs, ncells = G._hand_cell_runs(q.mask)
+    eps_inf, sigma = loop_material_maps(q)
+    dc = G._forward_coefficients(q.cfg, eps_inf, q.d, q.t, sigma)
+    workspace = G._wave_workspace(q.cfg)
+    traces = Matrix{Float64}(undef,ncells,q.cfg.nt+1)
+    hand = Ref{Any}(nothing)
+    function hand_forward()
+        foreach(x -> fill!(x,0.), first(workspace))
+        hand[] = G._hand_record_shot(q.cfg, q.obs, q.wave, dc, runs, ncells, workspace, traces)
+    end
+    hand_reverse() = G._hand_shot_reverse(q.cfg, hand[], runs, ncells, :eps_inf)
+    return (; hand_forward, hand_reverse)
+end
+
 function split_worker(scale, reps, path)
     processor = bind_processor()
     G = GPRADFWI
     p = loop_problem(scale)
     function parts(q)
-        # The cells of the hand adjoint's history belong to the mask of `q` (the warm-up
-        # problem has a grid and a mask of its own).
-        runs, ncells = G._hand_cell_runs(q.mask)
         a = split_arguments(q)
         fwd, rev, args = split_thunks(a, q)
         tape = Ref{Any}(nothing)
-        hand = Ref{Any}(nothing)
-        eps_inf, sigma = G._unpack_material_maps(q.x, q.e, q.s, q.mask, :eps_inf)
         return (; a,
             forward = () -> forward_with(G._wave_step!, q),
             ad_step = () -> split_steps!(a, q),
@@ -103,8 +116,7 @@ function split_worker(scale, reps, path)
             ad_reverse = () -> G._field_mode_2d(q.cfg.dt) do
                 rev(Enzyme.Const(G._ad_block_loss!), args..., 1.0, tape[])
             end,
-            hand_forward = () -> (hand[] = G._hand_shot_forward(q.cfg, q.obs, q.wave, eps_inf, q.d, q.t, sigma, runs, ncells)),
-            hand_reverse = () -> G._hand_shot_reverse(q.cfg, hand[], runs, ncells, :eps_inf))
+            split_hand_parts(q)...)
     end
     order = (:forward, :ad_step, :ad_forward, :ad_reverse, :hand_forward, :hand_reverse)
     small = compile_problem(p)

@@ -99,6 +99,26 @@ end
     @test g ≈ ref rtol=1e-12  # same loss, different reduction order
 end
 
+@testset "Split hand forward starts at rest in the same workspace" begin
+    cfg = create_config(nx=16,ny=14,dx=.01,fc=500e6,npml=3,nt=12,
+                        src_ix=6,src_iy=5,rx_ix_list=[6,7],rx_iy=5)
+    e,d,t,s = map(v -> fill(v,cfg.nx,cfg.ny), (4.,.5,3e-10,.004))
+    mask = falses(size(e)); mask[6:8,5:6] .= true
+    q = (; cfg,e,d,t,s,mask,x=e[mask],wave=[1e-4; zeros(cfg.nt-1)],obs=zeros(cfg.nt,2))
+    parts = split_hand_parts(q)
+    expected = hand_adjoint_gradient(q.x,cfg,q.obs,q.wave,e,d,t,s,mask)
+    shot = parts.hand_forward()
+    @test parts.hand_reverse() == expected
+    # Poison every strip and history column after the destructive reverse.
+    foreach(x -> fill!(x,NaN),shot.state)
+    fill!(shot.traces,NaN)
+    next = parts.hand_forward()
+    @test next.traces === shot.traces
+    @test next.state === shot.state && next.dc === shot.dc
+    @test all(isfinite,next.traces)
+    @test parts.hand_reverse() == expected
+end
+
 @testset "The isolated step writes a full record at every time" begin
     cfg = create_config(nx=14, ny=12, dx=0.01, fc=650e6, npml=2, nt=8,
                         src_ix=6, src_iy=5, rx_ix_list=[6], rx_iy=5)
