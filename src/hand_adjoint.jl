@@ -221,7 +221,7 @@ function _hand_forward_traces!(config, dc, source, runs, workspace, traces)
     synthetic = Matrix{Float64}(undef, config.nt, length(config.rx_ix))
     Ez = state.Ez
     @inbounds for n in 1:config.nt
-        _wave_step!(state, dc, profiles, config, source[n])
+        _wave_step!(state, dc, profiles, config, source[n], dc, _ROWS)
         for r in axes(runs, 2)
             row, cell = runs[1, r], runs[2, r]
             @simd ivdep for s in 0:runs[3, r]-1

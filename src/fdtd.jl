@@ -121,12 +121,13 @@ function _wave_arrays(storage)
     return state, profiles
 end
 
-@inline function _wave_step!(state, dc, profiles, config, source_value, polarization=dc)
+@inline function _wave_step!(state, dc, profiles, config, source_value, polarization=dc,
+                             layout=_COLUMNS)
     nx, ny, dx, dy, dt = config.nx, config.ny, config.dx, config.dy, config.dt
     _update_H!(state.Hx, state.Hy, state.Ez, dt / (mu0 * dx), dt / (mu0 * dy),
-               profiles, nx, ny, state)
+               profiles, nx, ny, state, layout)
     _update_E_debye!(state.Ez, state.Hx, state.Hy, state.Pz, dc, profiles,
-                     dt, dx, dy, nx, ny, state, polarization)
+                     dt, dx, dy, nx, ny, state, polarization, layout)
     _inject_source_debye!(state.Ez, state.Pz, dc, config.source.ix, config.source.iy,
                           source_value, (dx, dy), polarization)
     return nothing
@@ -164,7 +165,7 @@ function run_forward!(config::FDTDConfig,
     state, profiles = _wave_workspace(config)
     # Keep the constant waveform and the active coefficient maps in separate
     # arguments when Enzyme differentiates a call to the public solver.
-    return _field_mode_2d(_forward_traces, config.dt, config, dc, src_waveform, state, profiles)
+    return _field_mode_2d(_forward_traces, config.dt, config, dc, src_waveform, state, profiles, _ROWS)
 end
 
 # `run_forward!` without the switch of the subnormal mode: `forward_misfit`,
@@ -178,17 +179,59 @@ end
 
 # The time loop of the forward solve. It is inlined, so that the reverse pass
 # of `forward_misfit` sees one function, as before the loop had a name.
-@inline function _forward_traces(config::FDTDConfig, dc, src_waveform, state, profiles)
+@inline function _forward_traces(config::FDTDConfig, dc, src_waveform, state, profiles, layout=_COLUMNS)
     nrx = length(config.rx_ix)
     rec_data = Matrix{Float64}(undef, config.nt, nrx)
     @inbounds for n in 1:config.nt
-        _wave_step!(state, dc, profiles, config, Float64(src_waveform[n]))
+        _wave_step!(state, dc, profiles, config, Float64(src_waveform[n]), dc, layout)
         for r in 1:nrx
             rec_data[n, r] = state.Ez[config.rx_ix[r], config.rx_iy[r]]
         end
     end
 
     return _checked_wavefield(rec_data)
+end
+
+# Two layouts of the CPML x-strips. `_COLUMNS` visits each strip in blocks of
+# rows, column by column: Enzyme differentiates the steps that use it, and its
+# record is the one this file describes. `_ROWS` visits a strip row by row,
+# with unit stride and a loop free of dependences between iterations that
+# vectorizes; only steps that are never differentiated use it (the forward
+# solver, the forward stages of the gradients, the boundaries of the AD
+# sweep). No cell of a strip reads what another writes, and every cell has the
+# arithmetic of the column blocks, so both layouts give the same bits.
+const _COLUMNS = Val(:columns)
+const _ROWS = Val(:rows)
+
+@noinline function _magnetic_xrows!(H, Ez, memory, b, c, kappa, scale, irange, jrange, offset)
+    @inbounds for j in jrange
+        @simd ivdep for i in irange
+            bk, ck, sk = b[i], c[i], scale / kappa[i]
+            delta = Ez[i+1, j] - Ez[i, j]
+            h = H[i, j] + sk * delta
+            value = bk * memory[i - offset, j] + ck * delta
+            memory[i - offset, j] = value
+            H[i, j] = h + scale * value
+        end
+    end
+    return nothing
+end
+
+@noinline function _electric_xrows!(Ez, Hx, Hy, Pz, dc, polarization, cp, xmem, ymem,
+                                    irange, jrange, xoffset, yoffset, dx, dy)
+    rdx, rdy = inv(dx), inv(dy)
+    @inbounds for j in jrange
+        ry_eff = isnothing(ymem) ? rdy : inv(cp.kappa_ey[j] * dy)
+        bey = isnothing(ymem) ? 0.0 : cp.be_y[j]
+        cey = isnothing(ymem) ? 0.0 : cp.ce_y[j]
+        jj = j - yoffset
+        @simd ivdep for i in irange
+            rx_eff = inv(cp.kappa_ex[i] * dx)
+            _electric_cell!(Ez, Hx, Hy, Pz, dc, polarization, xmem, ymem, i, j, i - xoffset, jj,
+                            rx_eff, ry_eff, cp.be_x[i], cp.ce_x[i], bey, cey, rdx, rdy)
+        end
+    end
+    return nothing
 end
 
 # A CPML boundary and the interior have different recurrences. Specializing
@@ -234,12 +277,14 @@ const _STRIP_BLOCK_CELLS = 256
 end
 
 @inline function _magnetic_tile!(H, Ez, memory, b, c, kappa, scale, ::Val{X},
-                                irange, jrange, offset) where X
+                                irange, jrange, offset, ::Val{L}=_COLUMNS) where {X,L}
     if isnothing(memory)
         @inbounds for j in jrange, i in irange
             delta = X ? Ez[i+1, j] - Ez[i, j] : Ez[i, j+1] - Ez[i, j]
             H[i, j] += scale * delta  # kappa is unity in the interior
         end
+    elseif X && L === :rows
+        _magnetic_xrows!(H, Ez, memory, b, c, kappa, scale, irange, jrange, offset)
     elseif X
         rows = _strip_rows(length(irange))
         for block in 0:(cld(length(jrange), rows) - 1)
@@ -264,7 +309,7 @@ end
 end
 
 """Advance the two staggered magnetic fields and their CPML memory strips."""
-function _update_H!(Hx, Hy, Ez, ax, ay, cp, nx, ny, psi=cp)
+function _update_H!(Hx, Hy, Ez, ax, ay, cp, nx, ny, psi=cp, layout=_COLUMNS)
     p = size(psi.psi_hxy_y1, 2)
     if iszero(p)
         _magnetic_tile!(Hx, Ez, nothing, cp.bh_y, cp.ch_y, cp.kappa_hy, -ay,
@@ -281,11 +326,11 @@ function _update_H!(Hx, Hy, Ez, ax, ay, cp, nx, ny, psi=cp)
     _magnetic_tile!(Hx, Ez, psi.psi_hxy_y2, cp.bh_y, cp.ch_y, cp.kappa_hy, -ay,
                     Val(false), 1:nx, (ny-p):(ny-1), ny-p-1)
     _magnetic_tile!(Hy, Ez, psi.psi_hyx_x1, cp.bh_x, cp.ch_x, cp.kappa_hx, ax,
-                    Val(true), 1:p, 1:ny, 0)
+                    Val(true), 1:p, 1:ny, 0, layout)
     _magnetic_tile!(Hy, Ez, nothing, cp.bh_x, cp.ch_x, cp.kappa_hx, ax,
                     Val(true), (p+1):(nx-p-1), 1:ny, 0)
     _magnetic_tile!(Hy, Ez, psi.psi_hyx_x2, cp.bh_x, cp.ch_x, cp.kappa_hx, ax,
-                    Val(true), (nx-p):(nx-1), 1:ny, nx-p-1)
+                    Val(true), (nx-p):(nx-1), 1:ny, nx-p-1, layout)
     return nothing
 end
 
@@ -348,7 +393,7 @@ end
 # Rows are the outer loop except in an x-strip, whose columns carry the x
 # coefficients and are visited inside blocks of rows (see `_magnetic_tile!`).
 function _electric_tile!(Ez, Hx, Hy, Pz, dc, polarization, cp, xmem, ymem,
-                         irange, jrange, xoffset, yoffset, dx, dy)
+                         irange, jrange, xoffset, yoffset, dx, dy, ::Val{L}=_COLUMNS) where L
     rdx, rdy = inv(dx), inv(dy)
     if isnothing(xmem)
         @inbounds for j in jrange
@@ -361,6 +406,9 @@ function _electric_tile!(Ez, Hx, Hy, Pz, dc, polarization, cp, xmem, ymem,
                                 rdx, ry_eff, 0.0, 0.0, bey, cey, rdx, rdy)
             end
         end
+    elseif L === :rows
+        _electric_xrows!(Ez, Hx, Hy, Pz, dc, polarization, cp, xmem, ymem, irange, jrange,
+                         xoffset, yoffset, dx, dy)
     else
         rows = _strip_rows(length(irange))
         for block in 0:(cld(length(jrange), rows) - 1)
@@ -373,19 +421,19 @@ function _electric_tile!(Ez, Hx, Hy, Pz, dc, polarization, cp, xmem, ymem,
 end
 
 @inline function _electric_band!(Ez, Hx, Hy, Pz, dc, polarization, cp, psi, ymem,
-                                 jrange, yoffset, nx, p, dx, dy)
+                                 jrange, yoffset, nx, p, dx, dy, layout=_COLUMNS)
     _electric_tile!(Ez, Hx, Hy, Pz, dc, polarization, cp, psi.psi_ezx_x1, ymem,
-                    2:p, jrange, 0, yoffset, dx, dy)
+                    2:p, jrange, 0, yoffset, dx, dy, layout)
     _electric_tile!(Ez, Hx, Hy, Pz, dc, polarization, cp, nothing, ymem,
-                    max(2,p+1):min(nx-1,nx-p), jrange, 0, yoffset, dx, dy)
+                    max(2,p+1):min(nx-1,nx-p), jrange, 0, yoffset, dx, dy, layout)
     _electric_tile!(Ez, Hx, Hy, Pz, dc, polarization, cp, psi.psi_ezx_x2, ymem,
-                    (nx-p+1):(nx-1), jrange, nx-p, yoffset, dx, dy)
+                    (nx-p+1):(nx-1), jrange, nx-p, yoffset, dx, dy, layout)
     return nothing
 end
 
 """Advance the electric field, Debye polarization and electric CPML memories."""
 function _update_E_debye!(Ez, Hx, Hy, Pz, dc, cp, dt, dx, dy, nx, ny, psi=cp,
-                          polarization=dc)
+                          polarization=dc, layout=_COLUMNS)
     p = size(psi.psi_ezx_x1, 1)
     # A width-one layer affects only H; its E coefficients lie on fixed nodes.
     if p <= 1
@@ -394,11 +442,11 @@ function _update_E_debye!(Ez, Hx, Hy, Pz, dc, cp, dt, dx, dy, nx, ny, psi=cp,
         return nothing
     end
     _electric_band!(Ez, Hx, Hy, Pz, dc, polarization, cp, psi, psi.psi_ezy_y1,
-                    2:p, 0, nx, p, dx, dy)
+                    2:p, 0, nx, p, dx, dy, layout)
     _electric_band!(Ez, Hx, Hy, Pz, dc, polarization, cp, psi, nothing,
-                    max(2,p+1):min(ny-1,ny-p), 0, nx, p, dx, dy)
+                    max(2,p+1):min(ny-1,ny-p), 0, nx, p, dx, dy, layout)
     _electric_band!(Ez, Hx, Hy, Pz, dc, polarization, cp, psi, psi.psi_ezy_y2,
-                    (ny-p+1):(ny-1), ny-p, nx, p, dx, dy)
+                    (ny-p+1):(ny-1), ny-p, nx, p, dx, dy, layout)
     return nothing
 end
 
@@ -442,7 +490,7 @@ function _snapshot_traces(config::FDTDConfig, dc, src_waveform, snap_steps, work
     snapshots = Vector{Matrix{Float64}}(undef, length(snap_steps))
     snap_order = Dict(s => k for (k, s) in enumerate(snap_steps))
     @inbounds for n in 1:config.nt
-        _wave_step!(state, dc, profiles, config, Float64(src_waveform[n]))
+        _wave_step!(state, dc, profiles, config, Float64(src_waveform[n]), dc, _ROWS)
         for r in eachindex(config.rx_ix)
             rec_data[n, r] = state.Ez[config.rx_ix[r], config.rx_iy[r]]
         end

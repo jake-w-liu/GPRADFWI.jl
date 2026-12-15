@@ -823,7 +823,7 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
         choice = _field_mode_2d(config.dt) do
             amplitude = 0.0
             for n in eachindex(waveform)
-                step(state, material, profiles, config, waveform[n], boundary_polarization)
+                step(state, material, profiles, config, waveform[n], boundary_polarization, _ROWS)
                 amplitude = max(amplitude, abs(waveform[n]), maximum(abs, state.Ez))
                 for r in eachindex(receivers)
                     residual = state.Ez[receivers[r] + 1] - obs[n, r]
@@ -843,7 +843,7 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     _field_mode_2d(config.dt) do
         for b in eachindex(checkpoints)
             for n in ((b - 1) * schedule.block_size + 1):(b * schedule.block_size)
-                step(state, material, profiles, config, waveform[n], boundary_polarization)
+                step(state, material, profiles, config, waveform[n], boundary_polarization, _ROWS)
             end
             if b == length(checkpoints)
                 checkpoints[b] = state

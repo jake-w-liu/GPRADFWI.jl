@@ -730,3 +730,42 @@ end
     end
     @test first(run_forward_snapshots(c,e,d,t,s,w,[1])) == run_forward!(c,e,d,t,s,Float64.(w))
 end
+
+@testset "The row layout of the CPML strips gives the column layout's bits" begin
+    # The forward solver and the forward stages of the gradients visit the
+    # x-strips row by row; Enzyme differentiates the column blocks. Both must
+    # give the same fields for every strip width, aspect ratio and pole count.
+    rng = MersenneTwister(31)
+    for (nx, ny, npml) in ((40, 36, 0), (40, 36, 1), (40, 36, 2), (60, 50, 10)), aspect in (1.0, 1.3)
+        base = create_config(nx=nx, ny=ny, dx=0.01, fc=6e8, npml=npml, nt=90, src_ix=3, src_iy=ny÷2,
+                             rx_iy=ny÷2+2, rx_ix_list=[3, nx÷2, nx-2])
+        c = FDTDConfig(base.nx, base.ny, base.dx, aspect*base.dy, base.dt, base.nt, base.cpml,
+                       base.source, base.rx_ix, base.rx_iy)
+        e = 4 .+ rand(rng, nx, ny); d = fill(2.0, nx, ny); t = fill(3e-10, nx, ny); s = fill(0.004, nx, ny)
+        w = create_source(c)
+        @test run_forward!(c, e, d, t, s, w) == GPRADFWI._run_forward!(c, e, d, t, s, w)
+        dc = GPRADFWI._forward_coefficients(c, e, d, t, s)
+        (s1, p1), (s2, p2) = GPRADFWI._wave_workspace(c), GPRADFWI._wave_workspace(c)
+        for n in 1:c.nt
+            GPRADFWI._wave_step!(s1, dc, p1, c, w[n], dc, GPRADFWI._COLUMNS)
+            GPRADFWI._wave_step!(s2, dc, p2, c, w[n], dc, GPRADFWI._ROWS)
+        end
+        @test all(f -> !(getproperty(s1, f) isa AbstractArray) || getproperty(s1, f) == getproperty(s2, f),
+                  propertynames(s1))
+    end
+    # Enzyme through the public (row) solver equals Enzyme through the column path.
+    c = create_config(nx=40, ny=36, dx=0.01, fc=6e8, npml=8, nt=150, src_ix=20, src_iy=18,
+                      rx_iy=20, rx_ix_list=[6, 20, 34])
+    w = create_source(c); d = fill(2.0, 40, 36); t = fill(3e-10, 40, 36); s = fill(0.004, 40, 36)
+    e0 = 4 .+ 0.3rand(rng, 40, 36)
+    obs = GPRADFWI._run_forward!(c, 4 .+ 0.3rand(rng, 40, 36), d, t, s, w)
+    rows_loss(e, c, d, t, s, w, obs) = 0.5sum(abs2, run_forward!(c, e, d, t, s, w) .- obs)
+    columns_loss(e, c, d, t, s, w, obs) = 0.5sum(abs2, GPRADFWI._run_forward!(c, e, d, t, s, w) .- obs)
+    g_rows, g_columns = zeros(40, 36), zeros(40, 36)
+    Enzyme.autodiff(Enzyme.Reverse, rows_loss, Enzyme.Active, Enzyme.Duplicated(copy(e0), g_rows),
+                    map(Enzyme.Const, (c, d, t, s, w, obs))...)
+    Enzyme.autodiff(Enzyme.Reverse, columns_loss, Enzyme.Active, Enzyme.Duplicated(copy(e0), g_columns),
+                    map(Enzyme.Const, (c, d, t, s, w, obs))...)
+    # Different reverse code may round differently: a few ulps of the largest entry.
+    @test maximum(abs, g_rows .- g_columns) <= 64eps() * maximum(abs, g_columns)
+end

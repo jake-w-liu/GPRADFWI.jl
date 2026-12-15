@@ -289,11 +289,12 @@ end
     return nothing
 end
 
-@inline function _multipole_step!(state, material, profiles, config, source_value, polarization)
+@inline function _multipole_step!(state, material, profiles, config, source_value, polarization,
+                                  layout=_COLUMNS)
     nx, ny, dx, dy, dt = config.nx, config.ny, config.dx, config.dy, config.dt
-    _update_H!(state.Hx, state.Hy, state.Ez, dt/(mu0*dx), dt/(mu0*dy), profiles, nx, ny, state)
+    _update_H!(state.Hx, state.Hy, state.Ez, dt/(mu0*dx), dt/(mu0*dy), profiles, nx, ny, state, layout)
     _update_E_debye!(state.Ez, state.Hx, state.Hy, state.Pz, material, profiles,
-                     dt, dx, dy, nx, ny, state, polarization)
+                     dt, dx, dy, nx, ny, state, polarization, layout)
     si, sj = config.source.ix, config.source.iy
     @inbounds begin
         delta_E = _source_increment(material.cb[si, sj], source_value, (dx, dy))

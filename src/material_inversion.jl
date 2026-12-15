@@ -19,8 +19,9 @@ EnzymeRules.@easy_rule(_receiver_residual(x::Float64,y::_InclusionSample), (1.0,
 @inline Base.:-(x::Float64, y::_InclusionSample) = _receiver_residual(x,y)
 
 # All five local coefficients vary when both relaxation parameters are active.
-@inline function _dispersive_step!(state, coefficients, profiles, config, sample, unused)
-    _wave_step!(state, coefficients, profiles, config, sample, coefficients)
+@inline function _dispersive_step!(state, coefficients, profiles, config, sample, unused,
+                                   layout=_COLUMNS)
+    _wave_step!(state, coefficients, profiles, config, sample, coefficients, layout)
 end
 
 function _debye_pullback(eps_inf, deps, tau, sigma, dt, bars)
