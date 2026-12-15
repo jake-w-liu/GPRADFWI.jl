@@ -65,6 +65,25 @@ end
     end
 end
 
+@testset "Physical weights of anisotropic 3D edges" begin
+    p = YeePoint3D(3,3,3,:Ez)
+    mask = falses(5,5,5); mask[3:4,3,3] .= true
+    perm = fill(4.,size(mask)); perm[4,3,3] = 5.
+    for (h,lambda) in (((1e160,1.,1.),1e160), ((1e-170,1.,1.),1e-170),
+                       ((1e160,1e-100,1e-100),1e300), ((1e-170,1e80,1e80),1e-300))
+        grid = YeeGrid3D(5,5,5; spacing=h)
+        # A single x edge, unit jump, zero data. Integrate the square
+        # exactly as face area divided by edge length.
+        Q = Rational{BigInt}
+        expected = Float64(Q(lambda)*Q(h[2])*Q(h[3])/Q(h[1]))
+        fit = run_fwi3d(grid,DebyeModel3D(perm,0.),[p],[p],[zeros(1)],[zeros(1,1)],mask;
+                        lambda,max_iter=0,verbose=false)
+        # Rounding of the three geometric factors, weight and norm.
+        @test only(fit.loss_history) ≈ expected rtol=6eps(Float64)
+        @test only(fit.grad_norm_history) ≈ hypot(2expected,2expected) rtol=6eps(Float64)
+    end
+end
+
 @testset "Finite large quadratic regularization weights" begin
     # A constant model and a zero residual have exactly zero objective and
     # derivative for every finite weight, also when twice the weight overflows.

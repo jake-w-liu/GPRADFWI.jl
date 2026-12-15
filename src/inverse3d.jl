@@ -1017,13 +1017,31 @@ function _r3_cfl_bounds!(lower,initial,grid,cells,stride)
 end
 
 function _r3_edges(grid,mask,cells)
+    h = grid.spacing
+    volume = prod(h)
+    weights = map(d -> volume/d^2,h)
+    normal(x) = floatmin(Float64) <= x < Inf
+    if normal(h[1]*h[2]) && normal(volume) && all(d -> normal(d^2),h) && all(normal,weights)
+        return _r3_edges_with_weights(mask,cells,weights)
+    end
+    # Face area divided by edge length. Keep the exponent separate until
+    # the regularization weight and the parameter difference are known.
+    scaled = ntuple(3) do i
+        a,ea = frexp(h[mod1(i+1,3)])
+        b,eb = frexp(h[mod1(i+2,3)])
+        d,ed = frexp(h[i])
+        (a*b/d,ea+eb-ed)
+    end
+    return _r3_edges_with_weights(mask,cells,scaled)
+end
+
+function _r3_edges_with_weights(mask,cells,weights)
     # _r3_mask_cells gives sorted linear indices. Each forward neighbor
     # is a fixed offset away, so three cursors can replace a grid-sized lookup.
     nx,ny,_ = size(mask)
     offsets = (1,nx,nx*ny)
-    weights = map(h -> prod(grid.spacing)/h^2, grid.spacing)
     cursor = ones(Int,3)
-    edges = Tuple{Int,Int,Float64}[]
+    edges = Tuple{Int,Int,eltype(weights)}[]
     sizehint!(edges,3length(cells))
     cart = CartesianIndices(mask)
     for (a,linear) in pairs(cells)
@@ -1048,7 +1066,7 @@ end
 # the normal range. The final penalty and derivative may still be finite.
 function _r3_scaled_edge(lambda,weight,difference)
     l,el = frexp(float(lambda))
-    w,ew = frexp(weight)
+    w,ew = weight isa Tuple ? weight : frexp(weight)
     d,ed = frexp(difference)
     return ldexp((l*w)*(d*d),el+ew+2ed), ldexp(l*w*d,el+ew+ed+1)
 end
@@ -1060,7 +1078,7 @@ function _r3_penalty!(gradient,x,edges,lambda,stride,offset)
         ka,kb=(a-1)*stride+offset,(b-1)*stride+offset
         difference=x[ka]-x[kb]
         iszero(difference) && continue
-        w=lambda*weight
+        w = weight isa Tuple ? 0.0 : lambda*weight
         square=difference^2
         if floatmin(Float64) <= w < Inf && floatmin(Float64) <= square < Inf
             value += w*square
