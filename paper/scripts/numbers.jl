@@ -998,6 +998,12 @@ from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreemen
     display_cost = ratio_display(over_forward(ad), over_forward(hand))
     define("numAdOverForward", display_cost.a); define("numHandOverForward", display_cost.b)
     define("numAdOverHand", display_cost.ratio)
+    # The caption of Table 3 puts the AD step at about twice the cost of the hand adjoint, and the
+    # response says that hand adjoints cost about two forward solves (3D: below).
+    1.5 <= over_forward(ad) / over_forward(hand) <= 2.6 ||
+        error("the AD step does not cost about twice the hand adjoint; revise the caption of Table 3")
+    1.5 <= over_forward(hand) <= 2.6 ||
+        error("the 2D hand adjoint does not cost about two forward solves; revise the response")
     # Section 2.3: the record holds three values per window cell and step; the window of the
     # primary problem is its 51 x 41 unknowns.
     ad.record_bytes == 3 * 8 * ad.parameters * ad.nt || error("the record is not three values per window cell and step")
@@ -1188,6 +1194,9 @@ from("numBlockModel", "numBlockBest", "numBlockBestMB", "numBlockBestOverForward
     define("numBlockBestOverForward", sig(over_forward(best), 2))
     define("numBlockReplay", count_text(best.replayed_steps))
     define("numBlockSweepOverForward", sig(over_forward(sweep), 2))
+    # Section 3.1: recomputing the earlier blocks adds about one forward solve to the single sweep.
+    0.5 <= over_forward(best) - over_forward(sweep) <= 1.6 ||
+        error("recomputing the earlier blocks does not add about one forward solve; revise Section 3.1")
     # The figure and Table 3 give the single sweep and the hand adjoint from different processes;
     # the caption bounds the difference of each.
     reference = loops_reference[]
@@ -1550,7 +1559,13 @@ from("numThreeDAdOverForward", "numThreeDHandOverForward", "numThreeDAdOverHand"
     hand_poles = timed(c["hand_adjoint_poles"])
     costs = ratio_display(over_forward(ad), over_forward(hand))
     define("numThreeDAdOverForward", costs.a); define("numThreeDHandOverForward", costs.b)
+    1.5 <= over_forward(hand) <= 2.6 ||
+        error("the 3D hand adjoint does not cost about two forward solves; revise the response")
     define("numThreeDAdOverHand", costs.ratio)
+    # The caption of Table 5: in 3D the AD gradient costs less than twice the hand adjoint, with two
+    # and with four properties (the extruded grid is checked below).
+    over_forward(ad) / over_forward(hand) < 2 && over_forward(poles) / over_forward(hand_poles) < 2 ||
+        error("the 3D AD gradient does not cost less than twice the hand adjoint; revise the caption of Table 5")
     define("numThreeDAgreement", power(max(ad.eps_gradient_relative_l2, ad.sigma_gradient_relative_l2, 1e-16)))
     # Section 4.1 and the response: the gradient with respect to all four properties costs within about
     # a tenth of that with respect to two (both numbers are given; 0.97 and 1.10 in two runs).
@@ -1647,6 +1662,8 @@ from("numRefSteps", "numRefRecordMB", "numRefBlock", "numRefMemoryGB", "numRefAd
     define("numRefSteps", count_text(ad.nt)); define("numRefRecordMB", sig(R / 1e6, 2))
     define("numRefBlock", count_text(ad.block_size)); define("numRefMemoryGB", gigabytes(ad.peak_memory_rise_bytes))
     minutes = ratio_display(ad.minimum_seconds / 60, hnd / 60)
+    ad.minimum_seconds / hnd < 2 ||
+        error("the AD gradient of the extruded grid does not cost less than twice the hand adjoint; revise the caption of Table 5")
     define("numRefAdMinutes", minutes.a); define("numRefHandMinutes", minutes.b)
     # Section 3.6 derives the ratio from the minutes that it quotes.
     define("numRefHand", gigabytes(hand.peak_memory_rise_bytes))
