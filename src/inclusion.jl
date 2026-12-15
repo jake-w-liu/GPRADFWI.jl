@@ -547,12 +547,23 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     # The closures below capture the final support and properties under names
     # assigned once, so that they are not boxed.
     final_support, final_material, final_lower = support, material, support_lower
+    # A constant reference drops out of a derivative. Center on the fitted
+    # trace when subtracting the host costs half the significand or a
+    # relative material perturbation would fall below one host ULP.
+    fitted = forward(model(support,material))
+    margin = max(sqrt(eps(Float64)), maximum(i -> (eps(Float64)/h)*abs(material[i])/pscale[i],active))
+    for (host,field) in zip(base,fitted), i in eachindex(host,field)
+        if abs(field[i]) <= margin*abs(host[i])
+            host[i] = field[i]
+        end
+    end
     reduced(z) = begin
         m = copy(final_material)
         m[active] = z
         weighted(forward(model(final_support,m)),base)
     end
-    _,J = TraceFit.trace_jacobian(reduced, material[active], pscale[active], final_lower[active], upper[active];h)
+    _,J = TraceFit.trace_jacobian(reduced, material[active], pscale[active], final_lower[active], upper[active];
+                                  h,prediction=weighted(fitted,base))
     singular_values = svdvals(J)
     tolerance = maximum(size(J))*eps(Float64)*first(singular_values)
     material_rank = count(>(tolerance),singular_values)

@@ -1,6 +1,31 @@
 using GPRADFWI, Test, LinearAlgebra
 import KernelAbstractions
 
+@testset "Inclusion Jacobian resolves a field much smaller than the host field" begin
+    cfg = create_config(nx=7,ny=7,npml=0,nt=1,dx=.01,fc=5e8,src_ix=4,src_iy=4,
+                        rx_ix_list=[4],rx_iy=4)
+    mask = falses(7,7); mask[4,4] = true
+    e = fill(2.,7,7); z = zero(e)
+    pulse = [1e-4]
+    for (target,scale) in ((2e7,4.),(1e15,1e15),(2e18,2e18))
+        image = copy(e); image[mask] .= target
+        y = run_forward!(cfg,image,z,z,z,pulse)
+        scales = (scale,4.,.3e-9,.005)
+        fit = fit_dispersive_inclusion([cfg],[y],[pulse],e,z,z,z,mask,image;
+            fixed_support=mask,fit_poles=false,scales,iterations=1,refinement_steps=0,sigma_profile=(.01,),
+            bounds=((1.,3e18),(.05,30.),(.05e-9,2e-9),(0.,.08)))
+        # The sole singular value is the norm of the two scaled derivatives
+        # of the first electric sample, proportional to 1/(ε + σ dt/(2 ε₀)).
+        expected = abs(only(y))*hypot(scales[1],cfg.dt*scales[4]/(2eps0))/target
+        @test fit.material_rank == 1
+        @test only(fit.eps_inf_est[mask]) == fit.material[1]
+        @test only(fit.sigma_est[mask]) == fit.material[4]
+        # Truncation and rounding of the two nearly equal field samples.
+        step = 2e-4*scale/target
+        @test only(fit.singular_values) ≈ expected rtol=2step^2+8eps(Float64)/step
+    end
+end
+
 @testset "Nonempty contrast classes seed the inclusion" begin
     host = fill(4.,11,11)
     mask = falses(size(host))
