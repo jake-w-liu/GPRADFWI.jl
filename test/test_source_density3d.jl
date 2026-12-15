@@ -1,5 +1,24 @@
 using GPRADFWI, Test
 
+@testset "Tiny 3D source with a non-binary receiver datum" begin
+    p = YeePoint3D(2,2,2,:Ey)
+    h, w = 1e100, 1e-30
+    grid = YeeGrid3D(4,4,4; spacing=h)
+    model = DebyeModel3D(2.,0.)
+    mask = falses(size(grid))
+    mask[2,2,2] = true
+    obs = fill(1//3,1,1)
+    result = ad_gradient3d(grid,model,p,[p],[w],obs;mask)
+    # First step, initially at rest. Use the exact observation and form the
+    # source density in high precision. Allow rounding in the scaled pullback.
+    E = -BigFloat(grid.dt)*w/(2*BigFloat(eps0)*BigFloat(h)^3)
+    residual = E - 1//3
+    ge = -residual*E/2
+    @test result.misfit ≈ Float64(residual^2/2) rtol=4eps()
+    @test only(result.gradient.eps_inf) ≈ Float64(ge) rtol=64eps()
+    @test only(result.gradient.sigma) ≈ Float64(ge*grid.dt/(2*BigFloat(eps0))) rtol=64eps()
+end
+
 @testset "A weak tail uses the warmed 3D sweep" begin
     function current(nt)
         t = collect(0:nt-1)

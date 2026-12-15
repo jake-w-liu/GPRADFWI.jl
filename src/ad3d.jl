@@ -266,7 +266,11 @@ function _ad3_seed_shift(ctx,current::_Yee3Current{Float64},samples)
     peak = maximum(x -> iszero(x.factor) ? abs(x.value) : 0.,current)
     peak < 0x1p-400 || return 0
     gain = max(0,exponent(maximum(abs,ctx.dc.cb)))
-    data = maximum(abs,samples)
+    # Wide observations retain the original real sample until subtraction.
+    # Use the receiver conversion only to estimate the seed magnitude.
+    data = eltype(samples) === _R3WideSample ?
+           maximum(y -> abs(_r3_residual(0.,y)),samples) : maximum(abs,samples)
+    isfinite(data) || throw(DomainError(data,"receiver scale exceeds Float64 range"))
     # Allow for the input data and the source field in the seed. Leave
     # 64 exponent bits of headroom for sums, the square and the transpose.
     field = gain + exponent(max(peak,floatmin(Float64))) + 1
