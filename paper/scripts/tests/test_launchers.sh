@@ -10,7 +10,7 @@ tmp_parent="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
 root="$(mktemp -d "$tmp_parent/gpr-launchers.XXXXXX")"
 [[ "$(dirname "$(cd "$root" && pwd -P)")" == "$tmp_parent" ]] || exit 2
 trap 'rm -rf "$root"' EXIT
-unset GPR_SMOKE
+unset GPR_SMOKE GPR_BENCH_REPEATS
 export GPR_DATA="$root"
 mkdir -p "$root/logs" "$root/bench"
 case "${1:-}" in
@@ -41,6 +41,8 @@ case "${1:-}" in
 #!/bin/bash
 set -euo pipefail
 [[ $3 == --threads=1,1 && $5 == */benchmark_ad3d.jl && $7 == extruded ]]
+# Five timed calls by default; an explicit count takes precedence.
+[[ ${GPR_BENCH_REPEATS:-} == "${expect_repeats:-5}" ]] || exit 98
 case "$outcome" in
     fail) exit 17 ;;
     interrupted) head -n 2 "$fixture" >"$6"; exit 17 ;;
@@ -81,6 +83,9 @@ SH
             outcome=fresh bash "$here/run_benchmarks.sh" ad3d extruded
             [[ $(grep -c '^extruded,.*,3,4096$' "$root/bench/ad3d.csv") == 3 ]]
             [[ $(<"$root/logs/bench_ad3d.exit") == 0 ]]
+            # The README's comparison with the earlier package sets its own counts.
+            GPR_BENCH_REPEATS=1 expect_repeats=1 outcome=fresh bash "$here/run_benchmarks.sh" ad3d extruded
+            if GPR_BENCH_REPEATS=3 outcome=fresh bash "$here/run_benchmarks.sh" ad3d extruded; then exit 1; fi
             exit 0
         fi
         bash "$here/run_benchmarks.sh" ad3d

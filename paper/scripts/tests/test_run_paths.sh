@@ -20,7 +20,7 @@ esac
 case "$5" in
     */exp_window_cost.jl)
         [[ ! -e "output/logs/bench_window.exit" ]] || exit 19
-        [[ "${GPR_BENCH_CPU:-}" == 10 && "$GPR_BENCH_REPS" == 7 ]]
+        [[ "${GPR_BENCH_CPU:-}" == 10 && "$GPR_BENCH_REPS" == 21 ]]
         echo window >"$GPR_DATA/bench/window_cost_primary.csv" ;;
     */exp_joint.jl)
         [[ "$6" == true_model_sigma ]]

@@ -95,12 +95,13 @@ run_stage() {
     record)    julia_run "$here/exp_enzyme_record.jl" ;;
     small|extruded_short)
                julia_run "$scripts/benchmark_ad3d.jl" "$out/ad3d_$stage.csv" "$stage" ;;
-    # Five timed calls per row on the grid of the 3D inversion, as in the tables of the
-    # manuscript; the extruded grid takes single runs whatever the count.
+    # Five timed calls per row on the grid of the 3D inversion by default, as in the tables of
+    # the manuscript; an explicit GPR_BENCH_REPEATS (as in the README's comparison with the
+    # earlier package) takes precedence. The extruded grid takes single runs whatever the count.
     cylinder|cylinder_blocks|extruded|cylinder_together)
                local part="$out/ad3d_$stage.csv"
                rm -f -- "$part" || return 1
-               GPR_BENCH_REPEATS=5 julia_run "$scripts/benchmark_ad3d.jl" "$part" "$stage" || return $?
+               GPR_BENCH_REPEATS="${GPR_BENCH_REPEATS:-5}" julia_run "$scripts/benchmark_ad3d.jl" "$part" "$stage" || return $?
                [[ -s $part ]] && read_ad3d "$part" >/dev/null ;;
     *)         echo "unknown stage $stage"; return 1 ;;
   esac
