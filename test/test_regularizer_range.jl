@@ -119,6 +119,28 @@ end
     end
 end
 
+@testset "Subnormal damping in an accepted update" begin
+    cells = [(3,3),(4,3),(3,4),(4,4)]
+    configs = [create_config(nx=6,ny=6,dx=.01,fc=400e6,npml=1,nt=1,
+                    src_ix=i,src_iy=j,rx_ix_list=[i],rx_iy=j) for (i,j) in cells]
+    e = fill(2.,6,6)
+    z = zero(e)
+    mask = falses(6,6)
+    mask[3:4,3:4] .= true
+    # Four accepted displacements of 1/4 give a squared norm of 1/4.
+    # Each separate weighted square rounds to zero, even at half an ulp.
+    unit = nextfloat(0.)
+    for kind in (:eps_inf,:sigma,:both)
+        fit = run_fwi_multisource(configs,[zeros(1,1) for _ in cells],[[1.] for _ in cells],
+            e,z,z,z,mask;gradient_backend=:adjoint,param_type=kind,upper_bound=2.25,
+            upper_bound_sigma=.25,lambda_damp=4unit,lambda_damp_sigma=8unit,max_iter=1,verbose=false)
+        @test fit.eps_inf_est[mask] == fill(kind === :sigma ? 2. : 2.25,4)
+        @test fit.sigma_est[mask] == fill(kind === :eps_inf ? 0. : .25,4)
+        @test fit.loss_reg_eps_history == [0.,kind === :sigma ? 0. : unit]
+        @test fit.loss_reg_sigma_history == [0.,kind === :eps_inf ? 0. : 2unit]
+    end
+end
+
 @testset "Finite large quadratic regularization weights" begin
     # A constant model and a zero residual have exactly zero objective and
     # derivative for every finite weight, also when twice the weight overflows.

@@ -356,6 +356,28 @@ end
     return floatmin(Float64) <= square < Inf ? weight * square : (weight * difference) * difference
 end
 
+# Retain the ordinary per-coordinate order, including any smoothness term.
+# Near underflow a whole update can be visible even when each term rounds to zero.
+function _add_damping(initial, weight, x, x0, stride, offset)
+    iszero(weight) && return initial
+    indices = offset:stride:length(x)
+    value = initial
+    varied = false
+    for k in indices
+        difference = x[k] - x0[k]
+        iszero(difference) && continue
+        varied = true
+        value += _damping(weight, difference)
+    end
+    if varied && value < length(indices) * floatmin(Float64)
+        return setprecision(BigFloat, max(128, precision(BigFloat))) do
+            norm2 = sum(k -> (BigFloat(x[k]) - BigFloat(x0[k]))^2, indices)
+            Float64(initial + weight * norm2)
+        end
+    end
+    return value
+end
+
 """
     run_fwi(config, obs_data, src_waveform, eps_inf_init, deps_map, tau_map,
             sigma_init, param_mask; max_iter=30, param_type=:eps_inf,
@@ -842,21 +864,12 @@ function run_fwi_multisource(input_configs::Vector{FDTDConfig},
             loss_reg_sigma += _weighted_penalty(lam_sig, x, idx_map, param_mask;
                                                          stride=param_stride, param_idx=2)
         end
-        # Norm damping: penalize deviations from initial model
-        if lam_d > 0 || lam_d_sig > 0
-            for k in 1:length(x)
-                if param_type == :both
-                    if k % 2 == 1
-                        loss_reg_eps += _damping(lam_d, x[k] - x0[k])
-                    else
-                        loss_reg_sigma += _damping(lam_d_sig, x[k] - x0[k])
-                    end
-                elseif param_type == :sigma
-                    loss_reg_sigma += _damping(lam_d_sig, x[k] - x0[k])
-                else
-                    loss_reg_eps += _damping(lam_d, x[k] - x0[k])
-                end
-            end
+        # Norm damping toward the initial value of each active property.
+        if param_type !== :sigma && lam_d > 0
+            loss_reg_eps = _add_damping(loss_reg_eps, lam_d, x, x0, param_stride, 1)
+        end
+        if param_type !== :eps_inf && lam_d_sig > 0
+            loss_reg_sigma = _add_damping(loss_reg_sigma, lam_d_sig, x, x0, param_stride, param_stride)
         end
 
         total = loss_data + loss_reg_eps + loss_reg_sigma
