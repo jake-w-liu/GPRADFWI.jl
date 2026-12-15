@@ -302,7 +302,7 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
     _flush_subnormals() do
         for s in 1:nsegments-1
             for n in (s-1)*per*span+1:s*per*span
-                _yee3_native_step!(state,amp,pol,ctx.profiles,ctx.g,src,current[n])
+                _yee3_fast_step!(state,amp,pol,ctx.profiles,ctx.g,src,current[n])
             end
             per == 1 && s == nsegments-1 || _ad3_save!(boundaries,s,state)
         end
@@ -335,7 +335,7 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
         _flush_subnormals() do
             for b in head:tail-1
                 for n in (b-1)*span+1:b*span
-                    _yee3_native_step!(state,amp,pol,ctx.profiles,ctx.g,src,current[n])
+                    _yee3_fast_step!(state,amp,pol,ctx.profiles,ctx.g,src,current[n])
                 end
                 b < tail-1 && _ad3_save!(boundaries,nsegments+b-head,state)
             end

@@ -341,3 +341,38 @@ end
     end
 end
 end
+
+@testset "The forward solver's plane-by-plane 3D step gives the native step's bits" begin
+    # Enzyme differentiates `_yee3_native_step!` (component by component over
+    # the grid); the forward solver advances the three components plane by
+    # plane with vectorizable tiles. Both must give the same state.
+    rng = MersenneTwister(5)
+    g = YeeGrid3D(30, 26, 22; spacing=(0.01, 0.012, 0.009), npml=(5, 4, 3))
+    layered = fill(4.0, size(g)); layered[:, :, 12:end] .= 6.0
+    for (model, point) in ((DebyeModel3D(4 .+ rand(rng, size(g)...), 0.004; strengths=(2.0, 0.5),
+                                         relaxation_times=(3e-10, 2e-9)), YeePoint3D(15, 13, 11, :Ey)),
+                           (DebyeModel3D(layered, 0.005; strengths=(4.0,), relaxation_times=(3e-10,)),
+                            YeePoint3D(15, 13, 6, :Ex)),
+                           (DebyeModel3D(4 .+ rand(rng, size(g)...), 0.0), YeePoint3D(3, 3, 3, :Ez)))
+        ctx = GPRADFWI._yee3_prepare(g, model, nothing, Float64; compact=true)
+        a = GPRADFWI._yee3_state(nothing, ctx.g, length(model.strengths), Float64)
+        b = GPRADFWI._yee3_state(nothing, ctx.g, length(model.strengths), Float64)
+        src = GPRADFWI._yee3_point(g, point; source=true)
+        wave = sin.(0.3 .* (1:60)) .* exp.(-((1:60) .- 20) .^ 2 ./ 50)
+        density = GPRADFWI._yee3_density(wave, prod(g.spacing), Float64)
+        for n in eachindex(density)
+            GPRADFWI._flush_subnormals(() -> GPRADFWI._yee3_native_step!(a, ctx.dc, ctx.dc, ctx.profiles, ctx.g, src, density[n]))
+            GPRADFWI._flush_subnormals(() -> GPRADFWI._yee3_fast_step!(b, ctx.dc, ctx.dc, ctx.profiles, ctx.g, src, density[n]))
+        end
+        same = true
+        for f in propertynames(a)
+            x, y = getproperty(a, f), getproperty(b, f)
+            if x isa AbstractArray
+                same &= x == y
+            elseif x isa Tuple
+                same &= all(((u, v),) -> !(u isa AbstractArray) || u == v, zip(x, y))
+            end
+        end
+        @test same
+    end
+end

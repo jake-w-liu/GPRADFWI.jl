@@ -685,6 +685,17 @@ _has_jump(ex) = ex isa Expr && (ex.head in (:break,:continue) || any(_has_jump,e
 # A block runs once per value of its index, before the levels inside it. The
 # bounds are still read and tested once before the whole nest.
 macro _counted_lines(levels, loop)
+    return _counted_lines_expr(levels, loop, false)
+end
+# `@_counted_lines ivdep (blocks) for ... end` also marks the innermost level as
+# free of dependences between iterations, so that its short lines vectorize.
+# Use it only where no iteration writes what another reads, and never in code
+# that Enzyme differentiates: the reverse of a difference writes to neighbours.
+macro _counted_lines(mode, levels, loop)
+    mode in (:plain,:ivdep) || throw(ArgumentError("@_counted_lines mode must be plain or ivdep"))
+    return _counted_lines_expr(levels, loop, mode === :ivdep)
+end
+function _counted_lines_expr(levels, loop, ivdep::Bool)
     Meta.isexpr(loop,:for) || throw(ArgumentError("@_counted_lines expects a for loop"))
     specs = Meta.isexpr(loop.args[1],:block) ? loop.args[1].args : Any[loop.args[1]]
     pre = Meta.isexpr(levels,:tuple) ? levels.args : Any[levels]
@@ -697,6 +708,9 @@ macro _counted_lines(levels, loop)
         push!(bounds.args,:(($lo,$hi) = (first($range::AbstractUnitRange{Int}),last($range))))
         nonempty = :($lo <= $hi && $nonempty)
         head = level < length(specs) ? pre[level] : nothing
+        info = ivdep && level == length(specs) ?
+            Expr(:loopinfo,Symbol("julia.simdloop"),Symbol("julia.ivdep"),(Symbol("llvm.loop.unroll.disable"),)) :
+            Expr(:loopinfo,(Symbol("llvm.loop.unroll.disable"),))
         nest = quote
             $index = $lo
             while true
@@ -704,38 +718,43 @@ macro _counted_lines(levels, loop)
                 $nest
                 $index == $hi && break
                 $index += 1
-                $(Expr(:loopinfo,(Symbol("llvm.loop.unroll.disable"),)))
+                $info
             end
         end
     end
     return esc(Expr(:block,bounds,:($nonempty && $nest),nothing))
 end
 
-function _yee3_htile!(H,EB,EA,mema,memb,pa,pb,invha,invhb,dtmu,::Val{C},
-                      ri,rj,rk,offa,offb) where C
-    A,B = mod1(C+1,3),mod1(C+2,3)
-    # An absent strip gives an empty region. Returning here keeps empty inner
-    # loops out of the reverse pass.
-    (isempty(ri) || isempty(rj) || isempty(rk)) && return nothing
-    @inbounds @_counted_lines (begin
-        lak = A==3 ? _yee3_line(mema,pa,k) : nothing
-        lbk = B==3 ? _yee3_line(memb,pb,k) : nothing
-    end, begin
-        laj = A==2 ? _yee3_line(mema,pa,j) : lak
-        lbj = B==2 ? _yee3_line(memb,pb,j) : lbk
-    end) for k in rk, j in rj, i in ri
-        la = A==1 ? _yee3_line(mema,pa,i) : laj
-        lb = B==1 ? _yee3_line(memb,pb,i) : lbj
-        da = EB[i+(A==1),j+(A==2),k+(A==3)] - EB[i,j,k]
-        db = EA[i+(B==1),j+(B==2),k+(B==3)] - EA[i,j,k]
-        wa = _yee3_tile_stretch(mema,la,invha,da,A==1 ? i-offa : i,A==2 ? j-offa : j,A==3 ? k-offa : k)
-        wb = _yee3_tile_stretch(memb,lb,invhb,db,B==1 ? i-offb : i,B==2 ? j-offb : j,B==3 ? k-offb : k)
-        H[i,j,k] -= dtmu*(wa-wb)
+# The `_simd` tiles let the short lines of the CPML strips vectorize. No tile
+# iteration writes what another reads, but Enzyme differentiates the plain tiles
+# (through `_ad3_block!`), so only the forward solver uses the `_simd` ones.
+for (name,mode) in ((:_yee3_htile!,:plain),(:_yee3_htile_simd!,:ivdep))
+    @eval function $name(H,EB,EA,mema,memb,pa,pb,invha,invhb,dtmu,::Val{C},
+                          ri,rj,rk,offa,offb) where C
+        A,B = mod1(C+1,3),mod1(C+2,3)
+        # An absent strip gives an empty region. Returning here keeps empty inner
+        # loops out of the reverse pass.
+        (isempty(ri) || isempty(rj) || isempty(rk)) && return nothing
+        @inbounds @_counted_lines $mode (begin
+            lak = A==3 ? _yee3_line(mema,pa,k) : nothing
+            lbk = B==3 ? _yee3_line(memb,pb,k) : nothing
+        end, begin
+            laj = A==2 ? _yee3_line(mema,pa,j) : lak
+            lbj = B==2 ? _yee3_line(memb,pb,j) : lbk
+        end) for k in rk, j in rj, i in ri
+            la = A==1 ? _yee3_line(mema,pa,i) : laj
+            lb = B==1 ? _yee3_line(memb,pb,i) : lbj
+            da = EB[i+(A==1),j+(A==2),k+(A==3)] - EB[i,j,k]
+            db = EA[i+(B==1),j+(B==2),k+(B==3)] - EA[i,j,k]
+            wa = _yee3_tile_stretch(mema,la,invha,da,A==1 ? i-offa : i,A==2 ? j-offa : j,A==3 ? k-offa : k)
+            wb = _yee3_tile_stretch(memb,lb,invhb,db,B==1 ? i-offb : i,B==2 ? j-offb : j,B==3 ? k-offb : k)
+            H[i,j,k] -= dtmu*(wa-wb)
+        end
+        return nothing
     end
-    return nothing
 end
 
-function _yee3_hsweep!(s,profiles,g,v::Val{C},planes) where C
+function _yee3_hsweep!(s,profiles,g,v::Val{C},planes,tile::F=_yee3_htile!) where {C,F}
     A,B = mod1(C+1,3),mod1(C+2,3)
     n,p = g.n,g.p
     H,EB,EA = s.H[C],s.E[B],s.E[A]
@@ -747,15 +766,15 @@ function _yee3_hsweep!(s,profiles,g,v::Val{C},planes) where C
     a1,a2,a3 = 1:p[A],(p[A]+1):(n[A]-p[A]-1),(n[A]-p[A]):(n[A]-1)
     b1,b2,b3 = 1:p[B],(p[B]+1):(n[B]-p[B]-1),(n[B]-p[B]):(n[B]-1)
     oa,ob = n[A]-2p[A]-1,n[B]-2p[B]-1
-    _yee3_htile!(H,EB,EA,ma,mb,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a1,b1,rc,planes)...,0,0)
-    _yee3_htile!(H,EB,EA,nothing,mb,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a2,b1,rc,planes)...,0,0)
-    _yee3_htile!(H,EB,EA,ma,mb,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a3,b1,rc,planes)...,oa,0)
-    _yee3_htile!(H,EB,EA,ma,nothing,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a1,b2,rc,planes)...,0,0)
-    _yee3_htile!(H,EB,EA,nothing,nothing,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a2,b2,rc,planes)...,0,0)
-    _yee3_htile!(H,EB,EA,ma,nothing,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a3,b2,rc,planes)...,oa,0)
-    _yee3_htile!(H,EB,EA,ma,mb,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a1,b3,rc,planes)...,0,ob)
-    _yee3_htile!(H,EB,EA,nothing,mb,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a2,b3,rc,planes)...,0,ob)
-    _yee3_htile!(H,EB,EA,ma,mb,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a3,b3,rc,planes)...,oa,ob)
+    tile(H,EB,EA,ma,mb,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a1,b1,rc,planes)...,0,0)
+    tile(H,EB,EA,nothing,mb,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a2,b1,rc,planes)...,0,0)
+    tile(H,EB,EA,ma,mb,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a3,b1,rc,planes)...,oa,0)
+    tile(H,EB,EA,ma,nothing,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a1,b2,rc,planes)...,0,0)
+    tile(H,EB,EA,nothing,nothing,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a2,b2,rc,planes)...,0,0)
+    tile(H,EB,EA,ma,nothing,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a3,b2,rc,planes)...,oa,0)
+    tile(H,EB,EA,ma,mb,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a1,b3,rc,planes)...,0,ob)
+    tile(H,EB,EA,nothing,mb,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a2,b3,rc,planes)...,0,ob)
+    tile(H,EB,EA,ma,mb,pa,pb,ha,hb,dtmu,v,_yee3_tile_ranges(v,a3,b3,rc,planes)...,oa,ob)
     return nothing
 end
 
@@ -775,36 +794,38 @@ end
     return Expr(:block,Expr(:meta,:inline),:(@inbounds $(Expr(:block,body...))),:(return nothing))
 end
 
-function _yee3_etile!(E,Q,HB,HA,mema,memb,pa,pb,invha,invhb,amp,pol,::Val{C},np::Val,
-                      ri,rj,rk,offa,offb) where C
-    A,B = mod1(C+1,3),mod1(C+2,3)
-    ca,cb,cp = amp.ca,amp.cb,amp.cp
-    c1,c0,c2 = pol.c1,pol.c0,pol.c2
-    (isempty(ri) || isempty(rj) || isempty(rk)) && return nothing
-    @inbounds @_counted_lines (begin
-        lak = A==3 ? _yee3_line(mema,pa,k) : nothing
-        lbk = B==3 ? _yee3_line(memb,pb,k) : nothing
-    end, begin
-        laj = A==2 ? _yee3_line(mema,pa,j) : lak
-        lbj = B==2 ? _yee3_line(memb,pb,j) : lbk
-    end) for k in rk, j in rj, i in ri
-        la = A==1 ? _yee3_line(mema,pa,i) : laj
-        lb = B==1 ? _yee3_line(memb,pb,i) : lbj
-        da = HB[i,j,k] - HB[i-(A==1),j-(A==2),k-(A==3)]
-        db = HA[i,j,k] - HA[i-(B==1),j-(B==2),k-(B==3)]
-        wa = _yee3_tile_stretch(mema,la,invha,da,A==1 ? i-offa : i,A==2 ? j-offa : j,A==3 ? k-offa : k)
-        wb = _yee3_tile_stretch(memb,lb,invhb,db,B==1 ? i-offb : i,B==2 ? j-offb : j,B==3 ? k-offb : k)
-        forcing = wa-wb
-        m = _yee3_material_index(amp,i,j,k)
-        old = E[i,j,k]
-        new = _yee3_feedback(_yee3_coeff(ca,m)*old + _yee3_coeff(cb,m)*forcing,cp,Q,m,i,j,k,np)
-        E[i,j,k] = new
-        _yee3_relax!(Q,c1,c0,c2,old,new,m,i,j,k,np)
+for (name,mode) in ((:_yee3_etile!,:plain),(:_yee3_etile_simd!,:ivdep))
+    @eval function $name(E,Q,HB,HA,mema,memb,pa,pb,invha,invhb,amp,pol,::Val{C},np::Val,
+                          ri,rj,rk,offa,offb) where C
+        A,B = mod1(C+1,3),mod1(C+2,3)
+        ca,cb,cp = amp.ca,amp.cb,amp.cp
+        c1,c0,c2 = pol.c1,pol.c0,pol.c2
+        (isempty(ri) || isempty(rj) || isempty(rk)) && return nothing
+        @inbounds @_counted_lines $mode (begin
+            lak = A==3 ? _yee3_line(mema,pa,k) : nothing
+            lbk = B==3 ? _yee3_line(memb,pb,k) : nothing
+        end, begin
+            laj = A==2 ? _yee3_line(mema,pa,j) : lak
+            lbj = B==2 ? _yee3_line(memb,pb,j) : lbk
+        end) for k in rk, j in rj, i in ri
+            la = A==1 ? _yee3_line(mema,pa,i) : laj
+            lb = B==1 ? _yee3_line(memb,pb,i) : lbj
+            da = HB[i,j,k] - HB[i-(A==1),j-(A==2),k-(A==3)]
+            db = HA[i,j,k] - HA[i-(B==1),j-(B==2),k-(B==3)]
+            wa = _yee3_tile_stretch(mema,la,invha,da,A==1 ? i-offa : i,A==2 ? j-offa : j,A==3 ? k-offa : k)
+            wb = _yee3_tile_stretch(memb,lb,invhb,db,B==1 ? i-offb : i,B==2 ? j-offb : j,B==3 ? k-offb : k)
+            forcing = wa-wb
+            m = _yee3_material_index(amp,i,j,k)
+            old = E[i,j,k]
+            new = _yee3_feedback(_yee3_coeff(ca,m)*old + _yee3_coeff(cb,m)*forcing,cp,Q,m,i,j,k,np)
+            E[i,j,k] = new
+            _yee3_relax!(Q,c1,c0,c2,old,new,m,i,j,k,np)
+        end
+        return nothing
     end
-    return nothing
 end
 
-function _yee3_esweep!(s,amp,pol,profiles,g,v::Val{C},planes) where C
+function _yee3_esweep!(s,amp,pol,profiles,g,v::Val{C},planes,tile::F=_yee3_etile!) where {C,F}
     A,B = mod1(C+1,3),mod1(C+2,3)
     n,p,np = g.n,g.p,g.poles
     E,Q,HB,HA = s.E[C],s.Q[C],s.H[B],s.H[A]
@@ -816,15 +837,15 @@ function _yee3_esweep!(s,amp,pol,profiles,g,v::Val{C},planes) where C
     a1,a2,a3 = 2:p[A],max(2,p[A]+1):min(n[A]-1,n[A]-p[A]),(n[A]-p[A]+1):(n[A]-1)
     b1,b2,b3 = 2:p[B],max(2,p[B]+1):min(n[B]-1,n[B]-p[B]),(n[B]-p[B]+1):(n[B]-1)
     oa,ob = n[A]-2p[A],n[B]-2p[B]
-    _yee3_etile!(E,Q,HB,HA,ma,mb,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a1,b1,rc,planes)...,0,0)
-    _yee3_etile!(E,Q,HB,HA,nothing,mb,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a2,b1,rc,planes)...,0,0)
-    _yee3_etile!(E,Q,HB,HA,ma,mb,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a3,b1,rc,planes)...,oa,0)
-    _yee3_etile!(E,Q,HB,HA,ma,nothing,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a1,b2,rc,planes)...,0,0)
-    _yee3_etile!(E,Q,HB,HA,nothing,nothing,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a2,b2,rc,planes)...,0,0)
-    _yee3_etile!(E,Q,HB,HA,ma,nothing,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a3,b2,rc,planes)...,oa,0)
-    _yee3_etile!(E,Q,HB,HA,ma,mb,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a1,b3,rc,planes)...,0,ob)
-    _yee3_etile!(E,Q,HB,HA,nothing,mb,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a2,b3,rc,planes)...,0,ob)
-    _yee3_etile!(E,Q,HB,HA,ma,mb,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a3,b3,rc,planes)...,oa,ob)
+    tile(E,Q,HB,HA,ma,mb,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a1,b1,rc,planes)...,0,0)
+    tile(E,Q,HB,HA,nothing,mb,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a2,b1,rc,planes)...,0,0)
+    tile(E,Q,HB,HA,ma,mb,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a3,b1,rc,planes)...,oa,0)
+    tile(E,Q,HB,HA,ma,nothing,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a1,b2,rc,planes)...,0,0)
+    tile(E,Q,HB,HA,nothing,nothing,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a2,b2,rc,planes)...,0,0)
+    tile(E,Q,HB,HA,ma,nothing,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a3,b2,rc,planes)...,oa,0)
+    tile(E,Q,HB,HA,ma,mb,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a1,b3,rc,planes)...,0,ob)
+    tile(E,Q,HB,HA,nothing,mb,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a2,b3,rc,planes)...,0,ob)
+    tile(E,Q,HB,HA,ma,mb,pa,pb,ha,hb,amp,pol,v,np,_yee3_tile_ranges(v,a3,b3,rc,planes)...,oa,ob)
     return nothing
 end
 
@@ -839,6 +860,31 @@ end
     _yee3_esweep!(s,amp,pol,profiles,g,Val(1),planes)
     _yee3_esweep!(s,amp,pol,profiles,g,Val(2),planes)
     _yee3_esweep!(s,amp,pol,profiles,g,Val(3),planes)
+    return nothing
+end
+
+# The forward solver advances all three components one z plane at a time, so
+# that a plane of the fields, memories and coefficients is still in cache for
+# the next component, with the vectorizable tiles. The updates of one phase
+# are independent of each other (as in the threaded step), so the bits equal
+# those of `_yee3_native_step!`, which Enzyme differentiates.
+@inline function _yee3_fast_hphase!(s,profiles,g,planes)
+    for k in planes
+        plane = k:k
+        _yee3_hsweep!(s,profiles,g,Val(1),plane,_yee3_htile_simd!)
+        _yee3_hsweep!(s,profiles,g,Val(2),plane,_yee3_htile_simd!)
+        _yee3_hsweep!(s,profiles,g,Val(3),plane,_yee3_htile_simd!)
+    end
+    return nothing
+end
+
+@inline function _yee3_fast_ephase!(s,amp,pol,profiles,g,planes)
+    for k in planes
+        plane = k:k
+        _yee3_esweep!(s,amp,pol,profiles,g,Val(1),plane,_yee3_etile_simd!)
+        _yee3_esweep!(s,amp,pol,profiles,g,Val(2),plane,_yee3_etile_simd!)
+        _yee3_esweep!(s,amp,pol,profiles,g,Val(3),plane,_yee3_etile_simd!)
+    end
     return nothing
 end
 
@@ -932,6 +978,16 @@ end
 _yee3_native_step!(s,dc,profiles,g,source,amplitude) =
     _yee3_native_step!(s,dc,dc,profiles,g,source,amplitude)
 
+# The step of the forward solver, with the bits of `_yee3_native_step!`.
+function _yee3_fast_step!(s,amp,pol,profiles,g,source,amplitude)
+    planes = 1:g.n[3]
+    _yee3_fast_hphase!(s,profiles,g,planes)
+    held = _yee3_hold_source(s,g,source)
+    _yee3_fast_ephase!(s,amp,pol,profiles,g,planes)
+    _yee3_drive_source!(s,amp,pol,profiles,g,source,amplitude,held)
+    return nothing
+end
+
 @inline _yee3_plane_chunk(t,tasks,nz) = (((t-1)*nz)÷tasks+1):((t*nz)÷tasks)
 
 function _yee3_threaded_step!(s,dc,profiles,g,source,amplitude)
@@ -940,11 +996,11 @@ function _yee3_threaded_step!(s,dc,profiles,g,source,amplitude)
     # Each task owns complete z planes. A sweep writes only its own planes.
     # The subnormal mode belongs to the thread, so every task sets it.
     Threads.@threads :dynamic for t in 1:tasks
-        _flush_subnormals(() -> _yee3_hsweeps!(s,profiles,g,_yee3_plane_chunk(t,tasks,nz)))
+        _flush_subnormals(() -> _yee3_fast_hphase!(s,profiles,g,_yee3_plane_chunk(t,tasks,nz)))
     end
     held = _yee3_hold_source(s,g,source)
     Threads.@threads :dynamic for t in 1:tasks
-        _flush_subnormals(() -> _yee3_esweeps!(s,dc,dc,profiles,g,_yee3_plane_chunk(t,tasks,nz)))
+        _flush_subnormals(() -> _yee3_fast_ephase!(s,dc,dc,profiles,g,_yee3_plane_chunk(t,tasks,nz)))
     end
     # As in the serial step, so that both give the same bits.
     _flush_subnormals(() -> _yee3_drive_source!(s,dc,dc,profiles,g,source,amplitude,held))
@@ -960,7 +1016,7 @@ function _yee3_step!(ctx,s,source,amplitude,rec=nothing,n=0;tape=nothing)
         if ctx.threaded
             _yee3_threaded_step!(s,ctx.dc,ctx.profiles,ctx.g,source,amplitude)
         else
-            _flush_subnormals(() -> _yee3_native_step!(s,ctx.dc,ctx.profiles,ctx.g,source,amplitude))
+            _flush_subnormals(() -> _yee3_fast_step!(s,ctx.dc,ctx.dc,ctx.profiles,ctx.g,source,amplitude))
         end
         if !isnothing(rec)
             @inbounds for r in eachindex(rec.points)
