@@ -54,6 +54,7 @@ function _yee3_map(x::AbstractArray{T,3}) where T
     T <: Real || all(v -> v isa Real, x) || throw(ArgumentError("material maps require real values"))
     return Array{Float64,3}(x)
 end
+_yee3_map(x::AbstractArray) = throw(DimensionMismatch("a 3D material map has three dimensions, not $(ndims(x))"))
 # Rank determines whether the input is a list, a voxel map or a stack of maps.
 # A wider element type must never turn every voxel into a separate pole.
 _yee3_list(x::Real) = (x,)

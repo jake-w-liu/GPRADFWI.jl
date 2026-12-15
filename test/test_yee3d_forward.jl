@@ -37,6 +37,9 @@ end
     @test (graded.reflection,graded.kappa_max,graded.alpha_max)==(1e-9,2.5,.03)
     @test_throws ArgumentError YeePoint3D(1,2,3,:Hx2)
     @test_throws DimensionMismatch DebyeModel3D(1.,0.;strengths=(1.,2.),relaxation_times=(1.,))
+    # A 2D map, or a pole list of 2D maps, is rejected as a dimension error.
+    @test_throws DimensionMismatch DebyeModel3D(ones(5,5),0.)
+    @test_throws DimensionMismatch DebyeModel3D(1.,0.;strengths=[ones(5,5)],relaxation_times=(1e-9,))
     @test_throws DomainError DebyeModel3D(1.,0.;strengths=(-1.,),relaxation_times=(1.,))
     src = YeePoint3D(3,4,5,:Ez)
     @test_throws DimensionMismatch forward3d(g,DebyeModel3D(ones(7,9,10),0.),src,[src],[1.])
