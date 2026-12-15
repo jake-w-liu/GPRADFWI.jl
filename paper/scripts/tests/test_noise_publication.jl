@@ -1,5 +1,23 @@
 using Test
 
+@testset "An incomplete seed cannot replace a valid summary" begin
+    script = joinpath(@__DIR__, "..", "data_generation", "collect_noise_runs.jl")
+    mktempdir() do root
+        runs = mkdir(joinpath(root, "noise_runs"))
+        write(joinpath(runs, "noise_20dB_seed_1.csv"), "snr_db,seed\n20,1\n")
+        dst = joinpath(root, "noise_summary.csv")
+        withenv("GPR_DATA"=>root, "GPR_SMOKE"=>nothing) do
+            Base.include(Module(), script)
+            previous = read(dst)
+            for row in ("20", "20,2,3", "20,")
+                write(joinpath(runs, "noise_20dB_seed_2.csv"), "snr_db,seed\n$row\n")
+                @test_throws LoadError Base.include(Module(), script)
+                @test read(dst) == previous
+            end
+        end
+    end
+end
+
 @testset "A collector owns only its temporary file" begin
     script = joinpath(@__DIR__, "..", "data_generation", "collect_noise_runs.jl")
     mktempdir() do root

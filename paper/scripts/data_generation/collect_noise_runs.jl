@@ -18,6 +18,11 @@ for file in files
     length(data) == 2 || error("$file must hold a header and one row")
     isempty(header) && (global header = first(data))
     first(data) == header || error("$file has other columns than the first run")
+    # Noise rows contain unquoted, nonempty fields. A truncated write can
+    # leave the header intact even when the numeric row is incomplete.
+    fields = split(last(data), ','; keepempty=true)
+    length(fields) == length(split(header, ',')) && all(x -> !isempty(strip(x)), fields) ||
+        error("$file has a missing or extra field in its noise row")
     push!(rows, last(data))
 end
 path = joinpath(DATA, "noise_summary.csv")
