@@ -690,7 +690,9 @@ from("numNoPoleMisfitLow", "numNoPoleMisfitHigh", "numNoPoleReductionMax", "numN
     define("numNoPoleEffectiveRecovery", pct(cases[3].contrast_recovery_pct))
     # Lowest value on the vertical profile of the effective-medium image below the target.
     profile = table(joinpath(DATA, "physics_effective_profile.csv"))
-    below = profile.depth_m .> 0.455
+    # Depths are cell top edges, so include the cell just after the deepest target cell.
+    target_rows = profile.eps_goal .!= profile.eps_start
+    below = profile.depth_m .> maximum(profile.depth_m[target_rows])
     define("numNoPoleEffectiveBelow", fixed(minimum(profile.eps_est[below]), 1))
 end
 

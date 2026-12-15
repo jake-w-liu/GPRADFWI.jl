@@ -15,6 +15,19 @@ function generate(data)
 end
 
 @testset "External-table integrity" begin
+    @testset "The first host cell below the target counts in the profile minimum" begin
+        mktempdir() do data
+            for name in ("primary_history.csv", "physics_eps_inf.csv", "physics_eps_static.csv", "physics_effective.csv")
+                cp(joinpath(source, name), joinpath(data, name))
+            end
+            # Depth is the top edge of a cell. The last target cell ends at 0.455 m.
+            write(joinpath(data, "physics_effective_profile.csv"),
+                  "depth_m,eps_start,eps_est,eps_goal\n" *
+                  "0.450,6,1.0,18\n0.455,6,1.2,6\n0.460,6,1.9,6\n")
+            @test generate(data)["numNoPoleEffectiveBelow"] == "1.2"
+        end
+    end
+
     @testset "The convergence history contains every declared iteration" begin
         mktempdir() do data
             name = "window_convergence.csv"
