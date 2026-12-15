@@ -305,6 +305,7 @@ end
     end
     return nothing
 end
+_native_layout(::typeof(_multipole_step!)) = (_trace_layout(),)
 
 """
     run_forward_multipole!(config, eps_inf, medium, sigma, src_waveform)

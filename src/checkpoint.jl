@@ -288,10 +288,13 @@ function _checkpoint_blocks(step!, state, material, polarization, profiles, conf
     foreach(a -> fill!(a, 0.0), dstate)
     foreach(a -> fill!(a, 0.0), dmaterial)
     checkpoints = Vector{typeof(state)}(undef, schedule.checkpoints)
+    # Enzyme differentiates only the blocks below. This pass stores their
+    # boundaries and steps as the forward solver does.
+    layout = _native_layout(step!)
     _field_mode_2d(config.dt) do
         for b in eachindex(checkpoints)
             for n in ((b - 1) * schedule.block_size + 1):(b * schedule.block_size)
-                step!(state, material, profiles, config, waveform[n], polarization)
+                step!(state, material, profiles, config, waveform[n], polarization, layout...)
             end
             if b == length(checkpoints)
                 # The last boundary can take ownership of the forward workspace.

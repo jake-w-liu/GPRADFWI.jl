@@ -259,3 +259,37 @@ end
     end
 end
 
+
+# A package step that records the layout of each call made outside Enzyme.
+struct _LayoutProbe
+    seen::Vector{Any}
+end
+function (p::_LayoutProbe)(state, material, profiles, config, sample, polarization, layout...)
+    Enzyme.within_autodiff() || push!(p.seen, layout)
+    return GPRADFWI._wave_step!(state, material, profiles, config, sample, polarization, layout...)
+end
+GPRADFWI._native_layout(::_LayoutProbe) = GPRADFWI._native_layout(GPRADFWI._wave_step!)
+
+@testset "The boundary pass of the block sweep steps as the forward solver does" begin
+    G = GPRADFWI
+    @test G._native_layout(G._wave_step!) === G._native_layout(G._multipole_step!) ===
+          G._native_layout(G._dispersive_step!) === (G._ROWS,)
+    @test G._native_layout((args...) -> nothing) === ()
+    pb = _window_problem(24, 20, 3, 30)
+    cfg = pb.cfg
+    dc = G._forward_coefficients(cfg, pb.eps, pb.deps, pb.tau, pb.sigma)
+    material, polarization = (; dc.ca, dc.cb, dc.cp), (; dc.c1, dc.c2)
+    obs = run_forward!(cfg, pb.eps .+ 0.2, pb.deps, pb.tau, pb.sigma, pb.wave)
+    schedule = checkpoint_schedule(cfg; block_size=7)
+    @test schedule.checkpoints > 1
+    probe = _LayoutProbe(Any[])
+    state, profiles = G._wave_workspace(cfg)
+    sweep = G._checkpoint_blocks(probe, state, material, polarization, profiles, cfg, pb.wave, obs, schedule)
+    # Up to the start of the last block, every step runs outside Enzyme.
+    @test length(probe.seen) == schedule.checkpoints * schedule.block_size
+    @test all(==((G._ROWS,)), probe.seen)
+    state, profiles = G._wave_workspace(cfg)
+    reference = G._checkpoint_blocks(G._wave_step!, state, material, polarization, profiles, cfg, pb.wave, obs, schedule)
+    @test sweep.misfit ≈ reference.misfit rtol=1e-14
+    @test all(k -> isapprox(sweep.dmaterial[k], reference.dmaterial[k]; rtol=1e-13), keys(reference.dmaterial))
+end

@@ -23,6 +23,7 @@ EnzymeRules.@easy_rule(_receiver_residual(x::Float64,y::_InclusionSample), (1.0,
                                    layout=_COLUMNS)
     _wave_step!(state, coefficients, profiles, config, sample, coefficients, layout)
 end
+_native_layout(::typeof(_dispersive_step!)) = (_trace_layout(),)
 
 function _debye_pullback(eps_inf, deps, tau, sigma, dt, bars)
     dc = init_debye_coeffs(eps_inf, deps, tau, sigma, dt, size(eps_inf)...)

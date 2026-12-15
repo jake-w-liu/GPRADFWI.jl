@@ -769,3 +769,38 @@ end
     # Different reverse code may round differently: a few ulps of the largest entry.
     @test maximum(abs, g_rows .- g_columns) <= 64eps() * maximum(abs, g_columns)
 end
+
+@testset "The row layout gives the column layout's bits for the pole steps" begin
+    # Native loops step the multipole and four-property solvers by rows and
+    # Enzyme differentiates their column blocks.
+    G = GPRADFWI
+    rng = MersenneTwister(57)
+    same(a, b) = all(f -> !(getproperty(a, f) isa AbstractArray) || getproperty(a, f) == getproperty(b, f),
+                     propertynames(a))
+    for (nx, ny, npml) in ((40, 36, 0), (40, 36, 2), (60, 50, 10))
+        c = create_config(nx=nx, ny=ny, dx=0.01, fc=6e8, npml=npml, nt=80, src_ix=4, src_iy=ny÷2,
+                          rx_iy=ny÷2+2, rx_ix_list=[3, nx÷2, nx-2])
+        w = create_source(c)
+        e, s = 4 .+ rand(rng, nx, ny), fill(0.004, nx, ny)
+        for npoles in 1:3
+            medium = MultiPoleDebyeMedium(cat((0.4 .+ rand(rng, nx, ny) ./ q for q in 1:npoles)...; dims=3),
+                                          cat((fill(0.2e-9 * 10.0^(q - 1), nx, ny) for q in 1:npoles)...; dims=3))
+            dc = init_multipole_coeffs(e, medium, s, c.dt, nx, ny)
+            pol, material = G._multipole_polarization(dc), (; dc.ca, dc.cb, dc.cp)
+            (s1, p1), (s2, p2) = G._wave_workspace(c, (nx, ny, npoles)), G._wave_workspace(c, (nx, ny, npoles))
+            for n in 1:c.nt
+                G._multipole_step!(s1, material, p1, c, w[n], pol, G._COLUMNS)
+                G._multipole_step!(s2, material, p2, c, w[n], pol, G._ROWS)
+            end
+            @test any(!iszero, s1.Ez) && same(s1, s2)
+        end
+        dc = G._forward_coefficients(c, e, fill(2.0, nx, ny), fill(3e-10, nx, ny), s)
+        coefficients = (; dc.ca, dc.cb, dc.cp, dc.c1, dc.c2)
+        (s1, p1), (s2, p2) = G._wave_workspace(c), G._wave_workspace(c)
+        for n in 1:c.nt
+            G._dispersive_step!(s1, coefficients, p1, c, w[n], nothing, G._COLUMNS)
+            G._dispersive_step!(s2, coefficients, p2, c, w[n], nothing, G._ROWS)
+        end
+        @test any(!iszero, s1.Ez) && same(s1, s2)
+    end
+end

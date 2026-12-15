@@ -164,9 +164,13 @@ function forward_with(step!, p)
     eps_inf, sigma = G._unpack_material_maps(p.x, p.e, p.s, p.mask, :eps_inf)
     dc = G._forward_coefficients(p.cfg, eps_inf, p.d, p.t, sigma)
     state, profiles = G._wave_workspace(p.cfg)
+    # The package step visits the CPML strips as `run_forward!` does, the
+    # layout of the forward stages of the gradients; the cell-branch step of
+    # this file takes no layout.
+    layout = G._native_layout(step!)
     G._field_mode_2d(p.cfg.dt) do
         for n in 1:p.cfg.nt
-            step!(state, dc, profiles, p.cfg, p.wave[n], dc)
+            step!(state, dc, profiles, p.cfg, p.wave[n], dc, layout...)
         end
     end
     return state

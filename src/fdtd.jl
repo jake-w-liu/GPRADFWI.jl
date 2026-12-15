@@ -195,6 +195,11 @@ end
 # layout. Direct differentiation of a trace loop uses column blocks.
 @inline _trace_layout() = Enzyme.within_autodiff() ? _COLUMNS : _ROWS
 
+# The layout that an undifferentiated loop passes to a step it is given: the
+# steps of the package declare the native layout, other steps take none.
+_native_layout(step!) = ()
+_native_layout(::typeof(_wave_step!)) = (_trace_layout(),)
+
 # The time loop of the forward solve. It is inlined, so that the reverse pass
 # of `forward_misfit` sees one function, as before the loop had a name.
 @inline function _forward_traces(config::FDTDConfig, dc, src_waveform, state, profiles, layout=_trace_layout())

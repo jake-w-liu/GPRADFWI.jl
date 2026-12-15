@@ -21,6 +21,33 @@ include(joinpath(@__DIR__, "..", "examples", "benchmark_split.jl"))
     @test a.state.Ez[209,6] == expected
 end
 
+# A package step that records the layout arguments it receives from `forward_with`.
+const PROBE_LAYOUTS = Any[]
+function probe_step!(state, dc, profiles, config, sample, polarization, layout...)
+    push!(PROBE_LAYOUTS, layout)
+    return GPRADFWI._wave_step!(state, dc, profiles, config, sample, polarization, layout...)
+end
+GPRADFWI._native_layout(::typeof(probe_step!)) = GPRADFWI._native_layout(GPRADFWI._wave_step!)
+
+@testset "The reference forward solve steps the strips as the native solver does" begin
+    # The gradients step their forward stages by rows; a reference in the
+    # differentiated column layout takes about a tenth longer on the primary grid.
+    @test GPRADFWI._native_layout(GPRADFWI._wave_step!) === (GPRADFWI._ROWS,)
+    @test GPRADFWI._native_layout(cell_test_step!) === ()
+    cfg = create_config(nx=24, ny=20, dx=.01, fc=600e6, npml=4, nt=6,
+                        src_ix=10, src_iy=9, rx_iy=9, rx_ix_list=[14])
+    e, d, t, s = map(v -> fill(v, cfg.nx, cfg.ny), (5.0, 1.5, 0.3e-9, 0.004))
+    mask = falses(size(e))
+    mask[11:13,9:11] .= true
+    q = (; cfg, e, d, t, s, mask, x=e[mask], wave=create_source(cfg))
+    empty!(PROBE_LAYOUTS)
+    state = forward_with(probe_step!, q)
+    @test length(PROBE_LAYOUTS) == cfg.nt
+    @test all(==((GPRADFWI._ROWS,)), PROBE_LAYOUTS)
+    eps_inf, sigma = GPRADFWI._unpack_material_maps(q.x, e, s, mask, :eps_inf)
+    @test state.Ez[14, 9] == last(run_forward!(cfg, eps_inf, d, t, sigma, q.wave))
+end
+
 @testset "The isolated step writes a full record at every time" begin
     cfg = create_config(nx=14, ny=12, dx=0.01, fc=650e6, npml=2, nt=8,
                         src_ix=6, src_iy=5, rx_ix_list=[6], rx_iy=5)
