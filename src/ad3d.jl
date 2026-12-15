@@ -256,6 +256,23 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
                       block_size,seeds,weight,survey_loss;segment_size,workspace)
 end
 
+# The derivative with respect to cb contains the current density *before*
+# the material pullback restores one power of cb for permittivity and two
+# for conductivity. A fixed seed shift can lose this derivative even when
+# the field and both physical derivatives are normal.
+_ad3_seed_shift(ctx,current,samples) = _r3_seed_shift(ctx,current)
+function _ad3_seed_shift(ctx,current::Vector{_Yee3Drive{Float64}},samples)
+    peak = maximum(x -> iszero(x.factor) ? abs(x.value) : 0.,current)
+    peak < 0x1p-400 || return 0
+    gain = max(0,exponent(maximum(abs,ctx.dc.cb)))
+    data = maximum(abs,samples)
+    # Allow for the input data and the source field in the seed. Leave
+    # 64 exponent bits of headroom for sums, the square and the transpose.
+    field = gain + exponent(max(peak,floatmin(Float64))) + 1
+    seed = iszero(data) ? field : max(field,exponent(data)+1)
+    return clamp(min(max(128,2gain+64),960-gain-seed,960-2seed),0,960)
+end
+
 # Survey plans own the samples and source densities. The forward and reverse
 # passes must read the same values throughout the inversion.
 function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gradients,
@@ -322,7 +339,7 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
     poles = Val(pole_gradients)
     ordinary = tiny = 0.0
     loss_parts = zeros(2)
-    extra = _r3_seed_shift(ctx,current)
+    extra = _ad3_seed_shift(ctx,current,isnothing(seeds) ? observed : seeds)
     seed_scale = ldexp(1.,extra)
     for s in nsegments:-1:1
         head,tail = (s-1)*per+1,min(s*per,nblocks)

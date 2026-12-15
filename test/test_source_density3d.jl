@@ -28,3 +28,19 @@ using GPRADFWI, Test
         end
     end
 end
+
+@testset "Tiny 3D densities preserve the coefficient pullback" begin
+    p = YeePoint3D(2,2,2,:Ey)
+    model = DebyeModel3D(2.,0.)
+    mask = falses(4,4,4)
+    mask[2,2,2] = true
+    h = 1e100
+    grid = YeeGrid3D(4,4,4;spacing=h)
+    for (w,datum) in ((1e-100,1.),(1e-45,1e-40),(1e-65,1e-10),(1e-100,1e140))
+        E = -BigFloat(grid.dt)*w/(2*BigFloat(eps0)*BigFloat(h)^3)
+        ge = -(E-datum)*E/2
+        g = ad_gradient3d(grid,model,p,[p],[w],fill(datum,1,1);mask).gradient
+        @test only(g.eps_inf) ≈ Float64(ge) rtol=64eps()
+        @test only(g.sigma) ≈ Float64(ge*grid.dt/(2*BigFloat(eps0))) rtol=64eps()
+    end
+end
