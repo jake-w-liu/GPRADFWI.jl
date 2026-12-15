@@ -182,6 +182,14 @@ function cell_test_gradient(p,nt=length(p.w))
     return (; misfit,gradient,stats=(; checkpoint_bytes=0,checkpoints=0,replayed_steps=0))
 end
 
+# Validate the requested lengths before shortening a block to the shot.
+# A segment covering the whole shot needs no outer checkpoint level.
+function ad3d_lengths(nt, block, segment)
+    isnothing(segment) || segment % block == 0 ||
+        throw(ArgumentError("segment size must be a multiple of the requested block size"))
+    return min(block, nt), isnothing(segment) || segment >= nt ? nothing : segment
+end
+
 function ad3d_trial(scale,method)
     bind_processor()
     p = ad3d_problem(scale)
@@ -198,10 +206,11 @@ function ad3d_trial(scale,method)
         GPRADFWI._ad3_schedule(nt,nothing,nothing,GPRADFWI._ad3_state_bytes(p.g,np),
                                GPRADFWI._ad3_record_step_bytes(GPRADFWI._ad3_window(p.g,GPRADFWI._r3_mask_cells(p.g,p.mask)),np,poles)) :
         GPRADFWI._ad3_schedule(nt,nothing,nothing)
-    block,segment = name == "two_level" ? default :
+    requested_block,requested_segment = name == "two_level" ? default :
                     !isnothing(levels) ? (parse(Int,levels[1]),parse(Int,levels[2])) :
                     name == "checkpointed" ? (ceil(Int,sqrt(nt)),nothing) :
                     startswith(name,"block_") ? (parse(Int,name[7:end]),nothing) : (nt,nothing)
+    block, segment = ad3d_lengths(nt, requested_block, requested_segment)
     # One full call, timed together with its memory, where a call takes many minutes.
     # The block-length sweep of the inversion grid is timed as medians like the other rows;
     # only the extruded grid, whose shots take minutes, is timed once.
@@ -212,7 +221,7 @@ function ad3d_trial(scale,method)
         method=="forward_cell_tests" && return cell_test_forward(q)
         hand && return gradient3d(q.g,q.m,q.src,q.rx,q.w,q.data;q.mask,pole_gradients=poles)
         method=="one_block_cell_tests" && return cell_test_gradient(q)
-        return ad_gradient3d(q.g,q.m,q.src,q.rx,q.w,q.data;q.mask,block_size=min(span,length(q.w)),
+        return ad_gradient3d(q.g,q.m,q.src,q.rx,q.w,q.data;q.mask,block_size=span,
                              segment_size=part,pole_gradients=poles)
     end
     # The references of the row: the forward solve with the loops of the method and the hand-derived adjoint.
