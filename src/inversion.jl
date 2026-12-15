@@ -5,6 +5,13 @@
 
 using Enzyme
 
+# Integer differences can wrap, and even a representable rational slope
+# can overflow at the subtraction. Round only after forming the quotient.
+function _fd_secant(fa::Union{Integer,Rational}, fb::Union{Integer,Rational}, a, b)
+    Q = Rational{BigInt}
+    return Float64((Q(fb) - Q(fa)) / (Q(b) - Q(a)))
+end
+
 @inline function _fd_secant(fa, fb, a, b)
     df, dx = fb - fa, b - a
     if isinf(df) || isinf(dx)

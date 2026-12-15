@@ -68,6 +68,18 @@
         @test_throws ArgumentError fd_gradient(f_quad, x; h=Inf)
     end
 
+    @testset "Exact objective samples on a finite-difference stencil" begin
+        # At the stencil points (0.75, 1, 1.25, 1.5) these linear functions
+        # return exact integers. Subtraction in the result type can wrap.
+        for lower in (nothing, [1.0])
+            @test fd_gradient(x -> UInt(8-4only(x)), [1.0]; h=0.25, lower) == [-4.0]
+            @test fd_gradient(x -> (UInt(1)<<60) + UInt(4only(x)), [1.0]; h=0.25, lower) == [4.0]
+        end
+        f(x) = Int(0x1p64*(only(x)-1))
+        @test fd_gradient(f, [1.0]; h=0.25) == [0x1p64]
+        @test fd_gradient(x -> f(x)//3, [1.0]; h=0.25) == [0x1p64/3]
+    end
+
     @testset "fd_gradient — Rosenbrock function" begin
         # f(x,y) = (1-x)² + 100(y-x²)²
         # ∇f = [-2(1-x) - 400x(y-x²), 200(y-x²)]
