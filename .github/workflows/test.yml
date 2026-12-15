@@ -36,6 +36,10 @@ jobs:
         env:
           DOCUMENTER_DEPLOY: 'false'
         run: julia --startup-file=no --threads=1,4 --project=docs docs/make.jl
+      - name: Run the copy command of the bundle's fresh-run instructions
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash test/test_fresh_history.sh
       - name: Replay the published conductivity fits and profiles
         if: runner.os == 'Linux'
         shell: bash
