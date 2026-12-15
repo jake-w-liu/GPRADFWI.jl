@@ -95,6 +95,8 @@ The CPU solver is tested on 64-bit Windows, Linux, and macOS using the latest Gi
 
 Pass the backend with `backend=...` to the survey and inversion functions or to `forward3d`. For the single-shot 2D `run_forward!`, pass it as the first argument. GPU inversions use the discrete adjoint. Field precision defaults to `Float64` where supported and `Float32` on Metal.
 
+Enzyme generates derivative code with fast-math flags by default, which lets the compiler reorder floating-point sums. The last bits of an Enzyme gradient can therefore differ between Julia processes. In the 3D test problem with pole gradients, 3 of 19 entries differed by up to 8 units in the last place in 4 of 14 processes. Repeated calls within one process agree bit for bit, and the discrete adjoint never differs. Call `GPRADFWI.Enzyme.API.fast_math!(false)` before the first gradient to make Enzyme gradients identical across processes. In our measurements this made the 2D and 3D Enzyme gradients about 7 to 10% slower and changed their values by at most 3e-12 relative. The published results use the default.
+
 ## Reproducing the article
 
 The folder [paper](paper) holds the scripts and the data tables behind the article on automatic differentiation for GPR full-waveform inversion in dispersive media (Computers & Geosciences). Its [README](paper/README.md) lists the commands that regenerate the inversions, the timing tables, the figures and every number quoted in the text.
