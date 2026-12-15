@@ -205,6 +205,11 @@ end
 # the small difference 1-(1-exp(-r))/r by series retains slow relaxation.
 @inline _yee3_stiff(dt,tau) = tau <= dt/750
 
+# 1-(1-exp(-r))/r = r*sum_j (-r)^j/(j+2)!. Below r = 1 both weights are
+# differences of numbers near one, so take them from this alternating series;
+# terms through r^18 keep the relative rounding error near eps for all r < 1.
+const _YEE3_WNEW_SERIES = ntuple(j -> Float64(1/factorial(big(j+1))),18)
+
 @inline function _yee3_relaxation(dt,tau)
     # exp(-750) rounds to zero in Float64. Form tau/dt directly in this
     # limit so both the weight and its derivative survive arbitrarily stiff poles.
@@ -215,8 +220,8 @@ end
     r = dt/tau
     a = exp(-r)
     delta = -expm1(-r)
-    if r < 1e-3
-        wnew = r*(1/2 + r*(-1/6 + r*(1/24 + r*(-1/120 + r/720))))
+    if r < 1
+        wnew = r*evalpoly(-r,_YEE3_WNEW_SERIES)
         wold = delta-wnew
     else
         phi = delta/r

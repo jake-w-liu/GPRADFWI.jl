@@ -54,15 +54,21 @@ end
     @test_throws DomainError forward3d(YeeGrid3D(7,7,7;spacing=.01),DebyeModel3D(1.,0.),
                                        point,[point],[3e32];precision=Float32)
 
-    for ratio in (1e-18,1e-9,1e-4,.9,2.,50.,1e12)
-        # Independent high-precision integrals of the two piecewise-linear
-        # basis functions against the exponential relaxation Green function.
-        r = BigFloat(ratio)
-        a = exp(-r)
-        delta = 1-a
-        expected = Float64.((a,delta,delta/r-a,1-delta/r))
+    # Independent high-precision integrals of the two piecewise-linear basis
+    # functions against the exponential relaxation Green function, densely
+    # across dt/tau. Both weights are differences of numbers near one for
+    # small dt/tau; the old series switch at 1e-3 lost up to 2e-13 just above it.
+    for ratio in (1e-18,1e-9,1e-4,9.99e-4,1.02e-3,.9,.999,1.,1.001,2.,50.,1e12,exp10.(range(-6,3;length=721))...)
+        r = setprecision(256) do
+            big(ratio)
+        end
+        expected = setprecision(256) do
+            a = exp(-r)
+            delta = 1-a
+            Float64.((a,delta,delta/r-a,1-delta/r))
+        end
         found = GPRADFWI._yee3_relaxation(ratio,1.)
-        @test all(x -> isapprox(x[1],x[2];rtol=4e-13,atol=0),zip(found,expected))
+        @test all(x -> isapprox(x[1],x[2];rtol=16eps(),atol=0),zip(found,expected))
         @test all(>=(0),found)
     end
 
