@@ -75,6 +75,10 @@ case "$script" in
         if [[ $mode == collect_fail ]]; then exit 27; fi ;;
     exp_crosstalk.jl)
         echo smoke >"$GPR_DATA/crosstalk_single_band.csv" ;;
+    exp_convergence.jl)
+        [[ $6 == 300 && ${8:-1.0} == 1.0 ]]
+        echo "${GPR_GRADIENT:-checkpointed}" >"$GPR_DATA/${7}_convergence.csv"
+        echo "${GPR_GRADIENT:-checkpointed}" >"$GPR_DATA/${7}_convergence_maps.csv" ;;
     exp_interface_arrival.jl)
         echo truncated >"$GPR_DATA/interface_arrival.csv"
         exit 23 ;;
@@ -107,7 +111,7 @@ run_3d() { bash "$here/run_3d.sh" "$@"; }
 export mode base
 unset retry
 if (( $# == 0 )); then
-    set -- retry lock control parent_fail child_fail explicit empty empty_control isolation worker_fail \
+    set -- retry lock aliases control parent_fail child_fail explicit empty empty_control isolation worker_fail \
         noise smoke_noise missing overlap seed_fail collect_fail no_gpu caps ad_fail gpu_fail window_fail
 fi
 for mode; do
@@ -123,6 +127,29 @@ for mode; do
         lock)
             run_all 1 exp_primary.jl
             [[ $(wc -l <"$base/events") == 1 ]] ;;
+        aliases)
+            # An explicit unit penalty produces the same paths as the default.
+            # Start the competing producer between the two renames.
+            export real_mv="$(command -v mv)"
+            cat >"$root/bin/mv" <<'SH'
+#!/bin/bash
+set -euo pipefail
+"$real_mv" "$@"
+if [[ ${!#} == "$base/primary_convergence.csv" && -z ${retry:-} ]]; then
+    export retry=1 GPR_GRADIENT=adjoint
+    bash "$here/run_all.sh" 1 "exp_convergence.jl 300 window"
+    bash "$here/run_all.sh" 1 "exp_convergence.jl 300 primary 1.0" || echo "competing launch failed"
+fi
+SH
+            chmod +x "$root/bin/mv"
+            run_all 1 "exp_convergence.jl 300 primary"
+            rm -f -- "$root/bin/mv"
+            [[ $(<"$base/logs/exp_convergence_jl_300_primary_1_0.exit") == 1 ]]
+            [[ $(<"$base/logs/exp_convergence_jl_300_primary.exit") == 0 ]]
+            for suffix in .csv _maps.csv; do
+                [[ $(<"$base/primary_convergence$suffix") == checkpointed ]]
+                [[ $(<"$base/window_convergence$suffix") == adjoint ]]
+            done ;;
         control)
             run_all 1 "GPR_MAX_ITER=300 GPR_GRADIENT=adjoint exp_joint.jl true_poles_lambda0"
             diff -u - "$base/events" <<'EXPECTED'

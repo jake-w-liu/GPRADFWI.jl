@@ -69,7 +69,7 @@ stage_inputs() {
 }
 # Keep old versions until all tables and the exit record have been renamed.
 publish_tables() {
-  local file target old tables=() summaries=()
+  local file target old relative lock tables=() summaries=()
   for file in "$work"/*.csv "$work"/*/*.csv; do
     [[ -z ${inputs["$file"]:-} ]] || continue
     case $file in
@@ -80,9 +80,21 @@ publish_tables() {
   tables+=("${summaries[@]}")
   (( ${#tables[@]} )) || { echo "no fresh CSV output" >&2; return 1; }
   for file in "${tables[@]}"; do
-    target="$data/${file#"$work"/}"
+    relative=${file#"$work"/}
+    target="$data/$relative"
     [[ -f $file && -s $file && ! -d $target ]] || { echo "invalid table $target" >&2; return 1; }
     [[ -d ${target%/*} ]] || mkdir -p -- "${target%/*}" || return 1
+    # Different job arguments can name the same outputs, e.g. an omitted
+    # penalty and an explicit 1.0. Reserve every worker output before the
+    # first rename. The collector and serial launchers hold group locks.
+    if [[ $1 == worker ]]; then
+      lock="$data/logs/.gpr-table-${relative//\//@}.lock"
+      mkdir -- "$lock" || { echo "table already locked at $lock" >&2; return 1; }
+      locks+=("$lock")
+    fi
+  done
+  for file in "${tables[@]}"; do
+    target="$data/${file#"$work"/}"
     if [[ -e $target ]]; then
       old="$work/.old-${#replaced[@]}"
       ln -- "$target" "$old" 2>/dev/null || cp -p -- "$target" "$old" || return 1
@@ -96,8 +108,8 @@ run_logged() {
   shift 2
   rm -f -- "$log.exit" || return 1
   "$@" >"$log.log" 2>&1 || status=$?
-  if (( status == 0 )) && [[ $publish == yes ]]; then
-    publish_tables >>"$log.log" 2>&1 || status=1
+  if (( status == 0 )) && [[ $publish == yes || $publish == worker ]]; then
+    publish_tables "$publish" >>"$log.log" 2>&1 || status=1
   fi
   if (( status != 0 )); then rollback || exit 1; fi
   if ! { printf '%s\n' "$status" >"$log.exit.part" && mv -f -- "$log.exit.part" "$log.exit"; }; then
@@ -205,11 +217,11 @@ run_one() {
     control="${name%true_poles_lambda0}image_eps_sigma"
     rm -f -- "$data/logs/$control.exit"
     run_logged "$name" no joint_image
-    run_logged "$control" yes image_control
+    run_logged "$control" worker image_control
   elif [[ $script == exp_joint.jl && $case_name == image_eps_sigma ]]; then
-    run_logged "$name" yes image_control
+    run_logged "$name" worker image_control
   else
-    run_logged "$name" yes experiment "${args[@]}"
+    run_logged "$name" worker experiment "${args[@]}"
   fi
 }
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return 0; fi
