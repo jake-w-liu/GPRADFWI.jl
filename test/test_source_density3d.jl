@@ -1,5 +1,14 @@
 using GPRADFWI, Test
 
+@testset "A weak tail uses the warmed 3D sweep" begin
+    function current(nt)
+        t = collect(0:nt-1)
+        wave = 1e-6 .* exp.(-((t .- 15) ./ 5) .^ 2) .* cos.(0.4 .* (t .- 15))
+        return GPRADFWI._yee3_density(wave,.01^3,Float64)
+    end
+    @test typeof(current(20)) === typeof(current(300))
+end
+
 @testset "Normal 3D fields from a tiny source density" begin
     p = YeePoint3D(2,2,2,:Ey)
     model = DebyeModel3D(2.,0.)

@@ -261,7 +261,8 @@ end
 # for conductivity. A fixed seed shift can lose this derivative even when
 # the field and both physical derivatives are normal.
 _ad3_seed_shift(ctx,current,samples) = _r3_seed_shift(ctx,current)
-function _ad3_seed_shift(ctx,current::Vector{_Yee3Drive{Float64}},samples)
+function _ad3_seed_shift(ctx,current::_Yee3Current{Float64},samples)
+    isempty(current.factors) && return _r3_seed_shift(ctx,current.values)
     peak = maximum(x -> iszero(x.factor) ? abs(x.value) : 0.,current)
     peak < 0x1p-400 || return 0
     gain = max(0,exponent(maximum(abs,ctx.dc.cb)))

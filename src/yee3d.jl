@@ -156,26 +156,36 @@ struct _Yee3Drive{T}
     factor::T
 end
 
+# A longer pulse may have a subnormal tail absent during warm-up. Keep
+# one concrete argument type for Enzyme and allocate factors only if used.
+struct _Yee3Current{T} <: AbstractVector{_Yee3Drive{T}}
+    values::Vector{T}
+    factors::Vector{T}
+end
+Base.size(d::_Yee3Current) = size(d.values)
+Base.IndexStyle(::Type{<:_Yee3Current}) = IndexLinear()
+@inline Base.getindex(d::_Yee3Current{T},n::Int) where T =
+    _Yee3Drive(d.values[n],isempty(d.factors) ? zero(T) : d.factors[n])
+
 @inline _yee3_drive_term(cb,curl,x) = cb*(curl-x)
 @inline function _yee3_drive_term(cb,curl,x::_Yee3Drive{T}) where T
     iszero(x.factor) && return cb*(curl-x.value)
     return cb*curl - ((cb*T(0.0625))*x.factor)*x.value
 end
 
-function _yee3_scaled_drive(samples,volume,density::Vector{T}) where T
+function _yee3_scaled_drive!(samples,volume,density::Vector{T}) where T
     v,ev = frexp(volume)
-    out = Vector{_Yee3Drive{T}}(undef,length(density))
+    factors = zeros(T,length(density))
     for (n,x) in enumerate(samples)
         d = density[n]
         if abs(d) < floatmin(T) && !iszero(x)
             f,e = frexp(float(x))
             shift = fld(e-ev+4,2)
-            out[n] = _Yee3Drive(T(ldexp(f/v,e-ev+4-shift)),ldexp(one(T),shift))
-        else
-            out[n] = _Yee3Drive(d,zero(T))
+            density[n] = T(ldexp(f/v,e-ev+4-shift))
+            factors[n] = ldexp(one(T),shift)
         end
     end
-    return out
+    return _Yee3Current(density,factors)
 end
 
 function _yee3_density(wave,volume,::Type{T}) where T
@@ -193,7 +203,7 @@ function _yee3_density(wave,volume,::Type{T}) where T
         tiny |= abs(density[n]) < floatmin(T) && !iszero(x)
     end
     all(isfinite,density) || throw(ArgumentError("source current density must be finite at the requested precision"))
-    return tiny ? _yee3_scaled_drive(samples,volume,density) : density
+    return tiny ? _yee3_scaled_drive!(samples,volume,density) : _Yee3Current(density,T[])
 end
 
 _yee3_uniform(model) = model.eps_inf isa Real && model.sigma isa Real &&

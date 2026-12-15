@@ -779,7 +779,8 @@ end
 # With the scaled representation the cotangent of cb can itself
 # underflow before the constitutive pullback. Reserve 128 binary
 # orders for the seed when even the largest current is very weak.
-function _r3_seed_shift(ctx,density::Vector{_Yee3Drive{T}}) where T
+function _r3_seed_shift(ctx,density::_Yee3Current{T}) where T
+    isempty(density.factors) && return _r3_seed_shift(ctx,density.values)
     maximum(x -> iszero(x.factor) ? abs(x.value) : zero(T),density) < 0x1p-400 || return 0
     return maximum(abs,ctx.dc.cb) < 0x1p480 ? 128 : 0
 end
