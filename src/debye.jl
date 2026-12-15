@@ -59,6 +59,9 @@ end
     # underflows (tau below about 1e-162 s).
     dt >= 679tau && return 0.0
     ratio = _debye_time_ratio(dt, tau)
+    # A wider dt can exceed 679*tau even if that product overflowed
+    # in the precision of tau. Bound the count before converting to Int.
+    ratio >= 679 && return 0.0
     full = floor(Int,ratio)
     fraction = ratio - full
     return (1/3)^full * ((2-fraction)/(2+fraction))

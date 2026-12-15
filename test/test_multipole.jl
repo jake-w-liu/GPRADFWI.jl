@@ -98,6 +98,14 @@ const MP = GPRADFWI
         end
     end
 
+    @testset "A wide step can outlast even the largest Float64 pole" begin
+        # After more than 679 full substeps the Float64 retention is zero,
+        # so the response is the static increment at every frequency.
+        for omega in (0.,1.)
+            @test discrete_debye_susceptibility([2.0],[1e308],omega,big"1e500") == 2
+        end
+    end
+
     @testset "Susceptibility with extreme relaxation and phase scales" begin
         for (d,t,w,h) in ((1e300,1e300,1.0,1e-30), (2.0,1e100,1e-100,1e-250),
                           (1.0,floatmax(),1e-300,floatmax()), (1e300,6e-251,1e-100,1e-250))
