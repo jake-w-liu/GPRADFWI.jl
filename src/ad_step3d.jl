@@ -444,7 +444,7 @@ end
 # keeps one value (8 bytes) per receiver and step and reads the receivers again.
 function _ad3_window_block!(state, amp, pol, rows, fixed, profiles, g, source, receivers, current,
                             observations, window, record, poles, lo, hi, loss_parts, seeds,
-                            source_activity=Val(_ad3_source_active(window,source)))
+                            source_activity=Val(_ad3_source_active(window,source)),seed_scale=1.)
     P = poles === Val(true)
     polparts(x) = (_parts(x.c1)..., _parts(x.c0)..., _parts(x.c2)...)
     # Differentiated arrays only in S, constant ones only in K (see the sweeps).
@@ -491,5 +491,6 @@ function _ad3_window_block!(state, amp, pol, rows, fixed, profiles, g, source, r
         end
     end
     loss_parts[1], loss_parts[2] = ordinary, tiny
-    return ordinary + raw_tiny
+    # Only the reverse seed is scaled. The reported loss uses loss_parts.
+    return (ordinary + raw_tiny)*seed_scale
 end

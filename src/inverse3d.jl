@@ -749,6 +749,16 @@ function _r3_rescale_gradient!(gradient,weight,seed_shift)
     return gradient
 end
 
+# Native sweeps flush subnormals. For very weak drives, raise the seed
+# by the same binary factor in every block so that a field times its
+# cotangent can survive until the material pullback. Avoid boosting
+# shots whose time or Ampere coefficients can amplify a weak drive.
+function _r3_seed_shift(ctx,density)
+    0 < maximum(abs,density) < 0x1p-400 || return 0
+    0x1p-128 < ctx.g.epsdt < 0x1p128 || return 0
+    return maximum(abs,ctx.dc.cb) < 0x1p128 ? 128 : 0
+end
+
 # The forward solve of `_r3_shot` with its receiver residual and loss; for a
 # reversed shot also the tape and the seed of the transpose, scaled for T.
 function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,reverse,native,nc,
@@ -803,7 +813,11 @@ function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,rev
     end
     isnothing(saved_seed) || copyto!(saved_seed,residual)
     reverse || return (;shift,misfit,residual_norm)
-    if T!==Float64
+    if T===Float64
+        extra=_r3_seed_shift(prepared,plan.density)
+        extra!=0 && (recorded .= ldexp.(residual,extra))
+        shift+=extra
+    else
         # The transpose runs in T. A seed whose peak lies in [1,2) keeps the adjoint
         # and its products with the stored fields inside the range of T at any data
         # amplitude and shot weight that leave the forward fields a few binary orders

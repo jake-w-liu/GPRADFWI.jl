@@ -299,6 +299,8 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
     poles = Val(pole_gradients)
     ordinary = tiny = 0.0
     loss_parts = zeros(2)
+    extra = _r3_seed_shift(ctx,current)
+    seed_scale = ldexp(1.,extra)
     for s in nsegments:-1:1
         head,tail = (s-1)*per+1,min(s*per,nblocks)
         # Inner level: the state at the start of every block of the segment
@@ -335,7 +337,7 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
                     Enzyme.Const(rx), Enzyme.Const(current), Enzyme.Const(observed),
                     Enzyme.Const(window), Enzyme.Const(record), Enzyme.Const(poles),
                     Enzyme.Const((b-1)*span+1), Enzyme.Const(min(b*span,nt)), Enzyme.Const(loss_parts),
-                    Enzyme.Const(seeds),Enzyme.Const(source_activity))
+                    Enzyme.Const(seeds),Enzyme.Const(source_activity),Enzyme.Const(seed_scale))
             end
             ordinary += loss_parts[1]
             tiny += loss_parts[2]
@@ -345,7 +347,7 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
     isfinite(misfit) || throw(DomainError(misfit,"3D waveform loss exceeds Float64 range"))
     bars = pole_gradients ? (; amp_bar...,pol_bar...) : (; amp_bar...)
     gradient = _ad3_material_gradient(model,bars,cells,grid.dt,Val(pole_gradients))
-    _r3_rescale_gradient!(gradient,weight,fld(exponent(weight),2))
+    _r3_rescale_gradient!(gradient,weight,fld(exponent(weight),2)+extra)
     fields = (gradient.eps_inf,gradient.sigma,gradient.strengths...,gradient.relaxation_times...)
     all(a -> all(isfinite,a),fields) || throw(DomainError(misfit,"nonfinite 3D material gradient"))
     # States held: the start of every later segment, the starts of the later

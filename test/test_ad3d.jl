@@ -240,6 +240,44 @@ end
 end
 # This uses a zero source to give analytically zero material gradients while
 # retaining large or tiny nonzero data residuals in a finite physical loss.
+@testset "Weak 3D shots retain all material derivatives" begin
+    p = YeePoint3D(2,2,2,:Ez)
+    mask = falses(4,4,4)
+    mask[2,2,2] = true
+    for (h,w) in ((10.,4e-153),(.01,1e-161))
+        grid = YeeGrid3D(4,4,4;spacing=h)
+        tau = 2e-8*h
+        model = DebyeModel3D(4.,0.;strengths=.7,relaxation_times=tau)
+        # At the first step the curl and pole history vanish. Differentiate
+        # E²/2 directly through the local Ampere denominator.
+        loss,ref = setprecision(256) do
+            dt = big(grid.dt)
+            r = dt/tau
+            a = exp(-r)
+            phi = (1-a)/r
+            den = 4 + .7*(1-phi)
+            E = -dt*w/(big(eps0)*prod(big.(grid.spacing))*den)
+            bars = (-E^2/den) .* [1,dt/(2big(eps0)),1-phi,-.7*(phi-a)/tau]
+            Float64(E^2/2),Float64.(bars)
+        end
+        for method in (gradient3d,ad_gradient3d)
+            result = method(grid,model,p,[p],[w],zeros(1,1);mask,pole_gradients=true)
+            g = result.gradient
+            @test result.misfit ≈ loss rtol=32eps() atol=nextfloat(0.)
+            for (v,b) in zip((g.eps_inf,g.sigma,g.strengths[1],g.relaxation_times[1]),ref)
+                @test only(v) ≈ b rtol=64eps() atol=nextfloat(0.)
+            end
+        end
+    end
+
+    # A small source density need not give a small field.
+    grid = YeeGrid3D(4,4,4;spacing=.01,dt=2e-146)
+    model = DebyeModel3D(1e-268,0.)
+    E = only(forward3d(grid,model,p,[p],[2e-133]))
+    g = gradient3d(grid,model,p,[p],[2e-133],zeros(1,1);mask).gradient
+    @test only(g.eps_inf) ≈ -E^2/1e-268 rtol=32eps()
+end
+
 @testset "3D half-squared residual across Float64 scales" begin
     g=YeeGrid3D(4,4,4;spacing=.01)
     p=YeePoint3D(2,2,2,:Ey)
