@@ -151,14 +151,7 @@ function image_seeds(grid,mask,image,host)
     ratio=grid.spacing./grid.spacing[1]
     delta=image-host
     a=abs.(delta[cells])
-    lo,hi=extrema(a)
-    hi>lo || error("the cellwise image has no contrast")
-    function between(t)
-        f=a.>=t
-        count(f)*count(.!f)*(mean(a[f])-mean(a[.!f]))^2
-    end
-    levels=range(lo,hi;length=64)[2:end-1]
-    threshold=levels[argmax(between.(levels))]
+    threshold=GPRADFWI._inclusion_threshold(a)
     offsets=CartesianIndex.(((1,0,0),(-1,0,0),(0,1,0),(0,-1,0),(0,0,1),(0,0,-1)))
     seeds=Vector{Float64}[]
     for sign in (1.,-1.)

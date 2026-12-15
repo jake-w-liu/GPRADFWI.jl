@@ -55,6 +55,20 @@ end
     @test @allocated(ex.trial_loss!(work,a,host,w,data)) <= 4096
 end
 
+@testset "The 3D image threshold separates adjacent contrast levels" begin
+    grid=(;spacing=(.01,.01,.01))
+    host=fill(4.,8,8,8)
+    mask=falses(size(host))
+    mask[2:7,2:7,2:7].=true
+    # The only nonempty split isolates one cell. Some interior thresholds
+    # round to the lower level and would leave the lower class empty.
+    image=fill(12.,size(host))
+    image[3,3,3]=nextfloat(12.)
+    seed=only(Inversion3DExample.image_seeds(grid,mask,image,host))
+    @test seed[1:3]==[3.,3.,3.]
+    @test last(seed)==image[3,3,3]
+end
+
 @testset "Archived 3D acquisition, truth and priors" begin
     ctx=problem()
     rows=rows_from_csv(joinpath(@__DIR__,"..","benchmarks","results","inversion3d.csv"))
