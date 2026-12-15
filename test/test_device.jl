@@ -1,5 +1,32 @@
 import KernelAbstractions as KA
 
+@testset "Device source increments can outlive the current density" begin
+    # The first co-located field equals dt * current / (eps0 * eps_inf * area).
+    # The middle lane uses an ordinary density. The last batch is short.
+    for (T,dx) in ((Float32,1e8),(Float64,1e150),(Float64,1e155))
+        c = create_config(nx=7,ny=7,nt=1,npml=0,dx=dx,fc=1.,src_ix=3,src_iy=3,
+                          rx_ix_list=[3],rx_iy=3)
+        e = fill(2.,7,7)
+        z = zero(e)
+        waves = [[1e-30],[1e10],[-2e-30]]
+        @test iszero(T(first(waves[1])/BigFloat(dx)^2))
+        expected = [Float64(T(BigFloat(c.dt)*only(w)/(2*eps0*BigFloat(dx)^2))) for w in waves]
+        @test all(x -> floatmin(T) <= abs(x) < Inf,expected)
+        backend = KA.CPU()
+        single = @inferred run_forward!(backend,c,e,z,z,z,waves[1];precision=T)
+        @test only(single) ≈ first(expected) rtol=4eps(T)
+        # With a unit residual, the derivative is -E / eps_inf.
+        mask = falses(7,7)
+        mask[3,3] = true
+        g = device_gradient(backend,[2.],c,fill(-1.,1,1),waves[1],e,z,z,z,mask,:eps_inf;precision=T)
+        @test only(g.gradient) ≈ -first(expected)/2 rtol=5eps(T)
+        for batch_size in (1,2,3)
+            traces = run_forward_survey(fill(c,3),waves,e,z,z,z;backend,precision=T,batch_size)
+            @test all(isapprox.(only.(traces),expected;rtol=4eps(T)))
+        end
+    end
+end
+
 @testset "Host kernels reuse read-only 2D coefficients" begin
     c = create_config(nx=64,ny=48,dx=.01,nt=3,npml=2,fc=6e8,src_ix=3,src_iy=4,
                       rx_iy=4,rx_ix_list=[3,4])

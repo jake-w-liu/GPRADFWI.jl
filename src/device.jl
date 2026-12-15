@@ -47,7 +47,7 @@ end
 end
 
 @kernel function _device_e!(E, Hx, Hy, P, psi_x, psi_y, ex, ey, dc, grid,
-                            source_nodes, source_density, first_rx, next_rx, rec, slots, tape, n)
+                            source_nodes, source_density, correction, first_rx, next_rx, rec, slots, tape, n)
     ii,jj,shot = @index(Global, NTuple)
     i, j = ii+1, jj+1
     @inbounds begin
@@ -62,12 +62,16 @@ end
             vy += _stretch!(psi_y,(i,iy,shot),ey,j,dhx)
         end
         forcing = vx*grid.idx - vy*grid.idy
-        if i + (j-1)*grid.nx == source_nodes[shot]
+        at_source = i + (j-1)*grid.nx == source_nodes[shot]
+        if at_source
             forcing += source_density[n,shot]
         end
         e = dc.ca[i,j]*E[i,j,shot] + dc.cb[i,j]*forcing
         for pole in axes(P,3)
             e += dc.cp[i,j,pole]*P[i,j,pole,shot]
+        end
+        if !isnothing(correction) && at_source
+            e += correction[n,shot]
         end
         E[i,j,shot] = e
         for pole in axes(P,3)
@@ -196,7 +200,8 @@ function _device_model(backend, config, dc_host, mask, ::Type{T}) where T
             hdx=T(config.dt/(mu0*config.dx)), hdy=T(config.dt/(mu0*config.dy)))
     slots = isnothing(mask) ? KA.zeros(backend, Int32, 0, 0) :
                              _upload(backend, Int32, _build_idx_map(mask,Int32))
-    return (; grid, dc, slots, hx, hy, ex, ey, nc, key=_native_grid_key(config))
+    # Keep a host reference for the rare source increment below.
+    return (; grid, dc, slots, hx, hy, ex, ey, nc, source_cb=dc_host.cb, key=_native_grid_key(config))
 end
 
 function _device_workspace(backend, config, np, nc, width, channels, kind, ::Type{T}) where T
@@ -225,13 +230,14 @@ function _device_workspace(backend, config, np, nc, width, channels, kind, ::Typ
               next_rx=KA.allocate(backend, Int32, (channels,)))
 end
 
-function _load_device_shots!(buf, configs, waveforms, ids, ::Type{T}) where T
+function _load_device_shots!(buf, configs, waveforms, ids, ::Type{T}, source_cb=nothing) where T
     c = configs[first(ids)]
     channels = sum(s -> length(configs[s].rx_ix), ids)
     width = length(ids)
     (; first_rx, next_rx, nodes, density) = isnothing(buf.staging) ? buf : buf.staging
     fill!(@view(first_rx[:,:,1:width]), 0)
     offset = 0
+    correction = nothing
     for (lane, s) in enumerate(ids)
         shot = configs[s]
         nodes[lane] = shot.source.ix + (shot.source.iy-1) * c.nx
@@ -240,6 +246,18 @@ function _load_device_shots!(buf, configs, waveforms, ids, ::Type{T}) where T
             sample = waveforms[s][n]
             density[n,lane] = floatmin(Float64) <= area < Inf ? T(sample / area) :
                 T(_scaled_product_ratio(1.0, Float64(sample), c.dx, c.dy))
+            # A density below the normal range can still drive a normal
+            # field. Form that increment before rounding the ratio, leaving
+            # the usual source and vanishing wavelet tails unchanged.
+            if !isnothing(source_cb) && abs(density[n,lane]) < floatmin(T) && !iszero(sample)
+                cb = Float64(T(source_cb[nodes[lane]]))
+                delta = T(_scaled_product_ratio(cb, Float64(sample), c.dx, c.dy))
+                if abs(delta) >= floatmin(T)
+                    isnothing(correction) && (correction = zeros(T,c.nt,width))
+                    correction[n,lane] = delta
+                    density[n,lane] = zero(T)
+                end
+            end
         end
         for r in reverse(eachindex(shot.rx_ix))
             i, j = shot.rx_ix[r], shot.rx_iy[r]
@@ -256,7 +274,9 @@ function _load_device_shots!(buf, configs, waveforms, ids, ::Type{T}) where T
         copyto!(buf.nodes, 1, nodes, 1, width)
         copyto!(buf.density, 1, density, 1, c.nt*width)
     end
-    return channels
+    # Keep the ordinary integer result. A tuple containing an optional
+    # matrix allocates even when the batch needs no correction.
+    return isnothing(correction) ? channels : (channels,correction)
 end
 
 _zero_device_fields!(fields) = foreach(a -> fill!(a, zero(eltype(a))), fields)
@@ -293,14 +313,21 @@ function _device_group(backend, configs, observations, waveforms, ids, model,
               Matrix{Float64}(undef,nt,maximum(s -> length(configs[s].rx_ix), ids)) : nothing
     loss_parts = (0.0, 0.0)
     for batch in batches
-        channels = _load_device_shots!(buf, configs, waveforms, batch, T)
+        loaded = _load_device_shots!(buf, configs, waveforms, batch, T, model.source_cb)
+        if loaded isa Int
+            channels = loaded
+            correction = nothing
+        else
+            channels,extra = loaded
+            correction = _upload(backend,T,extra)
+        end
         full = (nx,ny,length(batch))
         interior = (nx-2,ny-2,length(batch))
         _zero_device_fields!(state)
         for n in 1:nt
             hk!(state.E,state.Hx,state.Hy,state.hx,state.hy,model.hx,model.hy,model.grid; ndrange=full)
             ek!(state.E,state.Hx,state.Hy,state.P,state.ex,state.ey,model.ex,model.ey,
-                model.dc,model.grid,buf.nodes,buf.density,buf.first_rx,buf.next_rx,
+                model.dc,model.grid,buf.nodes,buf.density,correction,buf.first_rx,buf.next_rx,
                 buf.rec,model.slots,buf.tape,n; ndrange=interior)
         end
         KA.synchronize(backend)
