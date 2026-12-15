@@ -791,7 +791,9 @@ function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,rev
         residual .= _r3_scaled_residual.(recorded,plan.observed,shift)
     end
     all(isfinite,residual) || throw(DomainError(extrema(residual),"nonfinite 3D waveform residual"))
-    residual_norm=norm(residual)*sqrt(ldexp(weight,-2shift))
+    # Short residuals can have subnormal squares even when their norm
+    # is normal. Rescale before rounding the half-squared loss.
+    residual_norm=_gradient_norm(residual)*sqrt(ldexp(weight,-2shift))
     misfit=(0.5*residual_norm)*residual_norm
     isfinite(misfit) || throw(DomainError(misfit,"3D waveform loss exceeds Float64 range"))
     # Keep each channel in the norm. Only the transpose combines cotangents,

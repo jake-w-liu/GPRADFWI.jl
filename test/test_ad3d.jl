@@ -245,7 +245,9 @@ end
     p=YeePoint3D(2,2,2,:Ey)
     m=DebyeModel3D(2.5,0.)
     mask=falses(size(g)); mask[2,2,2]=true
-    for (datum,nt) in ((1.5e154,1),(1e-162,101))
+    # A single squared datum can round to the least subnormal before
+    # halving, even though the half-square itself should round up.
+    for (datum,nt) in ((1.5e154,1),(1e-162,101),(1.2*0x1p-537,1),(1.2*0x1p-537,9))
         data=fill(datum,nt,1); wave=zeros(nt)
         expected=Float64(big(nt)*big(datum)^2/2)
         @test expected>0 && isfinite(expected)
