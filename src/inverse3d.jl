@@ -449,6 +449,23 @@ function _r3n_forward!(ctx,state,plan,runs,tape,qtape,rec)
     return nothing
 end
 
+# The reverse sweeps one z plane at a time, all three components per plane, as
+# in the forward solver: the updates of one phase are independent of each
+# other, so the bits do not change while each plane is read from cache.
+@inline function _r3n_ephases!(d,te,w,dc,profiles,g,planes)
+    for k in planes
+        _r3n_esweeps!(d,te,w,dc,profiles,g,k:k)
+    end
+    return nothing
+end
+
+@inline function _r3n_hphases!(d,te,w,profiles,g,planes)
+    for k in planes
+        _r3n_hsweeps!(d,te,w,profiles,g,k:k)
+    end
+    return nothing
+end
+
 # `d` is the wavefield workspace, reset to the zero terminal adjoint. Tasks own
 # complete z planes, as in the forward step: a sweep writes only its own planes
 # and the arrays that it gathers from are not written during that sweep.
@@ -464,13 +481,13 @@ function _r3n_reverse!(ctx,d,transpose,plan,runs,sens,tape,qtape,rec,nt)
             _r3n_runs(columns -> _r3n_hold_poles!(qtape,d.Q,runs,columns,n,nvoxels),tasks,nruns,size(tape,1))
         if tasks==1
             _flush_subnormals() do
-                _r3n_esweeps!(d,te,w,dc,profiles,g,1:nz)
+                _r3n_ephases!(d,te,w,dc,profiles,g,1:nz)
                 _r3n_accumulate!(grad,w,tape,qtape,sens,runs,1:nruns,g.epsdt,n)
             end
         else
             # The subnormal mode belongs to the thread, so every task sets it.
             Threads.@threads :dynamic for t in 1:tasks
-                _flush_subnormals(() -> _r3n_esweeps!(d,te,w,dc,profiles,g,_yee3_plane_chunk(t,tasks,nz)))
+                _flush_subnormals(() -> _r3n_ephases!(d,te,w,dc,profiles,g,_yee3_plane_chunk(t,tasks,nz)))
             end
             # Every run has its own history rows and gradient entries.
             Threads.@threads :dynamic for t in 1:min(tasks,nruns)
@@ -480,10 +497,10 @@ function _r3n_reverse!(ctx,d,transpose,plan,runs,sens,tape,qtape,rec,nt)
         end
         _r3n_inject!(d,plan,rec,n,false)
         if tasks==1
-            _flush_subnormals(() -> _r3n_hsweeps!(d,te,w,profiles,g,1:nz))
+            _flush_subnormals(() -> _r3n_hphases!(d,te,w,profiles,g,1:nz))
         else
             Threads.@threads :dynamic for t in 1:tasks
-                _flush_subnormals(() -> _r3n_hsweeps!(d,te,w,profiles,g,_yee3_plane_chunk(t,tasks,nz)))
+                _flush_subnormals(() -> _r3n_hphases!(d,te,w,profiles,g,_yee3_plane_chunk(t,tasks,nz)))
             end
         end
     end
