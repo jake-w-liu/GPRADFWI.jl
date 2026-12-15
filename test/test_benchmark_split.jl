@@ -79,6 +79,26 @@ GPRADFWI._native_layout(::typeof(probe_step!)) = GPRADFWI._native_layout(GPRADFW
     @test state.Ez[14, 9] == last(run_forward!(cfg, eps_inf, d, t, sigma, q.wave))
 end
 
+@testset "Split AD uses the same receiver grouping and seed as the combined sweep" begin
+    cfg = create_config(nx=14,ny=12,dx=.01,fc=500e6,npml=2,nt=5,
+                        src_ix=6,src_iy=5,rx_ix_list=[6,6],rx_iy=5)
+    e,d,t,s = map(v -> fill(v,cfg.nx,cfg.ny), (4.,.5,3e-10,.004))
+    mask = falses(size(e)); mask[6,5] = true
+    q = (; cfg,e,d,t,s,mask,x=e[mask],wave=[1e-4; zeros(cfg.nt-1)],obs=zeros(cfg.nt,2))
+    a = split_arguments(q)
+    args = enzyme_arguments(a,q)
+    @test args[end-2].val === nothing
+    @test args[end-1].val == 0x1p128
+    @test args[end].val == GPRADFWI._collocated_receivers(cfg)
+    fwd,rev,args = split_thunks(a,q)
+    tape = fwd(Enzyme.Const(GPRADFWI._ad_block_loss!),args...)[1]
+    rev(Enzyme.Const(GPRADFWI._ad_block_loss!),args...,1.,tape)
+    g = loop_material_gradient(q,a.dmaterial) ./ a.seed_scale
+    ref = hand_adjoint_gradient(q.x,cfg,q.obs,q.wave,e,d,t,s,mask)
+    @test !iszero(only(ref))
+    @test g ≈ ref rtol=1e-12  # same loss, different reduction order
+end
+
 @testset "The isolated step writes a full record at every time" begin
     cfg = create_config(nx=14, ny=12, dx=0.01, fc=650e6, npml=2, nt=8,
                         src_ix=6, src_iy=5, rx_ix_list=[6], rx_iy=5)

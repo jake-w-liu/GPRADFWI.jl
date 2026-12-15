@@ -19,7 +19,7 @@ const SPLIT_HEADER = "scale,part,nx,ny,nt,parameters,repetitions,minimum_seconds
 "The arguments of the single sweep of `_ad_sweep` for the problem `q` (one block of all steps)."
 function split_arguments(q)
     G = GPRADFWI
-    eps_inf, sigma = G._unpack_material_maps(q.x, q.e, q.s, q.mask, :eps_inf)
+    eps_inf, sigma = loop_material_maps(q)
     dc = G._forward_coefficients(q.cfg, eps_inf, q.d, q.t, sigma)
     material, polarization = (; dc.ca, dc.cb, dc.cp), (; dc.c1, dc.c2)
     state, profiles = G._wave_workspace(q.cfg)
@@ -28,9 +28,12 @@ function split_arguments(q)
     record = G._reuse_record!(nothing, 6, G._ad_window_cells(window) * nt)
     rows = (; buffer=zeros(nx), work=zeros(nx))
     receivers = [(q.cfg.rx_iy[r] - 1) * nx + q.cfg.rx_ix[r] - 1 for r in eachindex(q.cfg.rx_ix)]
+    # These shots use the ordinary seed branch of _ad_sweep. Reject drives
+    # requiring its separate scale probe instead of timing a different sweep.
+    maximum(abs,q.wave) <= 0x1p256 || throw(ArgumentError("split benchmark requires an ordinary drive"))
     return (; state, dstate=map(zero, state), material, dmaterial=map(zero, material), rows, drows=map(zero, rows),
               fixed=map(copy, material), polarization, prof=G._ad_profiles(q.cfg, profiles), window, record,
-              receivers, parts=zeros(2))
+              receivers, parts=zeros(2), seed_scale=0x1p128, groups=G._collocated_receivers(q.cfg))
 end
 
 function enzyme_arguments(a, q)
@@ -38,7 +41,8 @@ function enzyme_arguments(a, q)
             Enzyme.Duplicated(a.rows, a.drows), Enzyme.Const(a.fixed), Enzyme.Const(a.polarization),
             Enzyme.Const(a.prof), Enzyme.Const(q.cfg), Enzyme.Const(q.wave), Enzyme.Const(q.obs),
             Enzyme.Const(a.window), Enzyme.Const(a.record), Enzyme.Const(a.receivers),
-            Enzyme.Const(1), Enzyme.Const(q.cfg.nt), Enzyme.Const(a.parts), Enzyme.Const(Val(:single)))
+            Enzyme.Const(1), Enzyme.Const(q.cfg.nt), Enzyme.Const(a.parts), Enzyme.Const(Val(:single)),
+            Enzyme.Const(nothing), Enzyme.Const(a.seed_scale), Enzyme.Const(a.groups))
 end
 
 "Reset the arrays of one sweep: zero state and shadows, as `_ad_sweep` leaves them before its single block."
@@ -114,10 +118,7 @@ function split_worker(scale, reps, path)
     end
     # The split sweep returns the coefficient sensitivities of the combined sweep.
     combined = checkpointed_gradient(p.x, p.cfg, p.obs, p.wave, p.e, p.d, p.t, p.s, p.mask)
-    pairing = zeros(length(p.x))
-    Enzyme.autodiff(Enzyme.Reverse, G._material_pairing, Enzyme.Active, Enzyme.Duplicated(copy(p.x), pairing),
-                    Enzyme.Const(p.e), Enzyme.Const(p.d), Enzyme.Const(p.t), Enzyme.Const(p.s), Enzyme.Const(p.mask),
-                    Enzyme.Const(:eps_inf), Enzyme.Const(p.cfg.dt), Enzyme.Const(f.a.dmaterial))
+    pairing = loop_material_gradient(p, f.a.dmaterial) ./ f.a.seed_scale
     difference = norm(pairing - combined.gradient) / norm(combined.gradient)
     difference < 1e-12 || error("the split sweep differs from checkpointed_gradient by $difference")
     seconds = Dict(k => Float64[] for k in order)
