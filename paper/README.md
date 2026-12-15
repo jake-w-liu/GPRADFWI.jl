@@ -118,10 +118,10 @@ julia +1.13.5 --threads=1,4 --project=. examples/benchmark_gprmax3d.jl checks/gp
 The first two reproduce their tables on any machine. The third needs a Python
 interpreter with gprMax 4.0.2. The archived table was measured at commit
 fabeecc with Julia 1.12.7; the article quotes only its agreement columns.
-The 3D solver has changed since, but on the three scenes of the table it
-gives receiver traces that are bitwise identical to those of that commit
-(Float64 on the processor, one and four threads, a 900 MHz Ricker source),
-so the agreement still holds for the current code.
+The agreement columns describe the archived run. The current 3D solver
+evaluates the Debye weights with a longer series for `dt/tau < 1`.
+This can change the last bits of the receiver traces in the two
+dispersive scenes.
 
 The `joint` group in `run_3d.sh` uses the GPU for the field solves and one default Julia thread for the Enzyme derivatives of the Debye properties at the boundary. It supplies the primary clean, noisy and fixed-pole results, including the fitted model and the history of the free fit. The numerical macros require those files. After regenerating a scene, rerun its CPU check before combining scores. Each replay records the identity of its inputs. Recheck older scenes too if the saved replay lacks an input hash. The `width` column of the object histories measures the transition width in x cells. The history records the training loss at each stage. The profiles also report losses recomputed on the CPU. The asymmetric scene and the `properties` and `properties_noisy` jobs of `exp_crosstalk.jl` provide additional checks.
 
