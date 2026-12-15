@@ -76,7 +76,11 @@ end
 function table(path)
     lines = filter(l -> !startswith(l, '#') && !isempty(strip(l)), readlines(path))
     names = Symbol.(split(first(lines), ','))
-    cells = [split(l, ',') for l in lines[2:end]]
+    cells = [split(l, ','; keepempty=true) for l in lines[2:end]]
+    for (k, row) in enumerate(cells)
+        length(row) == length(names) ||
+            error("wrong column count in data row $k of $path: expected $(length(names)), got $(length(row))")
+    end
     # A column is numeric when its filled cells are numbers; an empty cell is then NaN.
     function column(k)
         v = [c[k] for c in cells]

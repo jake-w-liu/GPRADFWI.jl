@@ -22,3 +22,17 @@ end
     @test all(t -> all(dx -> isapprox(dx, 0.005; rtol=0, atol=2eps(1.0)), diff(t.fields[:x])), traces)
     @test traces[1].fields[:y][26] == traces[5].fields[:y][21] == 15
 end
+
+@testset "Figure tables keep values in the declared columns" begin
+    mktempdir() do dir
+        path = joinpath(dir, "trace.csv")
+        header = "iteration,data,eps_contrast,sigma_contrast\n0,100,0,0\n"
+        write(path, header * "1,75,2,-0.004,0.002\n")
+        @test_throws "column count" table(path)
+        write(path, header * "1,75,2\n")
+        @test_throws "column count" table(path)
+        write(path, header * "1,75,,0.002\n")
+        t = table(path)
+        @test isnan(last(t.eps_contrast)) && last(t.sigma_contrast) == 0.002
+    end
+end
