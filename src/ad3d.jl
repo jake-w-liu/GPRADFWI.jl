@@ -41,7 +41,7 @@ end
 
 # Contract the local material coefficients with the cotangents accumulated
 # by the time-step reverse. Each voxel has an independent constitutive law.
-function _ad3_local_pair(einf,sigma,ds::NTuple{P,Float64},ts,dt,ampbars,polebars) where P
+function _ad3_local_pair(einf,sigma,ds::NTuple{P,Float64},ts,dt,ampbars,polebars,ratio) where P
     terms = ntuple(p -> _yee3_pole_terms(ds[p],ts[p],dt),Val(P))
     bold,bnew = 0.0,0.0
     for (instant,_,_,b0,b2) in terms
@@ -49,12 +49,12 @@ function _ad3_local_pair(einf,sigma,ds::NTuple{P,Float64},ts,dt,ampbars,polebars
         bold += b0
         bnew += b2
     end
-    ca,cb,den = _yee3_ampere_terms(einf,sigma,bold,bnew,dt,_ad3_ratio)
+    ca,cb,den = _yee3_ampere_terms(einf,sigma,bold,bnew,dt,ratio)
     result = ca*ampbars[1] + cb*ampbars[2]
     for p in 1:P
         _,a,delta,b0,b2 = terms[p]
         cpbar,c1bar,c0bar,c2bar = polebars[p]
-        cp = _yee3_pole_feedback(delta,ts[p],dt,den,_ad3_ratio)
+        cp = _yee3_pole_feedback(delta,ts[p],dt,den,ratio)
         result += cp*cpbar + a*c1bar + b0*c0bar + b2*c2bar
     end
     return result
@@ -91,10 +91,19 @@ function _ad3_material_gradient(model,bars,cells,dt,::Val{Poles}) where Poles
             polebars=map(bs->map(b->ldexp(b,-shift),bs),polebars)
         end
         active = Poles && !isempty(ds)
-        derivs, = Enzyme.autodiff(Enzyme.Reverse,_ad3_local_pair,Enzyme.Active,
-            Enzyme.Active(einf),Enzyme.Active(_yee3_sample(model.sigma,i)),
-            active ? Enzyme.Active(ds) : Enzyme.Const(ds), active ? Enzyme.Active(ts) : Enzyme.Const(ts),
-            Enzyme.Const(dt),Enzyme.Const(ampbars),Enzyme.Const(polebars))
+        sigma = _yee3_sample(model.sigma,i)
+        args = (Enzyme.Active(einf),Enzyme.Active(sigma),
+                active ? Enzyme.Active(ds) : Enzyme.Const(ds), active ? Enzyme.Active(ts) : Enzyme.Const(ts),
+                Enzyme.Const(dt),Enzyme.Const(ampbars),Enzyme.Const(polebars))
+        # Keep the ordinary reverse free of scaling branches. Even an
+        # untaken branch can change its floating-point evaluation order.
+        # Each pole contributes between zero and its full strength.
+        upper = einf + sum(ds;init=0.) + sigma*(dt/(2eps0))
+        derivs, = if einf < sqrt(floatmin(Float64)) || upper >= sqrt(floatmax(Float64))
+            Enzyme.autodiff(Enzyme.Reverse,_ad3_local_pair,Enzyme.Active,args...,Enzyme.Const(_ad3_ratio))
+        else
+            Enzyme.autodiff(Enzyme.Reverse,_ad3_local_pair,Enzyme.Active,args...,Enzyme.Const(/))
+        end
         ge[j],gs[j] = ldexp(derivs[1],shift),ldexp(derivs[2],shift)
         if active
             for p in eachindex(ds)
