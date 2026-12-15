@@ -1811,7 +1811,8 @@ from("numLoadHigh") do
     check_pass_times(only(t for t in inputs if hasproperty(t, :part)), :part)
     check_pass_times(only(t for t in inputs if hasproperty(t, :form)), :form)
     loads = reduce(vcat, [t.other_load_processors for t in inputs])
-    maximum(TIMING_LOADS) <= maximum(loads) || error("a quoted timing row is missing from the load tables")
+    # Each quoted row is a row of these tables, so its load occurs among theirs.
+    issubset(TIMING_LOADS, loads) || error("a quoted timing row is missing from the load tables")
     define("numLoadHigh", load_bound(loads))
 end
 
