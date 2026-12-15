@@ -11,12 +11,11 @@ using Enzyme: EnzymeRules
 #   Hy(i,j) lives at (i+1/2, j), between Ez(i,j) and Ez(i+1,j)
 #
 # Update order per time step n:
-#   1. Update Hx, Hy from Ez  (H^{n+1/2} from E^n)
-#   2. Update CPML ψ for H
-#   3. Update Ez from Hx, Hy  (E^{n+1} from H^{n+1/2}), with Debye ADE
-#   4. Update CPML ψ for E
-#   5. Add source
-#   6. Record receivers
+#   1. Update Hx, Hy from Ez  (H^{n+1/2} from E^n); the same loops update the CPML ψ of H
+#   2. Update Ez from Hx, Hy  (E^{n+1} from H^{n+1/2}), with the Debye ADE; the same
+#      loops update the CPML ψ of E
+#   3. Add source
+#   4. Record receivers
 
 @inline function _parameter_stride(param_type::Symbol)
     param_type === :eps_inf && return 1

@@ -45,8 +45,9 @@ end
 """
     init_cpml(config::FDTDConfig) -> CPMLData
 
-Initialize CPML coefficients and zero-valued auxiliary fields.
-Polynomial grading of σ, κ, α from domain interior to PML edge.
+Initialize CPML coefficients and zero-valued auxiliary fields. From the
+interior to the outer edge, σ and κ - 1 grow as the `order`th power of the
+normalized depth and α decreases linearly to zero.
 """
 function init_cpml(config::FDTDConfig)
     _validate_config(config)
@@ -148,7 +149,7 @@ function _pml_distance_h(i::Int, n::Int, npml::Int)
 end
 
 """
-Polynomial PML profile: σ(d), κ(d), α(d) for normalized distance d ∈ [0,1].
+PML profile at normalized depth d ∈ [0,1]: σ and κ - 1 graded as d^order, α as 1 - d.
 """
 function _pml_profile(d::Float64, npml::Int, order::Int,
                       sigma_opt::Float64, kappa_max::Float64, alpha_max::Float64)
