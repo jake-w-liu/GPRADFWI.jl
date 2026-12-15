@@ -274,8 +274,26 @@ end
     grid = YeeGrid3D(4,4,4;spacing=.01,dt=2e-146)
     model = DebyeModel3D(1e-268,0.)
     E = only(forward3d(grid,model,p,[p],[2e-133]))
-    g = gradient3d(grid,model,p,[p],[2e-133],zeros(1,1);mask).gradient
-    @test only(g.eps_inf) ≈ -E^2/1e-268 rtol=32eps()
+    for method in (gradient3d,ad_gradient3d)
+        g = method(grid,model,p,[p],[2e-133],zeros(1,1);mask).gradient
+        @test only(g.eps_inf) ≈ -E^2/1e-268 rtol=32eps()
+    end
+end
+
+@testset "Constitutive pullback at extreme permittivities" begin
+    for (e,dt,w) in ((1e-268,2e-146,2e-133),(1e200,2e-11,1e151),
+                     (1e-308,2e-168,1e-161))
+        # One collocated first step. The cotangent of cb is -E times
+        # the current density. Differentiate the physical loss directly.
+        model = DebyeModel3D(e,0.)
+        density = w/.01^3
+        E = -(dt/eps0/e)*density
+        bars = (ca=[0.],cb=[-E*density],cp=zeros(1,0))
+        g = GPRADFWI._ad3_material_gradient(model,bars,[1],dt,Val(false))
+        ge = -E^2/e
+        @test only(g.eps_inf) ≈ ge rtol=32eps()
+        @test only(g.sigma) ≈ ge*(dt/(2eps0)) rtol=32eps()
+    end
 end
 
 @testset "3D half-squared residual across Float64 scales" begin

@@ -29,6 +29,16 @@ function _ad3_block!(state, amp, pol, profiles, g, source, receivers, current, o
     return ordinary + raw_tiny
 end
 
+# The reverse of division can square the denominator. Scale both
+# arguments by the same power of two when that square is out of range.
+@inline function _ad3_ratio(x,den)
+    if den < sqrt(floatmin(Float64)) || den > sqrt(floatmax(Float64))
+        shift = -1-exponent(den)
+        return ldexp(x,shift)/ldexp(den,shift)
+    end
+    return x/den
+end
+
 # Contract the local material coefficients with the cotangents accumulated
 # by the time-step reverse. Each voxel has an independent constitutive law.
 function _ad3_local_pair(einf,sigma,ds::NTuple{P,Float64},ts,dt,ampbars,polebars) where P
@@ -39,12 +49,12 @@ function _ad3_local_pair(einf,sigma,ds::NTuple{P,Float64},ts,dt,ampbars,polebars
         bold += b0
         bnew += b2
     end
-    ca,cb,den = _yee3_ampere_terms(einf,sigma,bold,bnew,dt)
+    ca,cb,den = _yee3_ampere_terms(einf,sigma,bold,bnew,dt,_ad3_ratio)
     result = ca*ampbars[1] + cb*ampbars[2]
     for p in 1:P
         _,a,delta,b0,b2 = terms[p]
         cpbar,c1bar,c0bar,c2bar = polebars[p]
-        cp = _yee3_pole_feedback(delta,ts[p],dt,den)
+        cp = _yee3_pole_feedback(delta,ts[p],dt,den,_ad3_ratio)
         result += cp*cpbar + a*c1bar + b0*c0bar + b2*c2bar
     end
     return result
@@ -71,14 +81,18 @@ function _ad3_material_gradient(model,bars,cells,dt,::Val{Poles}) where Poles
         end
         # A constitutive cotangent can be subnormal even when dividing by
         # the material denominator produces a representable physical gradient.
-        shift=0<magnitude<sqrt(floatmin(Float64)) ? exponent(magnitude) : 0
+        # A tiny permittivity can already amplify the cotangent enough
+        # to overflow if it is first scaled up to unit magnitude.
+        einf = _yee3_sample(model.eps_inf,i)
+        shift = 0 < magnitude < sqrt(floatmin(Float64)) && einf >= sqrt(floatmin(Float64)) ?
+                exponent(magnitude) : 0
         if shift!=0
             ampbars=map(b->ldexp(b,-shift),ampbars)
             polebars=map(bs->map(b->ldexp(b,-shift),bs),polebars)
         end
         active = Poles && !isempty(ds)
         derivs, = Enzyme.autodiff(Enzyme.Reverse,_ad3_local_pair,Enzyme.Active,
-            Enzyme.Active(_yee3_sample(model.eps_inf,i)),Enzyme.Active(_yee3_sample(model.sigma,i)),
+            Enzyme.Active(einf),Enzyme.Active(_yee3_sample(model.sigma,i)),
             active ? Enzyme.Active(ds) : Enzyme.Const(ds), active ? Enzyme.Active(ts) : Enzyme.Const(ts),
             Enzyme.Const(dt),Enzyme.Const(ampbars),Enzyme.Const(polebars))
         ge[j],gs[j] = ldexp(derivs[1],shift),ldexp(derivs[2],shift)

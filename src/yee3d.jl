@@ -248,18 +248,18 @@ end
     return z,a,delta,de*wo,de*wn
 end
 
-@inline function _yee3_pole_feedback(delta,tau,dt,den)
+@inline function _yee3_pole_feedback(delta,tau,dt,den,ratio=(/))
     if _yee3_slow_pole(delta,tau) && !iszero(tau)
         # As above, 1-exp(-r) = r to working precision in this range.
         return _scaled_product_ratio(dt,1.0,tau,den)
     end
-    return delta/den
+    return ratio(delta,den)
 end
 
-@inline function _yee3_ampere_terms(einf,sigma,bold,bnew,dt)
+@inline function _yee3_ampere_terms(einf,sigma,bold,bnew,dt,ratio=(/))
     loss = sigma*(dt/(2eps0))
     denominator = einf+bnew+loss
-    return (einf-bold-loss)/denominator,(dt/eps0)/denominator,denominator
+    return ratio(einf-bold-loss,denominator),ratio(dt/eps0,denominator),denominator
 end
 
 # The pole terms of cell `i`, pole after pole. A model may mix scalar and
