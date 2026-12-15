@@ -243,18 +243,19 @@ end
 # `_yee3_hsweep!`/`_yee3_esweep!`, written out because a loop over tiles that mix
 # differentiated memories and constant profiles would put both in one aggregate.
 
-@inline function _ad3_h_one!(S, g, ::Val{C}, ra, MA, PA, offa, rb, MB, PB, offb) where {C}
+@inline function _ad3_h_one!(S, g, ::Val{C}, ra, MA, PA, offa, rb, MB, PB, offb, planes) where {C}
     A, B = mod1(C + 1, 3), mod1(C + 2, 3)
     n, p = g.n, g.p
     r = ntuple(axis -> axis == A ? ra : (axis == B ? rb : 1:n[C]), Val(3))
-    (isempty(r[1]) || isempty(r[2]) || isempty(r[3])) && return nothing
+    r3 = intersect(r[3], planes)
+    (isempty(r[1]) || isempty(r[2]) || isempty(r3)) && return nothing
     _ad3_h!(S.H[C]..., S.E[B]..., S.E[A]..., S.T..., MA..., PA..., MB..., PB..., Val(C), n[1], n[2], n[1] * n[2],
-            2p[A], 2p[B], first(r[1]), last(r[1]), first(r[2]), last(r[2]), first(r[3]), last(r[3]), offa, offb,
+            2p[A], 2p[B], first(r[1]), last(r[1]), first(r[2]), last(r[2]), first(r3), last(r3), offa, offb,
             g.invh[A], g.invh[B], g.dtmu)
     return nothing
 end
 
-@inline function _ad3_h_sweep!(S, K, g, ::Val{C}) where {C}
+@inline function _ad3_h_sweep!(S, K, g, ::Val{C}, planes) where {C}
     A, B = mod1(C + 1, 3), mod1(C + 2, 3)
     n, p = g.n, g.p
     N = _NO_ARRAY
@@ -262,15 +263,15 @@ end
     a1, a2, a3 = 1:p[A], (p[A]+1):(n[A]-p[A]-1), (n[A]-p[A]):(n[A]-1)
     b1, b2, b3 = 1:p[B], (p[B]+1):(n[B]-p[B]-1), (n[B]-p[B]):(n[B]-1)
     oa, ob = n[A] - 2p[A] - 1, n[B] - 2p[B] - 1
-    _ad3_h_one!(S, g, Val(C), a1, MA, PA, 0, b1, MB, PB, 0)
-    _ad3_h_one!(S, g, Val(C), a2, N, NP, 0, b1, MB, PB, 0)
-    _ad3_h_one!(S, g, Val(C), a3, MA, PA, oa, b1, MB, PB, 0)
-    _ad3_h_one!(S, g, Val(C), a1, MA, PA, 0, b2, N, NP, 0)
-    _ad3_h_one!(S, g, Val(C), a2, N, NP, 0, b2, N, NP, 0)
-    _ad3_h_one!(S, g, Val(C), a3, MA, PA, oa, b2, N, NP, 0)
-    _ad3_h_one!(S, g, Val(C), a1, MA, PA, 0, b3, MB, PB, ob)
-    _ad3_h_one!(S, g, Val(C), a2, N, NP, 0, b3, MB, PB, ob)
-    _ad3_h_one!(S, g, Val(C), a3, MA, PA, oa, b3, MB, PB, ob)
+    _ad3_h_one!(S, g, Val(C), a1, MA, PA, 0, b1, MB, PB, 0, planes)
+    _ad3_h_one!(S, g, Val(C), a2, N, NP, 0, b1, MB, PB, 0, planes)
+    _ad3_h_one!(S, g, Val(C), a3, MA, PA, oa, b1, MB, PB, 0, planes)
+    _ad3_h_one!(S, g, Val(C), a1, MA, PA, 0, b2, N, NP, 0, planes)
+    _ad3_h_one!(S, g, Val(C), a2, N, NP, 0, b2, N, NP, 0, planes)
+    _ad3_h_one!(S, g, Val(C), a3, MA, PA, oa, b2, N, NP, 0, planes)
+    _ad3_h_one!(S, g, Val(C), a1, MA, PA, 0, b3, MB, PB, ob, planes)
+    _ad3_h_one!(S, g, Val(C), a2, N, NP, 0, b3, MB, PB, ob, planes)
+    _ad3_h_one!(S, g, Val(C), a3, MA, PA, oa, b3, MB, PB, ob, planes)
     return nothing
 end
 
@@ -314,15 +315,17 @@ end
     return nothing
 end
 
-@inline function _ad3_e_one!(S, K, g, w, slot, poles, ::Val{C}, ra, MA, PA, offa, rb, MB, PB, offb) where {C}
+@inline function _ad3_e_one!(S, K, g, w, slot, poles, ::Val{C}, ra, MA, PA, offa, rb, MB, PB, offb,
+                             planes) where {C}
     A, B = mod1(C + 1, 3), mod1(C + 2, 3)
     r = ntuple(axis -> axis == A ? ra : (axis == B ? rb : 1:(g.n[C]-1)), Val(3))
-    (isempty(r[1]) || isempty(r[2]) || isempty(r[3])) && return nothing
-    _ad3_e_box!(S, K, g, w, slot, poles, Val(C), MA, PA, MB, PB, r[1], r[2], r[3], offa, offb)
+    r3 = intersect(r[3], planes)
+    (isempty(r[1]) || isempty(r[2]) || isempty(r3)) && return nothing
+    _ad3_e_box!(S, K, g, w, slot, poles, Val(C), MA, PA, MB, PB, r[1], r[2], r3, offa, offb)
     return nothing
 end
 
-@inline function _ad3_e_sweep!(S, K, g, w, slot, poles, ::Val{C}) where {C}
+@inline function _ad3_e_sweep!(S, K, g, w, slot, poles, ::Val{C}, planes) where {C}
     A, B = mod1(C + 1, 3), mod1(C + 2, 3)
     n, p = g.n, g.p
     N = _NO_ARRAY
@@ -331,15 +334,15 @@ end
     a1, a2, a3 = 2:p[A], max(2, p[A] + 1):min(n[A] - 1, n[A] - p[A]), (n[A]-p[A]+1):(n[A]-1)
     b1, b2, b3 = 2:p[B], max(2, p[B] + 1):min(n[B] - 1, n[B] - p[B]), (n[B]-p[B]+1):(n[B]-1)
     oa, ob = n[A] - 2p[A], n[B] - 2p[B]
-    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a1, MA, PA, 0, b1, MB, PB, 0)
-    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a2, N, NP, 0, b1, MB, PB, 0)
-    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a3, MA, PA, oa, b1, MB, PB, 0)
-    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a1, MA, PA, 0, b2, N, NP, 0)
-    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a2, N, NP, 0, b2, N, NP, 0)
-    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a3, MA, PA, oa, b2, N, NP, 0)
-    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a1, MA, PA, 0, b3, MB, PB, ob)
-    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a2, N, NP, 0, b3, MB, PB, ob)
-    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a3, MA, PA, oa, b3, MB, PB, ob)
+    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a1, MA, PA, 0, b1, MB, PB, 0, planes)
+    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a2, N, NP, 0, b1, MB, PB, 0, planes)
+    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a3, MA, PA, oa, b1, MB, PB, 0, planes)
+    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a1, MA, PA, 0, b2, N, NP, 0, planes)
+    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a2, N, NP, 0, b2, N, NP, 0, planes)
+    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a3, MA, PA, oa, b2, N, NP, 0, planes)
+    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a1, MA, PA, 0, b3, MB, PB, ob, planes)
+    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a2, N, NP, 0, b3, MB, PB, ob, planes)
+    _ad3_e_one!(S, K, g, w, slot, poles, Val(C), a3, MA, PA, oa, b3, MB, PB, ob, planes)
     return nothing
 end
 
@@ -371,16 +374,26 @@ _ad3_profile_parts(pr) = map(x -> (_parts(x.b)..., _parts(x.c)..., _parts(x.ik).
 _ad3_source_active(w, src) = !isnothing(w) && w.ilo <= src[1] <= w.ihi &&
                              w.jlo <= src[2] <= w.jhi && w.klo <= src[3] <= w.khi
 
-# One step: the production order of `_yee3_native_step!` with the window split.
+# One step: the order of the forward solver's step (`_yee3_fast_step!`), the three
+# components one z plane at a time, with the window split. The updates of a phase
+# are independent, so the fields equal those of `_yee3_native_step!`; each plane
+# of the fields and coefficients is then read while it is in cache, in the
+# primal and in Enzyme's reverse pass.
 @inline function _ad3_window_step!(S, K, state, amp, pol, fixed, profiles, g, source, amplitude,
                                    source_active, w, slot, poles)
-    _ad3_h_sweep!(S, K, g, Val(1))
-    _ad3_h_sweep!(S, K, g, Val(2))
-    _ad3_h_sweep!(S, K, g, Val(3))
+    for k in 1:g.n[3]
+        plane = k:k
+        _ad3_h_sweep!(S, K, g, Val(1), plane)
+        _ad3_h_sweep!(S, K, g, Val(2), plane)
+        _ad3_h_sweep!(S, K, g, Val(3), plane)
+    end
     held = _yee3_hold_source(state, g, source)
-    _ad3_e_sweep!(S, K, g, w, slot, poles, Val(1))
-    _ad3_e_sweep!(S, K, g, w, slot, poles, Val(2))
-    _ad3_e_sweep!(S, K, g, w, slot, poles, Val(3))
+    for k in 1:g.n[3]
+        plane = k:k
+        _ad3_e_sweep!(S, K, g, w, slot, poles, Val(1), plane)
+        _ad3_e_sweep!(S, K, g, w, slot, poles, Val(2), plane)
+        _ad3_e_sweep!(S, K, g, w, slot, poles, Val(3), plane)
+    end
     if source_active
         _yee3_drive_source!(state, amp, pol, profiles, g, source, amplitude, held)
     else
