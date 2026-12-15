@@ -907,7 +907,8 @@ end
 # an absolute time is the fastest run of its row. Each row also records the processors that the
 # rest of the machine kept busy during its timed calls; the Method section gives the largest such
 # load of the rows quoted in the text (numLoadHigh, at the end of this file).
-const TIMING_LOADS = Float64[]
+# Equal load measurements can belong to different methods or repetitions.
+const TIMING_LOADS = Set{NamedTuple}()
 
 # Median(time / ref) >= min(time) * median(1 / ref) >= min(time) / median(ref).
 # For even counts the latter inequality is the arithmetic-harmonic mean
@@ -935,7 +936,7 @@ end
 function timed(r)
     hasproperty(r, :other_load_processors) || error("the timing table does not give the load of the machine")
     hasproperty(r, :loops) && check_2d_time(r)
-    push!(TIMING_LOADS, r.other_load_processors)
+    push!(TIMING_LOADS, r)
     return r
 end
 over_forward(r) = r.paired_over_forward
@@ -1254,6 +1255,12 @@ function load_bound(loads)
     return count_text(ceil(high))
 end
 
+function quoted_load_bound(tables, quoted=TIMING_LOADS)
+    rows = Set{NamedTuple}(at(t, k) for t in tables for k in eachindex(t.other_load_processors))
+    issubset(quoted, rows) || error("a quoted timing row is missing from the load tables")
+    return load_bound([r.other_load_processors for r in rows])
+end
+
 function check_thread_repetitions(t)
     one = (t.default_threads .== 1) .& (t.interactive_threads .== 1)
     two = (t.default_threads .== 2) .& (t.interactive_threads .== 1)
@@ -1286,6 +1293,9 @@ from("numThreadFactor", "numThreadAtomicAdds", "numThreadLoadHigh") do
     factor = median(t.ad_over_forward[two]) / median(t.ad_over_forward[one])
     factor > 1.2 || error("two default threads do not slow the AD gradient; revise the text on threads")
     check_thread_ratios(t)
+    for k in eachindex(t.repetition)
+        timed(at(t, k))
+    end
     define("numThreadFactor", sig(factor, 2))
     define("numThreadAtomicAdds", count_text(only(atomics)))
     define("numThreadLoadHigh", load_bound(t.other_load_processors))
@@ -1812,10 +1822,7 @@ from("numLoadHigh") do
     # Check the complete timing set here so partial comparisons can use just the ratios.
     check_pass_times(only(t for t in inputs if hasproperty(t, :part)), :part)
     check_pass_times(only(t for t in inputs if hasproperty(t, :form)), :form)
-    loads = reduce(vcat, [t.other_load_processors for t in inputs])
-    # Each quoted row is a row of these tables, so its load occurs among theirs.
-    issubset(TIMING_LOADS, loads) || error("a quoted timing row is missing from the load tables")
-    define("numLoadHigh", load_bound(loads))
+    define("numLoadHigh", quoted_load_bound(inputs))
 end
 
 # A macro that the manuscript uses but no table defines is written as "??",

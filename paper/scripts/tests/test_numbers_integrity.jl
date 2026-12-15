@@ -329,6 +329,11 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
 
     @testset "Thread cost uses each repetition once and its own forward time" begin
         trials = table(joinpath(BENCH, "threads_primary.csv"))
+        # Repetitions in a process share the same load but are distinct rows.
+        @test all(k -> at(trials, k) in TIMING_LOADS, eachindex(trials.repetition))
+        pair = (; repetition=[1, 2], other_load_processors=[5.0, 5.0])
+        @test quoted_load_bound([pair], [at(pair, 1)]) == "5"
+        @test_throws "quoted timing row" quoted_load_bound([subset(pair, 2:2)], [at(pair, 1)])
         @test_nowarn check_thread_repetitions(subset(trials, reverse(eachindex(trials.repetition))))
         @test load_bound([19.95, 19.0]) == "20"
         @test_throws "processor load" load_bound([20.01, 19.0])
