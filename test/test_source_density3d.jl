@@ -1,0 +1,30 @@
+using GPRADFWI, Test
+
+@testset "Normal 3D fields from a tiny source density" begin
+    p = YeePoint3D(2,2,2,:Ey)
+    model = DebyeModel3D(2.,0.)
+    mask = falses(4,4,4)
+    mask[2,2,2] = true
+    for (T,h,w) in ((Float32,1e7,1e-25),(Float32,1e7,1e-19),
+                    (Float64,1e100,1e-30),(Float64,1e100,1e-15))
+        grid = YeeGrid3D(4,4,4;spacing=h)
+        # No curl, polarization or previous field on the first step.
+        E = -BigFloat(grid.dt)*w/(2*BigFloat(eps0)*BigFloat(h)^3)
+        @test abs(T(E)) >= floatmin(T)
+        for backend in (nothing,GPRADFWI.KA.CPU())
+            records = forward3d_survey(grid,model,[p,p,p],[[p],[p],[p]],
+                [[w,1.],[0.,-w],[1.]];backend,precision=T)
+            @test records[1][1] ≈ T(E) rtol=8eps(T)
+            @test records[2][2] ≈ T(-E) rtol=8eps(T)
+            @test records[3][1] ≈ T(E/w) rtol=8eps(T)
+        end
+        if T === Float64
+            for method in (gradient3d,ad_gradient3d)
+                g = method(grid,model,p,[p],[w],ones(1,1);mask).gradient
+                ge = -(E-1)*E/2
+                @test only(g.eps_inf) ≈ Float64(ge) rtol=64eps()
+                @test only(g.sigma) ≈ Float64(ge*grid.dt/(2*BigFloat(eps0))) rtol=64eps()
+            end
+        end
+    end
+end

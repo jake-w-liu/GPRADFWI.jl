@@ -148,6 +148,36 @@ function _yee3_point(grid::YeeGrid3D,point::YeePoint3D;source=false)
     return (i,j,k,u)
 end
 
+# A tiny current density can drive a normal field through a large cb.
+# Split its exponent across two normal factors. Four extra binary
+# orders cover even a density just above floatmin(T)/floatmax(T).
+struct _Yee3Drive{T}
+    value::T
+    factor::T
+end
+
+@inline _yee3_drive_term(cb,curl,x) = cb*(curl-x)
+@inline function _yee3_drive_term(cb,curl,x::_Yee3Drive{T}) where T
+    iszero(x.factor) && return cb*(curl-x.value)
+    return cb*curl - ((cb*T(0.0625))*x.factor)*x.value
+end
+
+function _yee3_scaled_drive(samples,volume,density::Vector{T}) where T
+    v,ev = frexp(volume)
+    out = Vector{_Yee3Drive{T}}(undef,length(density))
+    for (n,x) in enumerate(samples)
+        d = density[n]
+        if abs(d) < floatmin(T) && !iszero(x)
+            f,e = frexp(float(x))
+            shift = fld(e-ev+4,2)
+            out[n] = _Yee3Drive(T(ldexp(f/v,e-ev+4-shift)),ldexp(one(T),shift))
+        else
+            out[n] = _Yee3Drive(d,zero(T))
+        end
+    end
+    return out
+end
+
 function _yee3_density(wave,volume,::Type{T}) where T
     wave isa AbstractVector{<:Real} && !isempty(wave) ||
         throw(ArgumentError("supply a nonempty real source waveform"))
@@ -157,11 +187,13 @@ function _yee3_density(wave,volume,::Type{T}) where T
     host = wave isa Union{Vector,AbstractRange} || (wave isa SubArray && parent(wave) isa Array)
     samples = host ? wave : Array(wave)
     density = Vector{T}(undef,length(samples))
+    tiny = false
     for (n,x) in enumerate(samples)
         density[n] = x/volume
+        tiny |= abs(density[n]) < floatmin(T) && !iszero(x)
     end
     all(isfinite,density) || throw(ArgumentError("source current density must be finite at the requested precision"))
-    return density
+    return tiny ? _yee3_scaled_drive(samples,volume,density) : density
 end
 
 _yee3_uniform(model) = model.eps_inf isa Real && model.sigma isa Real &&
@@ -510,12 +542,11 @@ end
         db = s.H[A][i,j,k] - s.H[A][i-(B==1),j-(B==2),k-(B==3)]
         wa = _yee3_stretch!(s.psiE[2C-1],profiles.e,g,Val(A),Val(false),i,j,k,da)
         wb = _yee3_stretch!(s.psiE[2C],profiles.e,g,Val(B),Val(false),i,j,k,db)
-        forcing = wa-wb
-        if source[4]==C && i==source[1] && j==source[2] && k==source[3]
-            forcing -= amplitude
-        end
+        cb = _yee3_coeff(dc.cb,material)
+        at_source = source[4]==C && i==source[1] && j==source[2] && k==source[3]
+        update = at_source ? _yee3_drive_term(cb,wa-wb,amplitude) : cb*(wa-wb)
         old = s.E[C][i,j,k]
-        new = _yee3_coeff(dc.ca,material)*old + _yee3_coeff(dc.cb,material)*forcing
+        new = _yee3_coeff(dc.ca,material)*old + update
         for p in _yee3_poles(dc.cp)
             new += _yee3_coeff(dc.cp,material,p)*s.Q[C][i,j,k,p]
         end
@@ -954,11 +985,10 @@ end
         db = s.H[A][i,j,k] - s.H[A][i-(B==1),j-(B==2),k-(B==3)]
         wa = _yee3_stretch!(s.psiE[2C-1],profiles.e,g,Val(A),Val(false),i,j,k,da)
         wb = _yee3_stretch!(s.psiE[2C],profiles.e,g,Val(B),Val(false),i,j,k,db)
-        forcing = wa-wb
-        forcing -= amplitude
         m = _yee3_material_index(amp,i,j,k)
         old = E[i,j,k]
-        new = _yee3_feedback(_yee3_coeff(amp.ca,m)*old + _yee3_coeff(amp.cb,m)*forcing,
+        update = _yee3_drive_term(_yee3_coeff(amp.cb,m),wa-wb,amplitude)
+        new = _yee3_feedback(_yee3_coeff(amp.ca,m)*old + update,
                              amp.cp,Q,m,i,j,k,g.poles)
         E[i,j,k] = new
         _yee3_relax!(Q,pol.c1,pol.c0,pol.c2,old,new,m,i,j,k,g.poles)
@@ -1021,7 +1051,7 @@ end
 # `_yee3_late!`, so the caller records the last device step itself). `tape`
 # names the cells of the device reverse-sweep tape.
 function _yee3_step!(ctx,s,source,amplitude,rec=nothing,n=0;tape=nothing)
-    amplitude = eltype(ctx.dc.ca)(amplitude)
+    amplitude isa _Yee3Drive || (amplitude = eltype(ctx.dc.ca)(amplitude))
     if ctx.native === Val(true)
         if ctx.threaded
             _yee3_threaded_step!(s,ctx.dc,ctx.profiles,ctx.g,source,amplitude)

@@ -776,6 +776,14 @@ function _r3_seed_shift(ctx,density)
     return maximum(abs,ctx.dc.cb) < 0x1p128 ? 128 : 0
 end
 
+# With the scaled representation the cotangent of cb can itself
+# underflow before the constitutive pullback. Reserve 128 binary
+# orders for the seed when even the largest current is very weak.
+function _r3_seed_shift(ctx,density::Vector{_Yee3Drive{T}}) where T
+    maximum(x -> iszero(x.factor) ? abs(x.value) : zero(T),density) < 0x1p-400 || return 0
+    return maximum(abs,ctx.dc.cb) < 0x1p480 ? 128 : 0
+end
+
 # The forward solve of `_r3_shot` with its receiver residual and loss; for a
 # reversed shot also the tape and the seed of the transpose, scaled for T.
 function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,reverse,native,nc,
