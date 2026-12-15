@@ -123,13 +123,23 @@ function _inclusion_observations(a)
     end
 end
 
-# Each gather is linear in its drive. Move a power of two from an extreme
-# weight into both traces so the boundary pullback can square the weight
-# without first losing the unweighted gradient or overflowing the square.
-function _inclusion_units(weights,waves,observations)
-    safe(w) = floatmin(Float64) <= Float64(w)^2 < Inf
+# Both the forward field and its adjoint scale with the amplitude units.
+# Reserve half the field exponent range for their unweighted product and
+# half for the squared change of units. Ordinary weights need no copies.
+function _inclusion_units(weights,waves,observations,::Type{T}=Float64) where T
+    lo,hi = sqrt(Float64(floatmin(T))),sqrt(Float64(floatmax(T)))
+    safe(w) = lo <= Float64(w)^2 <= hi
     all(safe,weights) && return weights,waves,observations
-    shifts = map(w -> safe(w) ? 0 : exponent(float(w)),weights)
+    shifts = map(weights,waves) do w,a
+        safe(w) && return 0
+        s = exponent(float(w))
+        # A square outside the host range requires rescaling in all cases.
+        floatmin(Float64) <= Float64(w)^2 < Inf || return s
+        # A large weight can also multiply an ordinary drive. Move its
+        # peak only toward unity, never past it into the opposite extreme.
+        peak = maximum(x -> abs(Float64(x)),a)
+        iszero(peak) ? 0 : clamp(-exponent(peak),min(0,s),max(0,s))
+    end
     scaled_weights = map((w,s) -> iszero(s) ? w : ldexp(float(w),-s),weights,shifts)
     scaled_waves = map((a,s) -> iszero(s) ? a : ldexp.(Float64.(a),s),waves,shifts)
     scaled_data = map(observations,shifts) do a,s
@@ -333,7 +343,7 @@ function fit_dispersive_inclusion(configs, observations, waveforms, eps_bg::Matr
     end
     precision in (Float32,Float64) && (!isnothing(backend) || precision === Float64) ||
         throw(ArgumentError("CPU compiler kernels use Float64; devices accept Float32 or Float64"))
-    weights,drives,targets = _inclusion_units(shot_weights,waveforms,observations)
+    weights,drives,targets = _inclusion_units(shot_weights,waveforms,observations,precision)
     # Convert before squaring to avoid wraparound for integer weights.
     squared_weights = map(w -> Float64(w)^2,weights)
     data = map(_inclusion_observations,targets)

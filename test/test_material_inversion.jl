@@ -532,4 +532,19 @@ end
         @test scaled.support == expected
         @test scaled.history == r.history
     end
+
+    # A normal weight square alone cannot protect the unweighted pullback
+    # or the device fields from the inverse change in amplitude units.
+    for (backend,T,power) in ((nothing,Float64,-511),(GPRADFWI.KA.CPU(),Float32,-130),
+                              (GPRADFWI.KA.CPU(),Float32,160))
+        function rescaled(weight)
+            factor = 16.0 / weight
+            fit_dispersive_inclusion(configs,obs .* factor,waves .* factor,bg...,mask,image;
+                shot_weights=fill(weight,3),fit_poles=false,widths=(.01,),iterations=1,
+                refinement_steps=1,backend,precision=T)
+        end
+        reference = rescaled(1.)
+        @test reference.support == expected
+        @test rescaled(2.0^power).history == reference.history
+    end
 end
