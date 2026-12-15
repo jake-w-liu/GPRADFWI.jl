@@ -383,10 +383,11 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
     return (; misfit,gradient,stats)
 end
 
-# Workspace of one Enzyme shot: the states held, the working state and its shadow,
+# Workspace of one Enzyme shot: the states held, whose last is the working state
+# (a single block holds none but still needs one), the shadow of the working state,
 # the arrays of `_ad3_shadow_bytes`, and the record of one block.
 _ad3_shot_bytes(stats,shadow_bytes) =
-    Base.checked_add(Base.checked_mul(stats.checkpoints + 2,stats.state_bytes),shadow_bytes,stats.record_bytes)
+    Base.checked_add(Base.checked_mul(max(stats.checkpoints,1) + 1,stats.state_bytes),shadow_bytes,stats.record_bytes)
 
 # The same bound before the shot runs, from its schedule: blocks of `block`
 # steps in segments of `segment` steps (nothing for one level), with the record
@@ -396,7 +397,7 @@ function _ad3_shot_bytes(nt,block,segment,state_bytes,record_step_bytes,shadow_b
     nblocks = cld(nt,span)
     per = isnothing(segment) ? nblocks : min(segment ÷ span,nblocks)
     held = cld(nblocks,per)-1 + per-1
-    return Base.checked_add(Base.checked_mul(held + 2,state_bytes),shadow_bytes,
+    return Base.checked_add(Base.checked_mul(max(held,1) + 1,state_bytes),shadow_bytes,
                             Base.checked_mul(record_step_bytes,span))
 end
 

@@ -45,10 +45,44 @@ end
     # A dense survey with a single active cell, and a block longer than the shot.
     @test estimate(800,900,nothing,100,72,400,2646,1,0) ==
           2*100 + 400 + 800*72 + 800*2646*8 + 2*8
-    # Two levels, four blocks in two segments, with a partial final block.
+    # Two levels, four blocks in two segments, with a partial final block: the
+    # start of the second segment and the working state, which is the start of
+    # the second block of its segment, plus the shadow of the working state.
     @test estimate(11,3,6,100,120,400,7,5,2) ==
-          4*100 + 400 + 3*120 + 3*7*8 + 5*6*8
+          3*100 + 400 + 3*120 + 3*7*8 + 5*6*8
     @test_throws OverflowError estimate(2,2,nothing,100,72,400,typemax(Int),1,0)
+end
+
+@testset "3D Enzyme shot memory equals the arrays of its workspace" begin
+    G = GPRADFWI
+    grid = YeeGrid3D(13,11,10; spacing=(0.012,0.009,0.010),npml=(2,2,1))
+    model = DebyeModel3D(3.7,0.004;strengths=(2.1,0.5),relaxation_times=(0.25e-9,0.3grid.dt))
+    mask = falses(size(grid))
+    mask[5:8,4:7,4:6] .= true
+    src = YeePoint3D(3,4,5,:Ey)
+    rx = [YeePoint3D(9,5,5,:Ex),YeePoint3D(6,8,6,:Ez)]
+    t = collect(0:36)
+    wave = 1e-6 .* exp.(-((t.-6)./3).^2) .* cos.(0.5 .* (t.-6))
+    obs = 1.01 .* forward3d(grid,model,src,rx,wave)
+    cells = findall(vec(mask))
+    window = G._ad3_window(grid,cells)
+    nt, np = length(wave), length(model.strengths)
+    # Every array that the shot holds: states, shadows, coefficient rows and the record.
+    held_bytes(ws) = sum(sizeof,Iterators.flatten((
+        Iterators.flatten(values(ws.state)),Iterators.flatten(Iterators.flatten(values(b)) for b in ws.boundaries),
+        Iterators.flatten(values(ws.state_bar)),values(ws.amp_bar),isnothing(ws.pol_bar) ? () : values(ws.pol_bar),
+        values(ws.rows),values(ws.rows_bar),(ws.fixed.ca,ws.fixed.cb,ws.fixed.cp),
+        isnothing(ws.fixed.pol) ? () : values(ws.fixed.pol),values(ws.record))))
+    # One block, two blocks, one level of nine blocks, and two levels.
+    for poles in (false,true), (block,segment) in ((nt,nothing),(30,nothing),(5,nothing),(7,21),(3,9))
+        ws = G._ad3_workspace(G._yee3_prepare(grid,model,nothing,Float64),np;pole_gradients=poles)
+        r = G._ad3_gradient(grid,model,src,rx,wave,obs,mask,poles,block,nothing,1.0,0.0;
+                            segment_size=segment,workspace=ws,cells,window)
+        shadow = G._ad3_shadow_bytes(grid,np,poles)
+        steps = G._ad3_record_step_bytes(window,np,poles)
+        @test G._ad3_shot_bytes(r.stats,shadow) == held_bytes(ws)
+        @test G._ad3_shot_bytes(nt,block,segment,r.stats.state_bytes,steps,shadow) == held_bytes(ws)
+    end
 end
 
 @testset "3D checkpointed Enzyme gradients" begin
