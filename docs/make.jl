@@ -40,7 +40,8 @@ mktempdir() do source
         build = joinpath(@__DIR__,"build"),
         sitename = "GPRADFWI.jl",
         modules = [GPRADFWI],
-        remotes = in_checkout ? Dict() : nothing,
+        # A local clone can have a filesystem path for its origin.
+        remotes = in_checkout ? Dict(package_root => (Documenter.Remotes.GitHub("jake-w-liu", "GPRADFWI.jl"), commit)) : nothing,
         checkdocs = :exports,
         warnonly = false,
         doctest = true,
