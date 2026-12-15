@@ -182,13 +182,14 @@ function run_forward!(config::FDTDConfig,
     return _field_mode_2d(_forward_traces, config.dt, config, dc, src_waveform, state, profiles, _ROWS)
 end
 
-# `run_forward!` without the switch of the subnormal mode: `forward_misfit`,
-# which Enzyme differentiates, calls this method.
+# `run_forward!` without the switch of the subnormal mode: `forward_misfit`
+# calls this method. Enzyme differentiates its column blocks; a call outside
+# Enzyme steps by rows, as the forward solver does.
 function _run_forward!(config::FDTDConfig, eps_inf, deps, tau, sigma, src_waveform)
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
     state, profiles = _wave_workspace(config)
-    return _forward_traces(config, dc, src_waveform, state, profiles, _COLUMNS)
+    return _forward_traces(config, dc, src_waveform, state, profiles, _trace_layout())
 end
 
 # The survey, backtracking and multipole trace loops share the forward
@@ -460,7 +461,7 @@ function _update_E_debye!(Ez, Hx, Hy, Pz, dc, cp, dt, dx, dy, nx, ny, psi=cp,
     # A width-one layer affects only H; its E coefficients lie on fixed nodes.
     if p <= 1
         _electric_tile!(Ez, Hx, Hy, Pz, dc, polarization, cp, nothing, nothing,
-                        2:(nx-1), 2:(ny-1), 0, 0, dx, dy)
+                        2:(nx-1), 2:(ny-1), 0, 0, dx, dy, layout)
         return nothing
     end
     _electric_band!(Ez, Hx, Hy, Pz, dc, polarization, cp, psi, psi.psi_ezy_y1,

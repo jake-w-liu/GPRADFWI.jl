@@ -334,7 +334,8 @@ function run_forward_multipole!(config::FDTDConfig,
 end
 
 # The time loop of `run_forward_multipole!` without the switch of the subnormal
-# mode: the multipole `forward_misfit`, which Enzyme differentiates, calls it.
+# mode: the multipole `forward_misfit` calls it. Enzyme differentiates its
+# column blocks; a call outside Enzyme steps by rows.
 function _run_forward_multipole!(config::FDTDConfig, eps_inf, medium::MultiPoleDebyeMedium,
                                  sigma, src_waveform)
     nx = config.nx
@@ -352,9 +353,9 @@ function _run_forward_multipole!(config::FDTDConfig, eps_inf, medium::MultiPoleD
     state, profiles = _wave_workspace(config, (nx, ny, npoles))
     # Select the concrete loop specialization before entering the taped loop.
     if npoles == 2
-        return _multipole_traces(config, src_waveform, state, profiles, dc, Val(2), _COLUMNS)
+        return _multipole_traces(config, src_waveform, state, profiles, dc, Val(2), _trace_layout())
     end
-    return _multipole_traces(config, src_waveform, state, profiles, dc, npoles, _COLUMNS)
+    return _multipole_traces(config, src_waveform, state, profiles, dc, npoles, _trace_layout())
 end
 
 function _multipole_traces(config, src_waveform, state, profiles, dc, pole_count, layout=_trace_layout())
