@@ -225,15 +225,6 @@ function aggregate(dir)
     isempty(metrics) && error("no fit results to aggregate")
     sort!(metrics;by=r->(r.scene,r.case))
     sort!(profiles;by=r->(r.scene,r.case,parse(Float64,r.fixed_sigma_Spm)))
-    # Releases produced before/after additional source metadata can have
-    # differently ordered CSV columns. Align by name before writing every row.
-    for (filename, rows) in (("dispersive_joint_results.csv",metrics),
-                             ("dispersive_joint_profiles.csv",profiles))
-        isempty(rows) && continue
-        fields=Tuple(union([collect(keys(r)) for r in rows]...))
-        aligned=[NamedTuple{fields}(Tuple(get(r,k,missing) for k in fields)) for r in rows]
-        Survey.csv(joinpath(dir,filename),aligned)
-    end
     geometries=NamedTuple[]
     for f in sort(readdir(dir))
         endswith(f,"_acquisition.csv") || continue
@@ -247,7 +238,21 @@ function aggregate(dir)
     end
     unique!(geometries)
     sort!(geometries;by=r->(r.scene,r.set,parse(Float64,r.frequency_hz),parse(Int,r.x)))
-    Survey.csv(joinpath(dir,"dispersive_joint_acquisition.csv"),geometries)
+    # Releases produced before/after additional source metadata can have
+    # differently ordered CSV columns. Align by name before writing every row.
+    for (filename, rows) in (("dispersive_joint_results.csv",metrics),
+                             ("dispersive_joint_profiles.csv",profiles),
+                             ("dispersive_joint_acquisition.csv",geometries))
+        path=joinpath(dir,filename)
+        if isempty(rows)
+            # Match a fresh aggregate when the last optional input is gone.
+            isfile(path) && rm(path)
+            continue
+        end
+        fields=Tuple(union([collect(keys(r)) for r in rows]...))
+        aligned=[NamedTuple{fields}(Tuple(get(r,k,missing) for k in fields)) for r in rows]
+        Survey.csv(path,aligned)
+    end
     return (;nmodels=length(metrics),nprofiles=length(profiles),ngathers=length(geometries))
 end
 

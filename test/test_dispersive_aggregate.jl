@@ -51,7 +51,24 @@ end
         Survey.csv(replay,[r,r])
         @test_throws "duplicate" aggregate(dir)
         Survey.csv(replay,[r])
-        @test aggregate(dir).nmodels==1
+        acq=joinpath(dir,"primary_all_acquisition.csv")
+        Survey.csv(acq,[(;set="train",shot=1,x=1,y=1,frequency_hz=1e8,nt=20,
+                         dt_s=1e-12,receiver_count=2,nx=10,ny=10,eligible_cells=5)])
+        @test aggregate(dir)==(;nmodels=1,nprofiles=1,ngathers=1)
+        outputs=[joinpath(dir,"dispersive_joint_$name.csv") for name in ("profiles","acquisition")]
+        @test all(p->length(tablerows(p))==1,outputs)
+        # After a successful replay without either optional input, no row
+        # from the previous aggregate may survive in the output directory.
+        rm(profile)
+        rm(acq)
+        @test_throws "stale" aggregate(dir)
+        @test all(isfile,outputs)
+        Survey.csv(replay,[merge(r,(;input_sha256=replay_hash(dir,file)))])
+        for _ in 1:2
+            @test aggregate(dir)==(;nmodels=1,nprofiles=0,ngathers=0)
+            @test all(!ispath,outputs)
+            @test length(tablerows(output))==1
+        end
     end
 end
 end
