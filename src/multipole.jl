@@ -351,16 +351,16 @@ function _run_forward_multipole!(config::FDTDConfig, eps_inf, medium::MultiPoleD
     state, profiles = _wave_workspace(config, (nx, ny, npoles))
     # Select the concrete loop specialization before entering the taped loop.
     if npoles == 2
-        return _multipole_traces(config, src_waveform, state, profiles, dc, Val(2))
+        return _multipole_traces(config, src_waveform, state, profiles, dc, Val(2), _COLUMNS)
     end
-    return _multipole_traces(config, src_waveform, state, profiles, dc, npoles)
+    return _multipole_traces(config, src_waveform, state, profiles, dc, npoles, _COLUMNS)
 end
 
-function _multipole_traces(config, src_waveform, state, profiles, dc, pole_count)
+function _multipole_traces(config, src_waveform, state, profiles, dc, pole_count, layout=_trace_layout())
     polarization = (; dc.c1, dc.c2, pole_count)
     rec_data = Matrix{Float64}(undef, config.nt, length(config.rx_ix))
     @inbounds for n in 1:config.nt
-        _multipole_step!(state, dc, profiles, config, Float64(src_waveform[n]), polarization)
+        _multipole_step!(state, dc, profiles, config, Float64(src_waveform[n]), polarization, layout)
         for r in eachindex(config.rx_ix)
             rec_data[n, r] = state.Ez[config.rx_ix[r], config.rx_iy[r]]
         end

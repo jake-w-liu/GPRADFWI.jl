@@ -188,12 +188,16 @@ function _run_forward!(config::FDTDConfig, eps_inf, deps, tau, sigma, src_wavefo
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
     state, profiles = _wave_workspace(config)
-    return _forward_traces(config, dc, src_waveform, state, profiles)
+    return _forward_traces(config, dc, src_waveform, state, profiles, _COLUMNS)
 end
+
+# The survey, backtracking and multipole trace loops share the forward
+# layout. Direct differentiation of a trace loop uses column blocks.
+@inline _trace_layout() = Enzyme.within_autodiff() ? _COLUMNS : _ROWS
 
 # The time loop of the forward solve. It is inlined, so that the reverse pass
 # of `forward_misfit` sees one function, as before the loop had a name.
-@inline function _forward_traces(config::FDTDConfig, dc, src_waveform, state, profiles, layout=_COLUMNS)
+@inline function _forward_traces(config::FDTDConfig, dc, src_waveform, state, profiles, layout=_trace_layout())
     nrx = length(config.rx_ix)
     rec_data = Matrix{Float64}(undef, config.nt, nrx)
     @inbounds for n in 1:config.nt
