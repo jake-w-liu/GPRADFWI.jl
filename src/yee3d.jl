@@ -1050,8 +1050,9 @@ end
 # `rec` records the receivers of step n (native: after the step; device: see
 # `_yee3_late!`, so the caller records the last device step itself). `tape`
 # names the cells of the device reverse-sweep tape.
-function _yee3_step!(ctx,s,source,amplitude,rec=nothing,n=0;tape=nothing)
-    amplitude isa _Yee3Drive || (amplitude = eltype(ctx.dc.ca)(amplitude))
+function _yee3_step!(ctx,s,source,input,rec=nothing,n=0;tape=nothing)
+    # A single assignment keeps the captured value out of a heap box.
+    amplitude = input isa _Yee3Drive ? input : eltype(ctx.dc.ca)(input)
     if ctx.native === Val(true)
         if ctx.threaded
             _yee3_threaded_step!(s,ctx.dc,ctx.profiles,ctx.g,source,amplitude)
