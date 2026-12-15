@@ -1249,6 +1249,13 @@ from("numScatterStores", "numGatherStores", "numScatterOverForward", "numGatherO
     solver = row(split, :part, "ad_reverse").paired_over_forward / row(split, :part, "hand_reverse").paired_over_forward
     sqrt(solver) < ratio <= solver ||
         error("the scatter-to-gather ratio ($ratio) is not most of the factor between the reverse passes ($solver); revise Section 3.1")
+    # The Discussion: this test places most of the factor between the AD gradient and the hand
+    # adjoint in the form of the reverse code. Without the scattered form (the AD reverse pass
+    # divided by the ratio) more than half of that factor vanishes on a logarithmic scale.
+    adf, adr, hf, hr = (row(split, :part, p).paired_over_forward for p in ("ad_forward", "ad_reverse", "hand_forward", "hand_reverse"))
+    total, gathered = (adf + adr) / (hf + hr), (adf + adr / ratio) / (hf + hr)
+    log(total / gathered) > log(total) / 2 ||
+        error("the scattered reverse code is not most of the factor against the hand adjoint; revise the Discussion")
 end
 # The AD gradient of Table 3 with two default threads against one (data_generation/exp_threads.jl,
 # the worker of the AD row, one process per setting). With more than one default thread Enzyme
