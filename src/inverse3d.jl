@@ -1071,13 +1071,30 @@ function _r3_scaled_edge(lambda,weight,difference)
     return ldexp((l*w)*(d*d),el+ew+2ed), ldexp(l*w*d,el+ew+ed+1)
 end
 
+# Sum exceptional edges before rounding to the field-independent
+# Float64 objective. Their gradients have already been accumulated.
+function _r3_wide_penalty(x,edges,lambda,stride,offset)
+    return setprecision(BigFloat,max(128,precision(BigFloat))) do
+        value = BigFloat(0)
+        for (a,b,weight) in edges
+            ka,kb=(a-1)*stride+offset,(b-1)*stride+offset
+            x[ka] == x[kb] && continue
+            w = weight isa Tuple ? ldexp(BigFloat(weight[1]),weight[2]) : BigFloat(weight)
+            value += w*(BigFloat(x[ka])-BigFloat(x[kb]))^2
+        end
+        Float64(lambda*value)
+    end
+end
+
 function _r3_penalty!(gradient,x,edges,lambda,stride,offset)
     value=0.0
+    varied=false
     (iszero(lambda) || iszero(offset)) && return value
     for (a,b,weight) in edges
         ka,kb=(a-1)*stride+offset,(b-1)*stride+offset
         difference=x[ka]-x[kb]
         iszero(difference) && continue
+        varied=true
         w = weight isa Tuple ? 0.0 : lambda*weight
         square=difference^2
         if floatmin(Float64) <= w < Inf && floatmin(Float64) <= square < Inf
@@ -1091,6 +1108,10 @@ function _r3_penalty!(gradient,x,edges,lambda,stride,offset)
             gradient[ka]+=update
             gradient[kb]-=update
         end
+    end
+    # Skip the wide pass on flat maps, including the initial model.
+    if varied && value < length(edges)*floatmin(Float64)
+        return _r3_wide_penalty(x,edges,lambda,stride,offset)
     end
     return value
 end

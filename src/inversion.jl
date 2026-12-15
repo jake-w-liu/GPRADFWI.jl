@@ -328,9 +328,13 @@ end
 # when a square or a sum leaves Float64 before its weight is applied.
 function _weighted_penalty(weight, x, idx, mask; stride=1, param_idx=1)
     value = tikhonov_penalty(x, idx, mask; stride, param_idx)
-    if !isfinite(value) || (value < floatmin(Float64) && weight > 1 &&
-                            !allequal(@view x[param_idx:stride:end]))
-        return Float64(weight * tikhonov_penalty(big.(x), idx, mask; stride, param_idx))
+    # Each selected cell contributes at most two edges. A normal total
+    # near the underflow boundary can still miss many rounded squares.
+    tiny = value < 2floatmin(Float64) * (length(x) ÷ stride)
+    if !isfinite(value) || (tiny && any(i -> x[i] != x[param_idx], param_idx+stride:stride:length(x)))
+        return setprecision(BigFloat,max(128,precision(BigFloat))) do
+            Float64(weight * tikhonov_penalty(big.(x), idx, mask; stride, param_idx))
+        end
     end
     return weight * value
 end

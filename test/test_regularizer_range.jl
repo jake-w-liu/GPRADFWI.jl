@@ -1,5 +1,40 @@
 using GPRADFWI, Test
 
+@testset "Regularizers accumulate before rounding tiny edge squares" begin
+    # Twelve checkerboard edges each contribute 2^-1076, one quarter
+    # of the least positive Float64. The disconnected pair can add one
+    # normal term. Its position must not hide the twelve tiny terms.
+    mask = falses(8,5)
+    mask[2:4,2:4] .= true
+    mask[6:7,4] .= true
+    idx = GPRADFWI._build_idx_map(mask)
+    volume = falses(8,5,3)
+    volume[:,:,2] .= mask
+    grid = YeeGrid3D(8,5,3; spacing=1.)
+    edges = GPRADFWI._r3_edges(grid,volume,findall(vec(volume)))
+    scaled = [(i,j,(0.5,1)) for (i,j,_) in edges]
+    @test length(edges) == 13
+    for shift in (0,27), extra in (false,true)
+        # At shift 27 both factors of the 3D product are normal.
+        weight = ldexp(1.,-2shift)
+        delta = ldexp(1.,shift-538)
+        jump = extra ? ldexp(1.,shift-511) : 0.
+        x = ones(22)
+        x[2:2:18] .= delta .* isodd.(1:9)
+        x[20],x[22] = 0.,jump
+        expected = 3nextfloat(0.) + (extra ? floatmin(Float64) : 0.)
+        @test GPRADFWI._weighted_penalty(weight,x,idx,mask;stride=2,param_idx=2) == expected
+        for geometry in (edges,reverse(edges),scaled)
+            g = zeros(22)
+            @test GPRADFWI._r3_penalty!(nothing,x,geometry,weight,2,2) == expected
+            @test GPRADFWI._r3_penalty!(g,x,geometry,weight,2,2) == expected
+            @test g[10] == 8weight*delta
+            @test g[22] == 2weight*jump
+            @test all(iszero,g[1:2:end])
+        end
+    end
+end
+
 @testset "2D weighted squares outside the unweighted range" begin
     c = create_config(nx=6,ny=6,dx=.01,fc=400e6,npml=1,nt=1,src_ix=3,src_iy=3,
                       rx_ix_list=[3],rx_iy=3)
