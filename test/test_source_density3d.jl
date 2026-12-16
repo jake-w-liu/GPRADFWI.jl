@@ -96,3 +96,18 @@ end
         end
     end
 end
+
+@testset "An underflowed split factor cannot signal an ordinary current" begin
+    p = YeePoint3D(2,2,2,:Ey)
+    grid = YeeGrid3D(4,4,4; spacing=0x1p80)
+    model = DebyeModel3D(2.,0.)
+    for sign in (-1,1)
+        w = sign*0x1.8p-64
+        E = -BigFloat(grid.dt)*w/(2*BigFloat(eps0)*BigFloat(grid.spacing[1])^3)
+        @test iszero(Float32(E))
+        for backend in (nothing,GPRADFWI.KA.CPU())
+            trace = forward3d(grid,model,p,[p],[w];backend,precision=Float32)
+            @test only(trace) == Float32(E)
+        end
+    end
+end

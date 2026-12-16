@@ -229,8 +229,11 @@ function _yee3_scaled_drive!(samples,volume,density::Vector{T}) where T
         if abs(d) < floatmin(T) && !iszero(x)
             f,e = frexp(float(x))
             shift = fld(e-ev+4,2)
-            density[n] = T(ldexp(f/v,e-ev+4-shift))
             factors[n] = ldexp(one(T),shift)
+            # Zero denotes an unscaled sample. If the factor itself rounds
+            # to zero, even floatmax(T) cannot produce a nonzero field.
+            # Do not reinterpret the other half as the whole current.
+            density[n] = iszero(factors[n]) ? zero(T) : T(ldexp(f/v,e-ev+4-shift))
         end
     end
     return _Yee3Current(density,factors)
