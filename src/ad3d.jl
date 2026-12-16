@@ -279,7 +279,13 @@ function _ad3_seed_shift(ctx,current::_Yee3Current{Float64},samples)
     # 64 exponent bits of headroom for sums, the square and the transpose.
     field = gain + exponent(max(peak,floatmin(Float64))) + 1
     seed = iszero(data) ? field : max(field,exponent(data)+1)
-    return clamp(min(max(128,2gain+64),960-gain-seed,960-2seed),0,960)
+    # The material pullback precedes removal of the seed scale. It can
+    # multiply a field times its residual by cb for conductivity, or by
+    # cb * eps0/dt (the inverse relative denominator) for permittivity.
+    # A small current alone does not ensure a small material derivative.
+    material = gain + max(0, exponent(ctx.g.epsdt) + 1)
+    return clamp(min(max(128,2gain+64),960-gain-seed,960-2seed,
+                     960-seed-field-material),0,960)
 end
 
 # Survey plans own the samples and source densities. The forward and reverse

@@ -307,10 +307,14 @@ end
     # A small source density need not give a small field.
     grid = YeeGrid3D(4,4,4;spacing=.01,dt=2e-146)
     model = DebyeModel3D(1e-268,0.)
-    E = only(forward3d(grid,model,p,[p],[2e-133]))
-    for method in (gradient3d,ad_gradient3d)
-        g = method(grid,model,p,[p],[2e-133],zeros(1,1);mask).gradient
-        @test only(g.eps_inf) ≈ -E^2/1e-268 rtol=32eps()
+    for w in (2e-133, 2e-126)
+        E = only(forward3d(grid,model,p,[p],[w]))
+        for method in (gradient3d,ad_gradient3d)
+            g = method(grid,model,p,[p],[w],zeros(1,1);mask).gradient
+            ge = -E^2/1e-268
+            @test only(g.eps_inf) ≈ ge rtol=32eps()
+            @test only(g.sigma) ≈ ge*(grid.dt/(2eps0)) rtol=32eps()
+        end
     end
 end
 
