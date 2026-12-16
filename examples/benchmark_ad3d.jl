@@ -1,6 +1,8 @@
 # Cost of the 3D reverse-mode gradient relative to a forward solve and to the
 # hand-derived adjoint: time, peak memory, the growth of the reverse-mode
-# record with the block length, and the effect of the loop structure.
+# record with the block length, the effect of the loop structure, and what the
+# window step saves against the time step of the forward solver differentiated
+# as it stands (the `native_` methods, native_step3d.jl).
 #   julia +1.13.5 --threads=1,1 --project=. examples/benchmark_ad3d.jl results.csv cylinder
 # Omit the path for standard output. Omit scales to run all of AD3D_METHODS.
 # Each worker uses a fresh process with one computing thread. The model
@@ -24,6 +26,7 @@
 using GPRADFWI, Enzyme, LinearAlgebra, Random, Statistics
 include(joinpath(@__DIR__, "peak_memory.jl"))
 include(joinpath(@__DIR__, "scenes3d.jl"))
+include(joinpath(@__DIR__, "native_step3d.jl"))
 
 const AD3D_SCALES = (small=((27,23,19),112,3), medium=((60,50,40),200,3),
                      large=((100,80,64),300,8))
@@ -32,19 +35,25 @@ const AD3D_SCALES = (small=((27,23,19),112,3), medium=((60,50,40),200,3),
 # `one_block` a single sweep and `two_level_N_M` blocks of N steps inside
 # segments of M steps; `two_level` is the default schedule of the package. The
 # `_poles` methods also return the gradients of the pole strengths and
-# relaxation times.
+# relaxation times. A `native_` method differentiates the time step of the
+# forward solver as it stands with the same schedule (native_step3d.jl), and
+# `native_two_level` with the two levels that its record makes cheapest.
 const AD3D_METHODS = (small=("forward","forward_cell_tests","hand_adjoint","one_block",
-                             "checkpointed","one_block_poles","one_block_cell_tests"),
+                             "checkpointed","one_block_poles","native_one_block_poles",
+                             "one_block_cell_tests"),
                       medium=("forward","hand_adjoint","checkpointed","block_4","block_8",
                               "block_30","block_60","block_100","one_block",
                               "hand_adjoint_poles","checkpointed_poles"),
                       large=("forward","hand_adjoint","checkpointed","hand_adjoint_poles",
                              "checkpointed_poles"),
                       cylinder=("forward","hand_adjoint","checkpointed","two_level",
-                                "hand_adjoint_poles","two_level_poles"),
+                                "hand_adjoint_poles","two_level_poles","native_two_level"),
                       cylinder_together=("forward_x5","hand_adjoint_x5","two_level_x5"),
                       cylinder_blocks=("block_4","block_8","block_13","block_24","block_48","block_96",
                                        "two_level_2_34","two_level_8_64","two_level_13_91"),
+                      cylinder_native=("native_block_4","native_block_8","native_block_13","native_block_24",
+                                       "native_block_48","native_block_96","native_two_level_2_34",
+                                       "native_two_level_8_64","native_two_level_13_91"),
                       extruded=("forward","hand_adjoint","two_level"),
                       extruded_short=("block_4","block_8","block_12"))
 
@@ -56,7 +65,7 @@ function ad3d_repetitions(setting)
 end
 const AD3D_REPEATS = ad3d_repetitions(get(ENV,"GPR_BENCH_REPEATS","3"))
 
-# `cylinder`, `cylinder_blocks` and `cylinder_together` are the centre shot of the 3D inversion problem of the manuscript
+# `cylinder`, `cylinder_blocks`, `cylinder_native` and `cylinder_together` are the centre shot of the 3D inversion problem of the manuscript
 # and `extruded` the centre shot of the 2D primary problem extended to 3D
 # (scenes3d.jl); `extruded_short` is the first 24 steps of the latter, on which
 # the record of one step is measured. The other scales use the random voxel
@@ -65,8 +74,8 @@ const AD3D_REPEATS = ad3d_repetitions(get(ENV,"GPR_BENCH_REPEATS","3"))
 const AD3D_SHORT_STEPS = 24
 
 function ad3d_problem(scale)
-    if scale in (:cylinder,:cylinder_blocks,:cylinder_together,:extruded,:extruded_short)
-        cylinder = scale in (:cylinder,:cylinder_blocks,:cylinder_together)
+    if scale in (:cylinder,:cylinder_blocks,:cylinder_native,:cylinder_together,:extruded,:extruded_short)
+        cylinder = scale in (:cylinder,:cylinder_blocks,:cylinder_native,:cylinder_together)
         s = cylinder ? cylinder3d_scene() : extruded3d_scene()
         src = s.sources[cld(length(s.sources),2) + (cylinder ? 2 : 0)]
         w = scale == :extruded_short ? s.wave[1:AD3D_SHORT_STEPS] : s.wave
@@ -129,9 +138,10 @@ function compile_problem(p)
 end
 
 # The update of the region loops with the CPML strip, the fixed boundary and
-# the source decided at every edge. The device kernels use this form. The two
-# steps produce identical fields, so a difference in the cost of their
-# reverse passes is caused by the loop structure alone.
+# the source decided at every edge. The device kernels use this form. It
+# produces the fields of the native step, so a difference between the cost of
+# its reverse sweep (`one_block_cell_tests`) and that of the native step
+# (`native_one_block_poles`) is caused by the loop structure alone.
 function cell_test_step!(s,dc,profiles,g,source,amplitude)
     for k in 1:g.n[3], j in 1:g.n[2], i in 1:g.n[1]
         GPRADFWI._yee3_hnode!(s,profiles,g,i,j,k)
@@ -173,8 +183,8 @@ end
 # One reverse sweep over the whole time loop. The update of an edge reads all
 # its coefficients from one named tuple, which a reverse sweep cannot divide
 # into active and constant arrays. The coefficients of the pole recurrence are
-# therefore active here, as in the `_poles` methods of the region loops, and
-# `one_block_poles` is the region-loop gradient with the same active arrays.
+# therefore active here, as in the `_poles` methods of the native step, and
+# `native_one_block_poles` is the region-loop gradient with the same active arrays.
 function cell_test_gradient(p,nt=length(p.w))
     G = GPRADFWI
     s = cell_test_setup(p,nt)
@@ -197,27 +207,35 @@ function ad3d_lengths(nt, block, segment)
     return min(block, nt), isnothing(segment) || segment >= nt ? nothing : segment
 end
 
-function ad3d_trial(scale,method)
-    bind_processor()
-    p = ad3d_problem(scale)
+# The schedule of a method on problem `p`: whether it differentiates the native step, whether it
+# returns the pole gradients, and its lengths. Blocks of `block` steps inside segments of `segment`
+# steps; without a segment, one level. `two_level` is the default schedule of the package (one
+# sweep, or one level of blocks), and for the native step the two levels that its record makes
+# cheapest.
+function ad3d_schedule(p,method)
     nt = length(p.w)
     poles = endswith(method,"_poles")
-    hand = startswith(method,"hand_adjoint")
-    name = poles ? method[1:end-6] : method
+    native = startswith(method,"native_")
+    name = (poles ? method[1:end-6] : method)[(native ? 8 : 1):end]
     levels = match(r"^two_level_([1-9][0-9]*)_([1-9][0-9]*)$",name)
-    # Blocks of `block` steps inside segments of `segment` steps; without a segment, one level.
-    # `two_level` is the default schedule of the package (one sweep, or one level of blocks);
-    # the package before its AD step (3dc07fc) chose two levels from nt alone.
     np = length(p.m.strengths)
-    default = isdefined(GPRADFWI,:_ad3_record_step_bytes) ?
+    default = native ? native_schedule(nt) :
         GPRADFWI._ad3_schedule(nt,nothing,nothing,GPRADFWI._ad3_state_bytes(p.g,np),
-                               GPRADFWI._ad3_record_step_bytes(GPRADFWI._ad3_window(p.g,GPRADFWI._r3_mask_cells(p.g,p.mask)),np,poles)) :
-        GPRADFWI._ad3_schedule(nt,nothing,nothing)
+                               GPRADFWI._ad3_record_step_bytes(GPRADFWI._ad3_window(p.g,GPRADFWI._r3_mask_cells(p.g,p.mask)),np,poles))
     requested_block,requested_segment = name == "two_level" ? default :
                     !isnothing(levels) ? (parse(Int,levels[1]),parse(Int,levels[2])) :
                     name == "checkpointed" ? (ceil(Int,sqrt(nt)),nothing) :
                     startswith(name,"block_") ? (parse(Int,name[7:end]),nothing) : (nt,nothing)
     block, segment = ad3d_lengths(nt, requested_block, requested_segment)
+    return (; native, poles, block, segment)
+end
+
+function ad3d_trial(scale,method)
+    bind_processor()
+    p = ad3d_problem(scale)
+    nt = length(p.w)
+    hand = startswith(method,"hand_adjoint")
+    (; native, poles, block, segment) = ad3d_schedule(p,method)
     # One full call, timed together with its memory, where a call takes many minutes.
     # The block-length sweep of the inversion grid is timed as medians like the other rows;
     # only the extruded grid, whose shots take minutes, is timed once.
@@ -228,6 +246,8 @@ function ad3d_trial(scale,method)
         method=="forward_cell_tests" && return cell_test_forward(q)
         hand && return gradient3d(q.g,q.m,q.src,q.rx,q.w,q.data;q.mask,pole_gradients=poles)
         method=="one_block_cell_tests" && return cell_test_gradient(q)
+        native && return native_ad_gradient3d(q.g,q.m,q.src,q.rx,q.w,q.data;q.mask,block_size=span,
+                                              segment_size=part,pole_gradients=poles)
         return ad_gradient3d(q.g,q.m,q.src,q.rx,q.w,q.data;q.mask,block_size=span,
                              segment_size=part,pole_gradients=poles)
     end

@@ -74,4 +74,41 @@ end
     end
 end
 
+
+@testset "The native step: schedules, and gradients equal to the hand adjoint" begin
+    # The two levels that make the states held and the record of one block fewest.
+    for nt in (1, 6, 90, 112, 560, 6750)
+        b, s = native_schedule(nt)
+        @test b >= 1 && s >= b && s % b == 0
+    end
+    @test native_schedule(560) == (5, 55)
+    p = ad3d_problem(:small)
+    nt = length(p.w)
+    @test ad3d_schedule(p, "native_two_level") == (native=true, poles=false, block=3, segment=18)
+    @test ad3d_schedule(p, "native_block_13") == (native=true, poles=false, block=13, segment=nothing)
+    @test ad3d_schedule(p, "native_two_level_8_64") == (native=true, poles=false, block=8, segment=64)
+    @test ad3d_schedule(p, "native_one_block_poles") == (native=true, poles=true, block=nt, segment=nothing)
+    @test !ad3d_schedule(p, "two_level").native && !ad3d_schedule(p, "block_13_poles").native
+    @test_throws ArgumentError native_ad_gradient3d(p.g, p.m, p.src, p.rx, p.w, p.data;
+                                                    p.mask, block_size=4, segment_size=6)
+    rel(a, b) = norm(a - b) / norm(b)
+    for poles in (false, true)
+        hand = gradient3d(p.g, p.m, p.src, p.rx, p.w, p.data; p.mask, pole_gradients=poles)
+        # One sweep, one level with a short last block, and two levels.
+        for (block, segment) in ((nt, nothing), (13, nothing), (3, 18))
+            r = native_ad_gradient3d(p.g, p.m, p.src, p.rx, p.w, p.data; p.mask,
+                                     block_size=block, segment_size=segment, pole_gradients=poles)
+            @test r.misfit ≈ hand.misfit rtol=1e-12
+            @test rel(r.gradient.eps_inf, hand.gradient.eps_inf) < 5e-11
+            @test rel(r.gradient.sigma, hand.gradient.sigma) < 5e-11
+            if poles
+                @test rel(reduce(vcat, r.gradient.strengths), reduce(vcat, hand.gradient.strengths)) < 5e-11
+                @test rel(reduce(vcat, r.gradient.relaxation_times), reduce(vcat, hand.gradient.relaxation_times)) < 5e-11
+            end
+            nblocks = cld(nt, block)
+            @test r.stats.nblocks == nblocks
+            @test r.stats.checkpoints == (isnothing(segment) ? nblocks - 1 : cld(nblocks, segment ÷ block) - 1 + segment ÷ block - 1)
+        end
+    end
+end
 end
