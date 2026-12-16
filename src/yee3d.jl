@@ -186,12 +186,24 @@ function EnzymeRules.augmented_primal(config::EnzymeRules.RevConfigWidth{1},
     return EnzymeRules.AugmentedReturn(primal, nothing, nothing)
 end
 
+# The survey holds the current fixed. If the drive itself is active,
+# its two derivatives can be finite even when d*cb overflows.
+@inline function _yee3_drive_bar(d, cb, component)
+    a, ea = frexp(d)
+    b, eb = frexp(cb)
+    c, ec = frexp(component)
+    return ldexp(-a*b*c, ea+eb+ec-4)
+end
+
 function _yee3_drive_partials(d::T, cb, curl, x::Enzyme.Annotation{_Yee3Drive{T}}) where {T<:AbstractFloat}
     X = x.val
     dcb = !(cb isa Enzyme.Active) ? nothing : iszero(X.factor) ? d*(curl.val - X.value) :
           d*curl.val - ((d*T(0.0625))*X.factor)*X.value
     dcurl = curl isa Enzyme.Active ? d*cb.val : nothing
-    dx = x isa Enzyme.Active ? _Yee3Drive(zero(T), zero(T)) : nothing
+    dx = if x isa Enzyme.Active
+        iszero(X.factor) ? _Yee3Drive(-d*cb.val, zero(T)) :
+            _Yee3Drive(_yee3_drive_bar(d, cb.val, X.factor), _yee3_drive_bar(d, cb.val, X.value))
+    end
     return (dcb, dcurl, dx)
 end
 
