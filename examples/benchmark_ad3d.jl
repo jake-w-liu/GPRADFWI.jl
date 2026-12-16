@@ -27,6 +27,7 @@ using GPRADFWI, Enzyme, LinearAlgebra, Random, Statistics
 include(joinpath(@__DIR__, "peak_memory.jl"))
 include(joinpath(@__DIR__, "scenes3d.jl"))
 include(joinpath(@__DIR__, "native_step3d.jl"))
+include(joinpath(@__DIR__, "provenance.jl"))
 
 const AD3D_SCALES = (small=((27,23,19),112,3), medium=((60,50,40),200,3),
                      large=((100,80,64),300,8))
@@ -362,7 +363,7 @@ end
 
 function compare_ad3d(io,scales=keys(AD3D_METHODS))
     bound = haskey(ENV,"GPR_BENCH_CPUS") ? " bound to one of the logical processors $(ENV["GPR_BENCH_CPUS"])" : ""
-    println(io,"# One shot per worker, fresh processes with one computing thread$bound; Julia $VERSION, Enzyme $(Base.pkgversion(GPRADFWI.Enzyme)), $(Sys.cpu_info()[1].model), $(Sys.KERNEL).")
+    println(io,"# One shot per worker, fresh processes with one computing thread$bound; $(provenance(threads=false)), $(Sys.KERNEL).")
     println(io,"# own_forward_seconds and hand_adjoint_seconds are median reference times in the same process. The minimum columns give the fastest repetition. paired_over_forward and paired_over_hand are medians of within-repetition ratios. Unavailable values are NaN. For _xK rows all references and paired ratios are NaN.")
     println(io,"# other_load_processors is the maximum load from other processes during a worker's timed calls. For _xK rows the estimated outside load is the median of the K worker maxima minus (K - 1).")
     println(io,"# peak_memory_rise_bytes measures the first full call, hand_history_bytes the forward history kept by the hand adjoint, and record_bytes one reverse-mode block. For _xK rows, times, allocated bytes, peak rises and high-water marks are medians across K simultaneous workers. Gradient differences are from the first worker.")

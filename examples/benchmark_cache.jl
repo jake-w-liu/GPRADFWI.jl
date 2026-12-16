@@ -41,8 +41,8 @@ function cache_series(path, reps, kmax_gradient)
     base = loop_problem("primary")
     bound = isnothing(cpu) ? "" : " bound to logical processor $cpu"
     open(path, "w") do io
-        println(io, "# The primary problem with cells divided k x k; one process with one computing thread$bound; Julia $VERSION, ",
-                "Enzyme $(pkgversion(Enzyme)), $(Sys.cpu_info()[1].model), $(Sys.KERNEL).")
+        println(io, "# The primary problem with cells divided k x k; one process with one computing thread$bound; ",
+                "$(provenance(threads=false)), $(Sys.KERNEL).")
         println(io, "# working_set_bytes counts the nine arrays of a forward step in Float64; the gradient is checkpointed_gradient with its default schedule.")
         println(io, "# other_load_processors is the largest number of processors that the rest of the machine kept busy during a timed call of the row.")
         println(io, "k,nx,ny,nt,working_set_bytes,mode,block_size,repetitions,median_seconds,minimum_seconds,ns_per_cell_step,other_load_processors")

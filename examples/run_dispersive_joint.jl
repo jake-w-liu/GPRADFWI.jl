@@ -7,6 +7,7 @@
 module DispersiveJointExample
 
 using GPRADFWI, LinearAlgebra, Printf, Random, Statistics
+include(joinpath(@__DIR__, "provenance.jl"))
 module Primary
 include("full_domain_problem.jl")
 end
@@ -115,6 +116,13 @@ end
 function experiment(out;name="primary",selection="all",backend=nothing,batch_size=isnothing(backend) ? 1 : 5)
     selection in ("all","clean","noise","controls","support") || throw(ArgumentError("unknown case group $selection"))
     mkpath(out)
+    # The code of the run in a table of its own, so that the other tables keep the
+    # form that verify_dispersive_joint.jl reads.
+    open(joinpath(out,"$(name)_$(selection)_provenance.csv"),"w") do io
+        println(io,"# ",provenance())
+        println(io,"scene,selection")
+        println(io,name,",",selection)
+    end
     ctx,bg,truth=scene(name)
     ref=first(ctx.configs)
     xs=[c.source.ix for c in ctx.configs]

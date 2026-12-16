@@ -20,6 +20,7 @@
 # runtime, compilation, model construction and any host staging on GPU runs.
 module GPRMax3DBenchmark
 using GPRADFWI, DelimitedFiles, LinearAlgebra, Statistics
+include(joinpath(@__DIR__, "provenance.jl"))
 
 const components = (:Ex,:Ey,:Ez,:Hx,:Hy,:Hz)
 const worker_py = joinpath(@__DIR__,"gprmax3d_worker.py")
@@ -256,11 +257,14 @@ function main(args)
     cells,nt=size_label=="quick" ? ((36,32,28),120) : ((96,80,64),256)
     mkpath(dirname(abspath(outfile)))
     rows=String[]
+    # The first line names the code that measured every row; output of other code is not extended.
+    note="# "*provenance(threads=false)
     if isfile(outfile)
         lines=readlines(outfile)
-        !isempty(lines) && first(lines)==join(columns,',') || error("existing output has a different benchmark schema")
-        all(line->length(split(line,','))==length(columns),lines[2:end]) || error("incomplete row in existing output")
-        append!(rows,lines[2:end])
+        length(lines)>=2 && lines[1]==note || error("existing output was measured by other code: $(get(lines,1,""))")
+        lines[2]==join(columns,',') || error("existing output has a different benchmark schema")
+        all(line->length(split(line,','))==length(columns),lines[3:end]) || error("incomplete row in existing output")
+        append!(rows,lines[3:end])
     end
     machine=environment(python,device)
     for nth in threads, case in ("ohmic_pec","debye_cpml","layered_debye_cpml"), bits in (32,64)
@@ -278,6 +282,7 @@ function main(args)
         append!(rows,incoming)
         tmp=tempname(dirname(abspath(outfile)))
         open(tmp,"w") do io
+            println(io,note)
             println(io,join(columns,','))
             foreach(row->println(io,row),rows)
         end

@@ -32,6 +32,7 @@
 # computing thread is bound to logical processor n.
 using GPRADFWI, Enzyme, LinearAlgebra, Serialization, Statistics
 include(joinpath(@__DIR__, "peak_memory.jl"))
+include(joinpath(@__DIR__, "provenance.jl"))
 
 module LoopPrimary
 include("full_domain_problem.jl")
@@ -315,8 +316,8 @@ function loop_report(scale, path, reps, cases)
         hand = measure("regions", "hand", "nt")
         bound = isnothing(hand.processor) ? "" : " bound to logical processor $(hand.processor)"
         open(path, "w") do io
-            println(io, "# One shot per row, fresh processes with one computing thread$bound; Julia $VERSION, Enzyme $(pkgversion(Enzyme)), ",
-                    "$(Sys.cpu_info()[1].model), $(Sys.KERNEL).", identical)
+            println(io, "# One shot per row, fresh processes with one computing thread$bound; ",
+                    "$(provenance(threads=false)), $(Sys.KERNEL).", identical)
             println(io, "# The two time ratios of a row are ratios of medians and refer to the forward solve and the hand-derived adjoint timed in the process of the row; ",
                     "the minimum columns give the fastest repetition of the row and of these two references. ",
                     "Every repetition times the forward solve, the hand-derived adjoint and the row in turn; paired_over_forward and ",

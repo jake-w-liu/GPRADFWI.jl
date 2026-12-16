@@ -12,8 +12,9 @@
 # One process with one computing thread (bound as in peak_memory.jl); every timed run records the
 # processors that the rest of the machine kept busy, and the table gives the fastest and the
 # median of the repetitions, which run in turn.
-using LinearAlgebra, Random, Statistics
+using GPRADFWI, LinearAlgebra, Random, Statistics
 include(joinpath(@__DIR__, "peak_memory.jl"))
+include(joinpath(@__DIR__, "provenance.jl"))
 const NX, NY, NT = 200, 170, 1028
 const STORES = (forward=3, scatter=11, gather=5)
 
@@ -143,7 +144,7 @@ function scatter_report(path, reps)
     fastest, middle = minimum(seconds[:forward]), median(seconds[:forward])
     bound = isnothing(processor) ? "" : " bound to logical processor $processor"
     open(path, "w") do io
-        println(io, "# One process with one computing thread$bound; Julia $VERSION, $(Sys.cpu_info()[1].model), $(Sys.KERNEL). ",
+        println(io, "# One process with one computing thread$bound; $(provenance(threads=false)), $(Sys.KERNEL). ",
                 "The two reverse forms agree to $(round(same; sigdigits=2)); the scatter is the transpose of the step to $(round(transpose; sigdigits=2)).")
         println(io, "# Ratios refer to the forward step (fastest against fastest, median against median); every repetition times the three forms in turn, ",
                 "and paired_over_forward is the median over the repetitions of the ratio to the forward step of the same repetition. other_load_processors is the ",

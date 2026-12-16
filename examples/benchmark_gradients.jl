@@ -8,6 +8,7 @@
 # With GPR_BENCH_MAX_OTHER_LOAD set, timed samples use the quiet check in
 # peak_memory.jl and the CSV includes other_load_processors for each accepted call.
 using GPRADFWI, Enzyme, LinearAlgebra, Random, Serialization, SHA, Statistics
+include(joinpath(@__DIR__, "provenance.jl"))
 
 module MediumSurvey
 include("revision_reduced_common.jl")
@@ -163,7 +164,7 @@ function benchmark_worker(method, scale, reps, block_size, path, shared_observat
                 post_memory_trial_high_water_bytes=memory_trial_high_water,
                 process_high_water_bytes=Int(Sys.maxrss()),
                 full_state_history_bytes_per_shot=hand_adjoint_store_all_bytes(cfg),
-                julia=VERSION, enzyme=pkgversion(Enzyme), source_sha256,
+                julia=VERSION, enzyme=pkgversion(Enzyme), package_commit=package_commit(), source_sha256,
                 cpu=Sys.cpu_info()[1].model, os=Sys.KERNEL, arch=Sys.ARCH,
                 solver_threads=Threads.nthreads(:default), bound_processor, rss_poll_ms=5)
     # Central differences differentiate the concatenated data objective in a

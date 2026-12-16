@@ -113,8 +113,10 @@ if abspath(PROGRAM_FILE) == @__FILE__
     # One level of blocks of about sqrt(nt) steps, and the default of
     # `ad_gradient3d` for this record length and the record of the window.
     using GPRADFWI: YeeGrid3D, _ad3_schedule, _ad3_state_bytes
+    include(joinpath(@__DIR__, "provenance.jl"))
     grid = YeeGrid3D(200, 170, 170; spacing=0.005, npml=10)
     nt = ceil(Int, 12e-9 / grid.dt)
+    println("# ", provenance())
     println("nx,ny,nz,nt,poles,active_shots,shots,receivers,parameters,npml,block_size,segment_size,px,py,pz,word_bytes,metric,estimate")
     for npoles in (1, 2), active in (1, 5),
         (block, segment) in ((ceil(Int, sqrt(nt)), nothing),

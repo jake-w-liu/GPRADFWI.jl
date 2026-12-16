@@ -6,6 +6,7 @@
 # Convolutional absorbing boundaries: Roden and Gedney (2000),
 # https://onlinelibrary.wiley.com/doi/10.1002/1098-2760%2820001205%2927%3A5%3C334%3A%3AAID-MOP14%3E3.0.CO%3B2-A
 using GPRADFWI, LinearAlgebra
+include(joinpath(@__DIR__, "provenance.jl"))
 
 const electric_components = (:Ex, :Ey, :Ez)
 const magnetic_components = (:Hx, :Hy, :Hz)
@@ -234,6 +235,7 @@ end
 
 function write_physics3d_table(path, rows)
     open(path, "w") do io
+        println(io,"# ",provenance())
         println(io,join(keys(first(rows)), ','))
         for row in rows
             println(io,join((ismissing(v) ? "NaN" : string(v) for v in values(row)), ','))

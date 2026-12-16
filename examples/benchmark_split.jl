@@ -154,8 +154,8 @@ function split_report(scale, path, reps)
         bound = isnothing(out.processor) ? "" : " bound to logical processor $(out.processor)"
         fastest, middle = minimum(out.seconds[:forward]), median(out.seconds[:forward])
         open(path, "w") do io
-            println(io, "# One process with one computing thread$bound; Julia $VERSION, Enzyme $(pkgversion(Enzyme)), ",
-                    "$(Sys.cpu_info()[1].model), $(Sys.KERNEL). The split sweep equals checkpointed_gradient to ",
+            println(io, "# One process with one computing thread$bound; ",
+                    "$(provenance(threads=false)), $(Sys.KERNEL). The split sweep equals checkpointed_gradient to ",
                     "$(round(out.difference; sigdigits=2)).")
             println(io, "# Ratios refer to the forward solve of the same process (fastest against fastest, median against median); ",
                     "every repetition times the parts in turn, and paired_over_forward is the median over the repetitions of the ratio of a part to the forward solve of the same repetition. ",
