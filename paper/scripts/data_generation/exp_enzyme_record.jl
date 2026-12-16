@@ -1,7 +1,7 @@
 # Enzyme's record of a time step: the bytes that its reverse sweep stores per cell and step.
-# Enzyme allocates a record of plain numbers with malloc, outside Julia's heap. In this experiment
-# each such allocation is followed by a call that adds its size to a count (the package's
-# memory_count.jl), so that the exact count of allocated bytes contains it. The record per step is
+# Enzyme allocates a record of plain numbers with malloc, outside Julia's heap. The package's
+# memory_count.jl traces these allocations with debug registers on the allocation functions, so
+# that the exact count of allocated bytes contains them. The record per step is
 # the difference of the bytes that a gradient allocates over all steps and over half of them,
 # divided by the difference of the steps, so that the allocations that do not grow with the steps
 # cancel. Every case runs in a fresh process, which compiles its gradient on a small problem first.
