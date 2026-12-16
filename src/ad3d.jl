@@ -262,9 +262,13 @@ end
 # the field and both physical derivatives are normal.
 _ad3_seed_shift(ctx,current,samples) = _r3_seed_shift(ctx,current)
 function _ad3_seed_shift(ctx,current::_Yee3Current{Float64},samples)
-    isempty(current.factors) && return _r3_seed_shift(ctx,current.values)
+    # A large sample with zero receiver residual need not contribute to
+    # the gradient. Let even one weak sample request scaling. The largest
+    # drive and datum still limit it to keep the reverse sweep in range.
+    if isempty(current.factors) && !any(x -> 0 < abs(x) < 0x1p-400,current.values)
+        return 0
+    end
     peak = maximum(x -> iszero(x.factor) ? abs(x.value) : 0.,current)
-    peak < 0x1p-400 || return 0
     gain = max(0,exponent(maximum(abs,ctx.dc.cb)))
     # Wide observations retain the original real sample until subtraction.
     # Use the receiver conversion only to estimate the seed magnitude.

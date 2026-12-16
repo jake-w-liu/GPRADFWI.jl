@@ -72,3 +72,27 @@ end
         @test only(g.sigma) ≈ Float64(ge*grid.dt/(2*BigFloat(eps0))) rtol=64eps()
     end
 end
+
+@testset "A later matched pulse must not erase an earlier 3D gradient" begin
+    p = YeePoint3D(2,2,2,:Ey)
+    grid = YeeGrid3D(4,4,4; spacing=1e100)
+    model = DebyeModel3D(2.,0.)
+    mask = falses(size(grid))
+    mask[2,2,2] = true
+    for (w,datum) in ((1e-30, 1.), (1e-30, 1e-40), (1e-5, 1e-40))
+        wave = [w,1e200]
+        obs = forward3d(grid,model,p,[p],wave)
+        obs[1] = datum
+        # The second residual vanishes. Differentiate the first field
+        # in high precision before rounding the physical gradients.
+        E = -BigFloat(grid.dt)*w/(2*BigFloat(eps0)*BigFloat(grid.spacing[1])^3)
+        ge = -(E-datum)*E/2
+        gs = ge*grid.dt/(2*BigFloat(eps0))
+        for method in (gradient3d,ad_gradient3d)
+            g = method(grid,model,p,[p],wave,obs;mask).gradient
+            # Allow rounding through the scaled drive and material pullback.
+            @test only(g.eps_inf) ≈ Float64(ge) rtol=64eps()
+            @test only(g.sigma) ≈ Float64(gs) rtol=64eps()
+        end
+    end
+end
