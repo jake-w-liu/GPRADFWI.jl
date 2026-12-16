@@ -255,7 +255,9 @@ end
     final_params = [result.eps_inf_est[config.source.ix, config.source.iy]]
     final_loss = forward_misfit(final_params, config, obs, src, eps_init,
                                 deps, tau, sigma, mask, :eps_inf)
-    @test final_loss ≈ result.loss_history[end] rtol=1e-12 atol=1e-12
+    # The losses are near 1e-12 (a source of 1e-9 A m), so only a relative tolerance compares
+    # them: with an absolute 1e-12 a model 1% away from the returned one would pass.
+    @test final_loss ≈ result.loss_history[end] rtol=1e-12
 end
 
 @testset "AD gradient matches FD gradient — FDTD misfit" begin
