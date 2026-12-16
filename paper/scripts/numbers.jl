@@ -1616,6 +1616,8 @@ from("numThreeDAdOverForward", "numThreeDHandOverForward", "numThreeDAdOverHand"
             error("inconsistent 3D forward reference")
         define(name, sig(r.own_forward_minimum_seconds, 3))
     end
+    before.own_forward_minimum_seconds > ad.own_forward_minimum_seconds ||
+        error("the earlier 3D forward solve is not slower; revise Appendix C")
     # Sections 3.6 and 4 compare costs in forward solves. Check the order
     # with each method normalized to its hand adjoint as well.
     over_forward(before) > over_forward(ad) && against(before, ad) > 1 ||

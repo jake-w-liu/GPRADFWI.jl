@@ -171,6 +171,8 @@ end
         fields = split(only(filter(startswith("primary,cell_tests,ad,200,170,1028,2091,7,24,"), loops)), ',')
         cell = NamedTuple{Tuple(Symbol.(header))}(Tuple(something(tryparse(Float64, s), s) for s in fields))
         cases = (
+            ("earlier 3D forward solve is not slower", [("previous/bench/ad3d_cylinder.csv",
+                ["scale" => "cylinder", "method" => "two_level"], "own_forward_minimum_seconds", 3.5)]),
             ("cheapest AD gradient", [("bench/loops_primary.csv",
                 ["loops" => "cell_tests", "mode" => "ad", "block_size" => "24"], string(k), getproperty(cell, k)/8)
                 for k in (:median_seconds, :minimum_seconds, :time_over_own_forward,
