@@ -603,6 +603,8 @@ threads.
   forward stages of `:adjoint`, or the traces and gradient of `:checkpointed`
   (see above).
 - `eps_scale, sigma_scale`: positive physical increments per unit optimizer coordinate.
+  A `DomainError` reports a nonzero initial projected gradient that rounds to
+  zero in the scaled coordinates even after removing a common scale.
 - `verbose`: print progress
 - `lower_bound, upper_bound`: permittivity bounds
 - `lower_bound_sigma, upper_bound_sigma`: conductivity bounds in S/m

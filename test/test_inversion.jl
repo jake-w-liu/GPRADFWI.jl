@@ -661,6 +661,32 @@ end
     @test stopped(plateau,1e-12,0.,2)==:line_search
 end
 
+@testset "Scaling must not hide an initial descent direction" begin
+    # At the first collocated sample E = K/eps. With true eps=5 and
+    # initial eps=4 the first Polyak displacement is 4*(1-4/5)/2 = 0.4.
+    c = create_config(nx=7, ny=6, dx=0.01, fc=500e6, npml=1, nt=1,
+                      src_ix=3, src_iy=3, rx_ix_list=[3], rx_iy=3)
+    e, z = fill(4.0,7,6), zeros(7,6)
+    mask = falses(size(e))
+    mask[3,3] = true
+    wave = [1e-156]
+    obs = run_forward!(c,fill(5.0,size(e)),z,z,z,wave)
+    reason = Ref(:unset)
+    fit = run_fwi(c,obs,wave,e,z,z,z,mask; eps_scale=1e-30, gradient_backend=:adjoint,
+                  max_iter=1, verbose=false, on_stop=r -> (reason[] = r))
+    @test first(fit.grad_norm_history) > floatmin(Float64)
+    @test reason[] === :iteration_limit
+    @test fit.eps_inf_est[3,3] ≈ 4.4 rtol=16eps()  # rounded field, residual and slope
+
+    # A second coordinate can prevent common rescaling. Distinguish a
+    # lost gradient from a legitimate stop at an active lower bound.
+    cost(x) = (; total=1e-300*x[1], data=1e-300*x[1], reg_eps=0., reg_sigma=0.)
+    step(x) = GPRADFWI._projected_lbfgs(cost, x -> [1e-300,0.], x, ones(2), fill(5.,2);
+                                        max_iter=1, verbose=false, scale=[1e-30,1.])
+    @test_throws DomainError step([2.,1.])
+    @test step([1.,1.]).x == [1.,1.]
+end
+
 @testset "Inversion accepts the same rounded CFL boundary as propagation" begin
     b = create_config(nx=12, ny=12, dx=0.01, fc=600e6, npml=2, nt=9,
                       src_ix=6, src_iy=6, rx_iy=4, rx_ix_list=[4, 8])

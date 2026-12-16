@@ -99,10 +99,16 @@ function _projected_lbfgs(terms, gradient, x0, lower, upper;
     # normal range, remove that factor before forming either product.
     if f.total > 0 && !isempty(scale) &&
        !(floatmin(Float64) <= (f.total / initial_norm) / initial_norm < Inf) &&
-       (maximum(scale) < sqrt(floatmin(Float64)) || minimum(scale) > sqrt(floatmax(Float64)))
+       (maximum(scale) < sqrt(floatmin(Float64)) || minimum(scale) > sqrt(floatmax(Float64)) ||
+        (initial_norm < floatmin(Float64) && maximum(scale) < 1))
         scale = scale ./ maximum(scale)
         scaled_g .= g .* scale
         initial_norm = _projected_gradient_norm(x, scaled_g, lower, upper, active)
+    end
+    # Check a zero norm against the feasible physical gradient. With mixed
+    # units, even the normalized coordinates can lose every free component.
+    if iszero(initial_norm) && !iszero(_projected_gradient_norm(x, g, lower, upper))
+        throw(DomainError(initial_norm, "initial projected gradient underflows in the scaled coordinates"))
     end
     isfinite(initial_norm) || throw(DomainError(initial_norm, "projected gradient exceeds the coordinate scale"))
     projected_norm = initial_norm
