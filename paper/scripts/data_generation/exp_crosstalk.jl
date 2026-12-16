@@ -58,7 +58,8 @@ function sweep(label, shots)
            true_sigma_contrast=TRUE[4] - HOST[4], final_loss=last(loss), first_loss=first(loss),
            pole_loss_difference=pole_loss(w0, strength, tau) - pole_loss(w0, HOST[2], HOST[3]))
     end
-    write_rows(joinpath(DATA, "crosstalk_$(label).csv"), collect(rows); comment=provenance())
+    write_rows(joinpath(DATA, "crosstalk_$(label).csv"), collect(rows);
+               comment=provenance() * "; fit_sigma, fit_sigma_contrast, true_sigma_contrast and pole_loss_difference in S/m")
 end
 
 function properties(label, snr)
@@ -94,7 +95,7 @@ function properties(label, snr)
                comment=provenance() * "; iterations=$(length(r.loss_history)-1), loss $(first(r.loss_history)) -> $(last(r.loss_history)), noise_snr_db=$(snr), seconds=$(seconds)")
     write_rows(joinpath(DATA, "crosstalk_$(label)_path.csv"),
                [(; evaluation=k, eps_inf=p[1], strength=p[2], tau_s=p[3], sigma_Spm=p[4])
-                for (k, p) in enumerate(path)])
+                for (k, p) in enumerate(path)]; comment=provenance())
     println(rows)
 end
 

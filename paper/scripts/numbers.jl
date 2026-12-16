@@ -12,7 +12,8 @@ const BENCH = joinpath(DATA, "bench")
 # package is the repository that holds this script (in its folder paper/scripts), or the checkout next to it.
 const PACKAGE = get(ENV, "GPR_PACKAGE", isfile(joinpath(HERE, "..", "..", "Project.toml")) ? joinpath(HERE, "..", "..") :
                                                                                            joinpath(HERE, "..", "GPRADFWI.jl"))
-const PACKAGE_RESULTS = normpath(joinpath(PACKAGE, "benchmarks", "results"))
+# The 3D checks of the solver: cavity, CPML, interface, resources and gprMax (run_validation.sh).
+const VALIDATION = joinpath(DATA, "validation")
 # The folder of the manuscript that reads the macros, or the folder out next to the scripts; GPR_PAPER names another one.
 const PAPER = normpath(get(ENV, "GPR_PAPER", isdir(joinpath(HERE, "..", "paper_revise2")) ? joinpath(HERE, "..", "paper_revise2") :
                                                                                          joinpath(HERE, "..", "out")))
@@ -1713,7 +1714,7 @@ end
 from("numRefHalo", "numStateMB", "numCpmlMB", "numTrafficMB", "numFullStateTB", "numAllGB", "numBlockedGB",
      "numRestartCount", "numReplayCount", "numCheckpointIO", "numGradientMB"; partial_benchmark=true) do
     ad = ad3d_rows(ad3d(), "extruded")["two_level"]
-    t = table(joinpath(PACKAGE_RESULTS, "resources_3d.csv"))
+    t = table(joinpath(VALIDATION, "resources_3d.csv"))
     rows = findall(k -> t.poles[k] == 1 && t.active_shots[k] == 5 && t.block_size[k] == ad.block_size,
                    eachindex(t.metric))
     !isempty(rows) && all(rows) do k
@@ -1781,14 +1782,14 @@ end
 
 # ---------------------------------------------------------------- 3D solver and inversion
 from("numCavityPhase", "numCavityDecay") do
-    t = table(joinpath(PACKAGE_RESULTS, "physics3d_cavity.csv"))
+    t = table(joinpath(VALIDATION, "physics3d_cavity.csv"))
     finest = t.refinement .== maximum(t.refinement)
     decay = [something(tryparse(Float64, string(x)), NaN) for x in t.decay_rel_error[finest]]
     define("numCavityPhase", sig_up(100 * maximum(t.phase_rel_error[finest]), 1))
     define("numCavityDecay", sig_up(100 * maximum(filter(!isnan, decay)), 1))
 end
 from("numGprmaxOhmic", "numGprmaxDebye") do
-    t = table(joinpath(PACKAGE_RESULTS, "gprmax3d_performance.csv"))
+    t = table(joinpath(VALIDATION, "gprmax3d_performance.csv"))
     # The agreement of GPRADFWI with gprMax in double precision (the solver column names the code).
     double = (t.precision_bits .== 64) .& (t.solver .== "GPRADFWI")
     worst(pattern) = maximum(t.worst_resolved_channel_relative_l2[double .& occursin.(pattern, t.case)])

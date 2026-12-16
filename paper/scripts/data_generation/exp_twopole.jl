@@ -35,9 +35,9 @@ row = (; model=case, iterations=result.n_iter, data_initial=first(result.loss_da
          host_only_misfit=host_gap, wall_seconds=seconds)
 write_rows(joinpath(DATA, "twopole_$(case).csv"), [row];
            comment=provenance() * "; poles $(POLES)")
-write_rows(joinpath(DATA, "twopole_$(case)_history.csv"), history_rows(result))
+write_rows(joinpath(DATA, "twopole_$(case)_history.csv"), history_rows(result); comment=provenance())
 write_rows(joinpath(DATA, "twopole_$(case)_maps.csv"),
     [(; i, j, x_m=cell_x(ctx, i), depth_m=cell_depth(ctx, j), eps_true=ctx.eps_inf_true[i, j],
         eps_host=host1[1][i, j], eps_est=result.eps_inf_est[i, j])
-     for j in ctx.inv_y_lo:ctx.inv_y_hi for i in ctx.inv_x_lo:ctx.inv_x_hi])
+     for j in ctx.inv_y_lo:ctx.inv_y_hi for i in ctx.inv_x_lo:ctx.inv_x_hi]; comment=provenance())
 println(row)

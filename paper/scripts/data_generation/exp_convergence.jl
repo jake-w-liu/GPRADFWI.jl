@@ -45,5 +45,5 @@ i_lo, i_hi = extrema(I -> I[1], findall(mask))
 j_lo, j_hi = extrema(I -> I[2], findall(mask))
 write_rows(joinpath(DATA, "$(label)_convergence_maps.csv"),
     [(; i, j, x_m=cell_x(ctx, i), depth_m=cell_depth(ctx, j), eps_true=truth[i, j],
-        eps_host=host[1][i, j], eps_est=r.eps_inf_est[i, j]) for j in j_lo:j_hi for i in i_lo:i_hi])
+        eps_host=host[1][i, j], eps_est=r.eps_inf_est[i, j]) for j in j_lo:j_hi for i in i_lo:i_hi]; comment=provenance())
 println(last(rows))

@@ -10,18 +10,19 @@ host_traces = forward(host)
 data_loss(traces) = sum(k -> compute_misfit(traces[k], ctx.obs_datas_clean[k]), eachindex(ctx.configs))
 all_host = data_loss(host_traces)
 names = ("eps_inf", "strength", "tau", "sigma")
+units = ("dimensionless", "dimensionless", "s", "S/m")
 rows = map(eachindex(names)) do p
     maps = map(copy, truth)
     maps[p][target] .= host[p][target]
     value = data_loss(forward(maps))
-    (; replaced=names[p], true_value=only(unique(truth[p][target])), host_value=only(unique(host[p][target])),
+    (; replaced=names[p], unit=units[p], true_value=only(unique(truth[p][target])), host_value=only(unique(host[p][target])),
        data_misfit=value, fraction_of_host_misfit=value / all_host)
 end
 poles = map(copy, truth)
 poles[2][target] .= host[2][target]
 poles[3][target] .= host[3][target]
 both = data_loss(forward(poles))
-push!(rows, (; replaced="strength_and_tau", true_value=NaN, host_value=NaN, data_misfit=both,
+push!(rows, (; replaced="strength_and_tau", unit="none", true_value=NaN, host_value=NaN, data_misfit=both,
                fraction_of_host_misfit=both / all_host))
 write_rows(joinpath(DATA, "sensitivity.csv"), rows; comment=provenance() * "; data misfit of the host model $(all_host)")
 foreach(println, rows)

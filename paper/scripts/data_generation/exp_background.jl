@@ -40,11 +40,11 @@ rows = map((("wrong_host", initial), ("estimated_host", calibrated))) do (label,
                           ctx.obs_datas_clean[holdout])
     seconds = @elapsed fit = run_fwi_multisource(ctx.configs, ctx.obs_datas_clean, ctx.src_waveforms,
         m..., ctx.param_mask; gradient_backend=:checkpointed, lambda=1.0, max_iter=MAX_ITER, verbose=false)
-    write_rows(joinpath(DATA, "background_$(label)_history.csv"), history_rows(fit))
+    write_rows(joinpath(DATA, "background_$(label)_history.csv"), history_rows(fit); comment=provenance())
     write_rows(joinpath(DATA, "background_$(label)_maps.csv"),
         [(; i, j, x_m=cell_x(ctx, i), depth_m=cell_depth(ctx, j), eps_true=ctx.eps_inf_true[i, j],
             eps_start=m[1][i, j], eps_est=fit.eps_inf_est[i, j])
-         for j in ctx.inv_y_lo:ctx.inv_y_hi for i in ctx.inv_x_lo:ctx.inv_x_hi])
+         for j in ctx.inv_y_lo:ctx.inv_y_hi for i in ctx.inv_x_lo:ctx.inv_x_hi]; comment=provenance())
     # The transition is halfway at row x[3]. Its material is sampled at the cell centre.
     (; case=label, eps_upper=x[1], eps_lower=x[2], interface_depth_m=cell_depth(ctx, x[3]) + ctx.grid_dx / 2,
        strength_scale=x[4], tau_scale=x[5], sigma_scale=x[6],

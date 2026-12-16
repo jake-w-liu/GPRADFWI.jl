@@ -74,10 +74,11 @@ row = (; case, assumed_poles=c.poles, sigma_scale=c.sigma_scale, lambda_sigma=c.
          sigma_rmse=sqrt(mean(abs2, (r.sigma_est .- ctx.sigma_true)[ctx.param_mask])),
          wall_seconds=seconds)
 note = fixed === :image ? "; eps_inf fixed at the image of joint_$(c.image)" : ""
-write_rows(joinpath(DATA, "joint_runs", "joint_$(label).csv"), [row]; comment=provenance() * note)
-write_rows(joinpath(DATA, "joint_runs", "joint_$(label)_trace.csv"), trace)
+write_rows(joinpath(DATA, "joint_runs", "joint_$(label).csv"), [row];
+           comment=provenance() * "; sigma_scale and the conductivity columns (sigma) in S/m" * note)
+write_rows(joinpath(DATA, "joint_runs", "joint_$(label)_trace.csv"), trace; comment=provenance() * "; sigma_contrast in S/m")
 write_rows(joinpath(DATA, "joint_runs", "joint_$(label)_maps.csv"),
     [(; i, j, x_m=cell_x(ctx, i), depth_m=cell_depth(ctx, j), eps_true=ctx.eps_inf_true[i, j],
         eps_est=r.eps_inf_est[i, j], sigma_true=ctx.sigma_true[i, j], sigma_est=r.sigma_est[i, j])
-     for j in ctx.inv_y_lo:ctx.inv_y_hi for i in ctx.inv_x_lo:ctx.inv_x_hi])
+     for j in ctx.inv_y_lo:ctx.inv_y_hi for i in ctx.inv_x_lo:ctx.inv_x_hi]; comment=provenance() * "; sigma_true and sigma_est in S/m")
 println(row)

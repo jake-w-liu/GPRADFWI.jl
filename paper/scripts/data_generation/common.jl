@@ -38,30 +38,10 @@ function write_rows(path, rows; comment=nothing)
     return path
 end
 
-# The commit of the package checkout, where it is a git repository, read once
-# when the package is loaded, so that a commit made during a long run does not
-# change the record; "-dirty" marks uncommitted changes. A copy that is not a
-# git repository, such as the output of `git archive`, names its commit in
-# GPR_PACKAGE_COMMIT.
-const PACKAGE_COMMIT = let
-    git(args...) = try
-        readchomp(pipeline(`git -C $PKG $args`; stderr=devnull))
-    catch
-        ""
-    end
-    # Only a checkout whose own top is the package folder names the commit: a copy inside
-    # another work tree would otherwise report the commit of that repository.
-    canonical(path) = (p = normpath(realpath(path)); Sys.iswindows() ? lowercase(p) : p)
-    top = git("rev-parse", "--show-toplevel")
-    own = !isempty(top) && ispath(top) && canonical(top) == canonical(PKG)
-    commit = own ? git("describe", "--always", "--dirty", "--abbrev=7") : ""
-    isempty(commit) ? get(ENV, "GPR_PACKAGE_COMMIT", "unknown") : commit
-end
-package_commit() = PACKAGE_COMMIT
-# Threads in the notation of --threads: default pool, interactive pool.
-provenance() = "Julia $VERSION, Enzyme $(pkgversion(GPRADFWI.Enzyme)), GPRADFWI $(pkgversion(GPRADFWI)) " *
-               "($(package_commit())), $(Sys.cpu_info()[1].model), " *
-               "threads=$(Threads.nthreads(:default)),$(Threads.nthreads(:interactive))"
+# The provenance line of every table: the versions of Julia, Enzyme and the package,
+# the commit of the package checkout, the processor and the threads, as the examples
+# of the package write it (provenance.jl).
+include(joinpath(Main.PKG, "examples", "provenance.jl"))
 
 # TraceFit expects time samples contiguous within each receiver, in shot order.
 # Shots on the same grid share the medium coefficients and field workspace.
@@ -192,7 +172,7 @@ function write_geometry(ctx)
     push!(rows, (; item="absorber", x_m=cfg.cpml.npml * ctx.grid_dx, depth_m=cell_depth(ctx, cfg.cpml.npml + 1),
                    x2_m=(ctx.nx - cfg.cpml.npml) * ctx.grid_dx, depth2_m=cell_depth(ctx, ctx.ny - cfg.cpml.npml + 1)))
     write_rows(joinpath(DATA, "primary_geometry.csv"), rows;
-               comment="cell size $(ctx.grid_dx) m; grid $(ctx.nx) x $(ctx.ny); $(cfg.nt) steps of $(cfg.dt) s; centre frequency $(cfg.source.fc) Hz")
+               comment=provenance() * "; cell size $(ctx.grid_dx) m; grid $(ctx.nx) x $(ctx.ny); $(cfg.nt) steps of $(cfg.dt) s; centre frequency $(cfg.source.fc) Hz")
 end
 
 function convergence_label(scene, lambda, iterations)
@@ -215,5 +195,5 @@ function write_cylinder_geometry(path, scene)
     end
     rows = [antenna(p, "source") for p in scene.sources]
     append!(rows, (antenna(p, "receiver") for p in scene.receivers))
-    return write_rows(path, rows)
+    return write_rows(path, rows; comment=provenance())
 end

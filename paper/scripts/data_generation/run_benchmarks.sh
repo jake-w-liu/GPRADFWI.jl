@@ -11,15 +11,14 @@
 # Stages of the manuscript (the default): loops blocks fine gradients split
 # scatter window (exp_window_cost.jl of this folder) threads (exp_threads.jl, the AD row of
 # loops with one and with two default threads) record (exp_enzyme_record.jl, Enzyme's record of
-# a step) cylinder cylinder_blocks
-# extruded cylinder_together (five shots at once), and ad3d, which joins the 3D tables. Further stages: cache, small and
+# a step) cylinder cylinder_blocks cylinder_native (the time step of the forward solver differentiated
+# as it stands) extruded cylinder_together (five shots at once), and ad3d, which joins the 3D tables. Further stages: cache, small and
 # extruded_short. The exit status of each stage is written next to its log.
 set -euo pipefail
 source "$(dirname "$0")/run_all.sh"
 lock_output benchmarks
 mkdir -p "$data/bench"
-# GPR_BENCH_SCRIPTS names the folder of the benchmark scripts (default: the examples of the
-# package), so that the scripts of one version can measure another version of the package.
+# GPR_BENCH_SCRIPTS names the folder of the benchmark scripts (default: the examples of the package).
 scripts="${GPR_BENCH_SCRIPTS:-$pkg/examples}"
 export GPR_BENCH_CPUS="${GPR_BENCH_CPUS:-19,18,9,8,7}"
 export GPR_BENCH_LOGS="$data/logs"
@@ -31,8 +30,9 @@ read_ad3d() {
     function reject(reason) { print FILENAME ": " reason > "/dev/stderr"; failed=1; exit 1 }
     BEGIN {
       # Rows used by the fixed manuscript comparison. Additional methods are allowed.
-      needed["cylinder"]="forward hand_adjoint checkpointed two_level hand_adjoint_poles two_level_poles"
+      needed["cylinder"]="forward hand_adjoint checkpointed two_level hand_adjoint_poles two_level_poles native_two_level"
       needed["cylinder_blocks"]="block_4 block_8 block_13 block_24 block_48 block_96 two_level_2_34 two_level_8_64 two_level_13_91"
+      needed["cylinder_native"]="native_block_4 native_block_8 native_block_13 native_block_24 native_block_48 native_block_96 native_two_level_2_34 native_two_level_8_64 native_two_level_13_91"
       needed["extruded"]="forward hand_adjoint two_level"
       needed["cylinder_together"]="forward_x5 hand_adjoint_x5 two_level_x5"
     }
@@ -67,7 +67,7 @@ read_ad3d() {
 join_ad3d() {
   local scale path parts=()
   if (( parts_failed )); then echo "a requested scale failed, skipping join"; return 1; fi
-  for scale in cylinder cylinder_blocks extruded cylinder_together; do
+  for scale in cylinder cylinder_blocks cylinder_native extruded cylinder_together; do
     path="$out/ad3d_$scale.csv"
     [[ -f $path ]] || path="$data/bench/ad3d_$scale.csv"
     [[ -s $path ]] || { echo "no table of the scale $scale"; return 1; }
@@ -96,9 +96,9 @@ run_stage() {
     small|extruded_short)
                julia_run "$scripts/benchmark_ad3d.jl" "$out/ad3d_$stage.csv" "$stage" ;;
     # Five timed calls per row on the grid of the 3D inversion by default, as in the tables of
-    # the manuscript; an explicit GPR_BENCH_REPEATS (as in the README's comparison with the
-    # earlier package) takes precedence. The extruded grid takes single runs whatever the count.
-    cylinder|cylinder_blocks|extruded|cylinder_together)
+    # the manuscript; an explicit GPR_BENCH_REPEATS takes precedence. The extruded grid takes
+    # single runs whatever the count.
+    cylinder|cylinder_blocks|cylinder_native|extruded|cylinder_together)
                local part="$out/ad3d_$stage.csv"
                rm -f -- "$part" || return 1
                GPR_BENCH_REPEATS="${GPR_BENCH_REPEATS:-5}" julia_run "$scripts/benchmark_ad3d.jl" "$part" "$stage" || return $?
@@ -106,7 +106,7 @@ run_stage() {
     *)         echo "unknown stage $stage"; return 1 ;;
   esac
 }
-[ "$#" -gt 0 ] || set -- loops blocks fine gradients split scatter window threads record cylinder cylinder_blocks extruded cylinder_together ad3d
+[ "$#" -gt 0 ] || set -- loops blocks fine gradients split scatter window threads record cylinder cylinder_blocks cylinder_native extruded cylinder_together ad3d
 failed=0
 parts_failed=0
 join=no
@@ -114,7 +114,7 @@ for stage in "$@"; do
   [[ "$stage" =~ ^[a-z0-9_]+$ ]] || { echo "invalid stage name" >&2; exit 1; }
   case "$stage" in
     ad3d) join=yes ;;
-    cylinder|cylinder_blocks|extruded|cylinder_together)
+    cylinder|cylinder_blocks|cylinder_native|extruded|cylinder_together)
       # A retained aggregate must follow its parts when just one is rerun.
       if [[ -f "$data/bench/ad3d.csv" ]]; then join=yes; fi ;;
   esac
@@ -128,7 +128,7 @@ fi
 for stage in "$@"; do
   case "$stage" in
     ad3d) continue ;;
-    cylinder|cylinder_blocks|extruded|cylinder_together)
+    cylinder|cylinder_blocks|cylinder_native|extruded|cylinder_together)
       if [[ $join == yes ]]; then
         work=$joined
         out="$work/bench"

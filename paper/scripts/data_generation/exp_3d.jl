@@ -38,12 +38,12 @@ function main(mode, iterations, lambda)
              recovery(est, truth, host, s.window)..., wall_seconds=seconds)
     write_rows(joinpath(DATA, "$(label)_summary.csv"), [row]; comment=provenance())
     write_rows(joinpath(DATA, "$(label)_history.csv"),
-        [(; h..., seconds=k == 1 ? 0.0 : trace[k].seconds) for (k, h) in enumerate(history_rows(r))])
+        [(; h..., seconds=k == 1 ? 0.0 : trace[k].seconds) for (k, h) in enumerate(history_rows(r))]; comment=provenance())
     write_rows(joinpath(DATA, "$(label)_model.csv"),
         [(; i=I[1], j=I[2], k=I[3], x_m=(I[1] - 0.5) * H, y_m=(I[2] - 0.5) * H, depth_m=(I[3] - SURFACE + 0.5) * H,
             eps_true=truth[I], eps_host=host[I], eps_est=est[I], target=Int(s.target[I]))
          for I in findall(s.window)];
-        comment="voxel centres; first soil voxel k=$(SURFACE), lower layer from k=$(INTERFACE), antennas at k=$(ANTENNA)")
+        comment=provenance() * "; voxel centres; first soil voxel k=$(SURFACE), lower layer from k=$(INTERFACE), antennas at k=$(ANTENNA)")
     write_cylinder_geometry(joinpath(DATA, "inversion3d_geometry.csv"), s)
     println(row)
 end

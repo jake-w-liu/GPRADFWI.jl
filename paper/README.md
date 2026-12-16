@@ -7,11 +7,10 @@ in dispersive media: measured cost and synthetic tests in 2D and 3D*
 
 | Path | Content |
 |---|---|
-| `scripts/data_generation/` | `run_all.sh` launches the 2D experiments and gradient checks. `run_3d.sh` runs the 3D inversions and GPU fits. `run_benchmarks.sh` measures time and memory. |
+| `scripts/data_generation/` | `run_all.sh` launches the 2D experiments and gradient checks. `run_3d.sh` runs the 3D inversions and GPU fits. `run_validation.sh` runs the 3D checks of the solver and the comparison with gprMax 4.0.2. `run_benchmarks.sh` measures time and memory. |
 | `scripts/plotting/` | The figure scripts (Julia with PlotlySupply, with their own environment). |
-| `scripts/numbers.jl` | Every number quoted in the article, written as LaTeX macros. |
-| `data.zip` | The tables that the experiments and benchmarks wrote for the article (without the run logs); `data/previous` holds the 3D timing rows of the package before its AD step (commit 3dc07fc), which the article compares. |
-| `../benchmarks/results/` | Three tables that the article also quotes: `resources_3d.csv`, `physics3d_cavity.csv` and `gprmax3d_performance.csv` (see below). |
+| `scripts/numbers.jl` | Every number quoted in the article, written as LaTeX macros. It reads only tables that name one clean commit of this package. |
+| `data.zip` | The tables that the experiments, checks and benchmarks wrote for the article (without the run logs). |
 
 ## Running
 
@@ -32,23 +31,13 @@ export GPR_DATA="$PWD/fresh"
 bash scripts/data_generation/run_all.sh 12
 julia +1.13.5 --startup-file=no --threads=1,4 --project=scripts/data_generation/gpu -e 'using Pkg; Pkg.instantiate()'
 bash scripts/data_generation/run_3d.sh
-export GPR_BENCH_REPEATS=5 GPR_BENCH_CPUS=0,1,2,3,4
+GPRMAX_PYTHON=/path/to/python bash scripts/data_generation/run_validation.sh
+export GPR_BENCH_CPUS=0,1,2,3,4
 bash scripts/data_generation/run_benchmarks.sh
-# The current benchmarks cannot regenerate the timings for Enzyme 0.13.129.
-cp -R data/bench/archive "$GPR_DATA/bench/"
-```
-
-Reuse the archived 3D comparison only when the CPU model and the Julia and Enzyme versions match the new timings. In that case, run `cp -R data/previous "$GPR_DATA/"` from `paper/` and skip the subshell below. To repeat the comparison, use the current benchmark scripts and a separate checkout of `3dc07fc`. The subshell keeps the earlier package settings local to this comparison.
-
-```sh
-(
-    export GPR_PACKAGE="/path/to/checkout-of-3dc07fc" GPR_BENCH_SCRIPTS="$PWD/../examples" GPR_DATA="$GPR_DATA/previous"
-    julia +1.13.5 --startup-file=no --threads=1,4 --project="$GPR_PACKAGE" -e 'using Pkg; Pkg.instantiate()'
-    GPR_BENCH_REPEATS=3 bash scripts/data_generation/run_benchmarks.sh cylinder
-    GPR_BENCH_REPEATS=1 bash scripts/data_generation/run_benchmarks.sh cylinder_blocks
-)
 julia +1.13.5 --threads=1,4 --project=.. scripts/numbers.jl
 ```
+
+Run every stage with the same clean checkout: each table records the commit of the package, and `numbers.jl` stops if two tables name different commits or one names uncommitted changes.
 
 In a noise experiment, each seed records both the iteration limit and the number of accepted steps. Generate the full set of seeds in a fresh directory when changing versions or limits. Collecting seeds with different column layouts fails. The summary and the individual seed files must agree.
 
@@ -58,7 +47,7 @@ By default the scripts use this checkout and write tables to `data/`, figures to
 
 ## Interpreting the benchmarks
 
-Choose available logical processors in `GPR_BENCH_CPUS`. The cylinder measurements use five repetitions. Each extruded-grid row times one complete call. The `threads` stage deliberately compares `--threads=1,1` and `--threads=2`. The `record` stage examines the Enzyme record for a single step.
+Choose available logical processors in `GPR_BENCH_CPUS`. The cylinder measurements use five repetitions. The `cylinder_native` stage differentiates the time step of the forward solver as it stands (`examples/native_step3d.jl`) with the schedules of `cylinder_blocks`. Each extruded-grid row times one complete call. The `threads` stage deliberately compares `--threads=1,1` and `--threads=2`. The `record` stage examines the Enzyme record for a single step.
 The loop and 3D benchmarks give
 the fastest and median times and the median of the within-repetition ratios to
 each reference timed in the same process (`paired_over_forward`, `paired_over_hand`).
@@ -78,13 +67,13 @@ so the list must name at least five logical processors. Processor binding is ava
 Windows and Linux. The figure scripts need network access at export, because
 PlotlySupply typesets the mathematics through MathJax. The tables in
 `data.zip` were produced on an Intel Core Ultra 7 265K with an NVIDIA RTX PRO
-4000. Summary tables record run conditions in comments. Maps and iteration
-histories can share the conditions of their corresponding summary. The primary
-inversions at commit `9040d74` reproduce the archived 99.51% misfit reduction
-and 74.18% target contrast recovery. The AD line search stopped after 184
-iterations in that repeat and 179 in the archive. The hand adjoint stopped
-after 175 iterations in both. Use the archived histories for the iteration
-counts and model differences reported in the article.
+4000. Every table names the code that produced it. Its first comment line
+gives the versions of Julia, Enzyme and the package, the package commit and
+the processor (`examples/provenance.jl`); the gradient table carries the
+commit in a column, and each run of the dispersive study writes a provenance
+table beside its results. The iteration counts of an L-BFGS inversion can
+change with the last bits of a gradient, so the article quotes the histories
+of these tables.
 
 To run all Julia checks from `paper/`, extract the archive and instantiate
 the solver and plotting environments as above. Run each test in a new
@@ -106,22 +95,13 @@ the selected tables and write test outputs in temporary directories.
 )
 ```
 
-Run these examples from the repository root to reproduce the three checks in `benchmarks/results/`. Save the output in a separate directory to preserve the archive.
-
-```sh
-mkdir -p checks
-julia +1.13.5 --threads=1,4 --project=. examples/estimate_3d_resources.jl > checks/resources_3d.csv   # halo exchange and disk traffic
-julia +1.13.5 --threads=1,4 --project=. examples/validate_3d.jl checks                                # cavity, CPML and interface checks
-julia +1.13.5 --threads=1,4 --project=. examples/benchmark_gprmax3d.jl checks/gprmax3d_performance.csv GPRMAX_PYTHON cpu 1,4 5 standard   # comparison with gprMax 4.0.2
-```
-
-The first two reproduce their tables on any machine. The third needs a Python
-interpreter with gprMax 4.0.2. The archived table was measured at commit
-fabeecc with Julia 1.12.7; the article quotes only its agreement columns.
-The agreement columns describe the archived run. The current 3D solver
-evaluates the Debye weights with a longer series for `dt/tau < 1`.
-This can change the last bits of the receiver traces in the two
-dispersive scenes.
+`run_validation.sh` writes the 3D checks to `$GPR_DATA/validation`: the
+cavity, CPML and interface tables of `validate_3d.jl`, the memory, halo and
+disk-traffic estimates of `estimate_3d_resources.jl`, and the comparison with
+gprMax 4.0.2 of `benchmark_gprmax3d.jl` on the processor and the GPU. For the
+comparison, `GPRMAX_PYTHON` names a Python interpreter with gprMax 4.0.2 and
+PyCUDA, and the CUDA compiler with its host compiler must be on the PATH. The
+article quotes the agreement columns of the comparison.
 
 The `joint` group in `run_3d.sh` uses the GPU for the field solves and one default Julia thread for the Enzyme derivatives of the Debye properties at the boundary. It supplies the primary clean, noisy and fixed-pole results, including the fitted model and the history of the free fit. The numerical macros require those files. After regenerating a scene, rerun its CPU check before combining scores. Each replay records the identity of its inputs. Recheck older scenes too if the saved replay lacks an input hash. The `width` column of the object histories measures the transition width in x cells. The history records the training loss at each stage. The profiles also report losses recomputed on the CPU. The asymmetric scene and the `properties` and `properties_noisy` jobs of `exp_crosstalk.jl` provide additional checks.
 

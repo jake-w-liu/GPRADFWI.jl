@@ -67,8 +67,8 @@ for m in measured, k in 1:repetitions
 end
 write_rows(joinpath(DATA, "bench", "threads_primary.csv"), rows;
            comment="One fresh process per thread setting, its computing thread bound to logical processor $cpu; " *
-                   "Julia $VERSION, Enzyme $(pkgversion(GPRADFWI.Enzyme)), GPRADFWI $(pkgversion(GPRADFWI)) ($(package_commit())), " *
-                   "$(Sys.cpu_info()[1].model), $(Sys.KERNEL). The worker of the AD row of loops_primary.csv; every repetition " *
+                   "$(provenance(threads=false)), " *
+                   "$(Sys.KERNEL). The worker of the AD row of loops_primary.csv; every repetition " *
                    "times the forward solve, the hand adjoint and the AD gradient in turn. gradient_relative_difference refers to " *
                    "the gradient of the process with one default thread. atomic_fadd_instructions counts the atomic additions " *
                    "in the code that Enzyme generates for the AD gradient of a small problem with the setting of the row. " *

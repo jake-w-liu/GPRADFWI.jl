@@ -22,10 +22,11 @@ case "${1:-}" in
         fi
         ;;
     join|bench)
-        for part in cylinder cylinder_blocks extruded cylinder_together; do
+        for part in cylinder cylinder_blocks cylinder_native extruded cylinder_together; do
             case "$part" in
-                cylinder) methods='forward hand_adjoint checkpointed two_level hand_adjoint_poles two_level_poles' ;;
+                cylinder) methods='forward hand_adjoint checkpointed two_level hand_adjoint_poles two_level_poles native_two_level' ;;
                 cylinder_blocks) methods='block_4 block_8 block_13 block_24 block_48 block_96 two_level_2_34 two_level_8_64 two_level_13_91' ;;
+                cylinder_native) methods='native_block_4 native_block_8 native_block_13 native_block_24 native_block_48 native_block_96 native_two_level_2_34 native_two_level_8_64 native_two_level_13_91' ;;
                 extruded) methods='forward hand_adjoint two_level' ;;
                 cylinder_together) methods='forward_x5 hand_adjoint_x5 two_level_x5' ;;
             esac

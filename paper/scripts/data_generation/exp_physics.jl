@@ -32,9 +32,9 @@ row = (; model=case, iterations=r.n_iter, data_initial=first(r.loss_data_history
          host_sigma_layer1=sigma_model[ctx.pipe_cx, ctx.layer1_top + 5],
          target_start=start, target_goal=goal, target_mean=found,
          contrast_recovery_pct=100 * (found - start) / (goal - start), wall_seconds=seconds)
-write_rows(joinpath(DATA, "physics_$(case).csv"), [row]; comment=provenance())
-write_rows(joinpath(DATA, "physics_$(case)_history.csv"), history_rows(r))
+write_rows(joinpath(DATA, "physics_$(case).csv"), [row]; comment=provenance() * "; host_sigma_layer1 in S/m")
+write_rows(joinpath(DATA, "physics_$(case)_history.csv"), history_rows(r); comment=provenance())
 write_rows(joinpath(DATA, "physics_$(case)_profile.csv"),
     [(; depth_m=cell_depth(ctx, j), eps_start=eps_model[ctx.pipe_cx, j], eps_est=r.eps_inf_est[ctx.pipe_cx, j],
-        eps_goal=eps_target[ctx.pipe_cx, j]) for j in ctx.inv_y_lo:ctx.inv_y_hi])
+        eps_goal=eps_target[ctx.pipe_cx, j]) for j in ctx.inv_y_lo:ctx.inv_y_hi]; comment=provenance())
 println(row)
