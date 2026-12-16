@@ -840,6 +840,8 @@ from("numObjectSigmaContrast", "numObjectEps", "numObjectStrength", "numObjectTa
     metric(case) = only_row(table(joinpath(DATA, "dispersive_joint", "primary_$(case)_metrics.csv")))
     m = metric("four_material")
     define("numObjectSigmaContrast", "\$" * fixed(1e3 * m.est_sigma_contrast_Spm, 2) * "\$")
+    m.heldout_sources == 4 ||
+        error("the free object fit does not have four unused transmitter positions; revise Section 3.5")
     m.est_sigma_contrast_Spm * m.true_sigma_contrast_Spm > 0 && abs(m.est_sigma_contrast_Spm / m.true_sigma_contrast_Spm - 1) <= 0.2 ||
         error("the free object fit does not recover the conductivity contrast; revise Section 3.5")
     # The material values that the fit returns: the object is uniform inside its fitted outline.
