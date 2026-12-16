@@ -130,6 +130,20 @@ const MP = GPRADFWI
         end
     end
 
+    @testset "Small phase and retention preserve the loss component" begin
+        # The exact product of the retention and the phase is below binary64
+        # range. Multiplication by the pole strength restores a normal loss.
+        for (d,w,h) in ((1e300,1e-252,200), (1e250,1e-260,160))
+            a = (BigFloat(1)/3)^h
+            z = cis(BigFloat(w)*h)
+            expected = ComplexF64(d*(1-a)/(1-a*conj(z)))
+            actual = discrete_debye_susceptibility([d],[1.0],w,Float64(h))
+            @test imag(expected) < -floatmin(Float64)
+            # Raising a rounded 1/3 to power h can accumulate h roundoff errors.
+            @test imag(actual) ≈ imag(expected) rtol=(h+8)*eps()
+        end
+    end
+
     @testset "two-pole constitutive frequency oracle" begin
         deps = [2.5, 1.5]
         tau = [0.15e-9, 1.2e-9]

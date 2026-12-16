@@ -253,7 +253,10 @@ function discrete_debye_susceptibility(deps::AbstractVector{<:Real},
             end
             if iszero(omega)
                 chi += de
-            elseif wide_rate || abs(inverse_z_minus_one) < floatmin(Float64)
+            elseif wide_rate || abs(inverse_z_minus_one) < floatmin(Float64) ||
+                   (!iszero(retention) && abs(retention * imag(inverse_z_minus_one)) < floatmin(Float64))
+                # A stiff pole can have normal retention and phase but a
+                # subnormal product. Apply its strength before rounding the loss.
                 chi += _wide_debye_response(de, ta, omega, dt)
             else
                 chi += de * (relaxation / (relaxation - retention * inverse_z_minus_one))
