@@ -1764,14 +1764,15 @@ from("numRatioLow", "numRatioHigh", "numAdForwardLow", "numAdForwardHigh"; parti
     pairs = [(over_forward(first_row(u, "window", "ad")), over_forward(first_row(u, "regions", "hand"))) for u in (two, fine)]
     push!(pairs, (over_forward(cylinder["two_level"]), over_forward(cylinder["hand_adjoint"])))
     push!(pairs, (single(extruded["two_level"]), single(extruded["hand_adjoint"])))
-    whole = subsurface_window()
-    push!(pairs, (whole.paired_ad_over_forward, whole.paired_hand_over_forward))
     # The four Debye properties on the grid of the 3D inversion, the one comparison of gradients with
     # respect to the pole properties (Table 5).
     push!(pairs, (over_forward(cylinder["two_level_poles"]), over_forward(cylinder["hand_adjoint_poles"])))
+    # Both property sets use the cylinder inversion window. Only the
+    # whole-subsurface control lies outside the range in the Discussion.
+    forwards = first.(pairs)
+    whole = subsurface_window()
+    push!(pairs, (whole.paired_ad_over_forward, whole.paired_hand_over_forward))
     ratios = [a / h for (a, h) in pairs]
-    # The Discussion gives the forward solves of the AD gradient for the inversion windows of the grids.
-    forwards = first.(pairs[1:4])
     # The Discussion says that the AD gradient costs more than the hand adjoint, by the range quoted.
     all(r -> 1 < r < 3, ratios) || error("the AD gradient does not cost more than the hand adjoint on every grid, by less than three times ($ratios); revise the Discussion")
     define("numRatioLow", sig(minimum(ratios), 2)); define("numRatioHigh", sig(maximum(ratios), 2))

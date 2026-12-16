@@ -240,6 +240,15 @@ end
         end
         @test_throws "block schedule gives a different speed-up" generate_controls(data)
         write(primary, saved)
+        # The four-property cylinder gradient uses the same inversion window.
+        pole_run = ["scale" => "cylinder", "method" => "two_level_poles"]
+        for f in parts, column in ("median_seconds", "minimum_seconds", "paired_over_forward", "paired_over_hand")
+            change_row(f, pole_run, column, x -> 0.9x)
+        end
+        @test generate_controls(data)["numAdForwardLow"] == "3.6"
+        for (f, original) in zip(parts, originals)
+            write(f, original)
+        end
         # With every table restored, the generator builds again.
         history = filter(l -> !startswith(l, '#'), readlines(joinpath(data, "primary_history.csv")))
         @test generate_controls(data)["numPrimaryIterations"] == first(split(last(history), ','))
