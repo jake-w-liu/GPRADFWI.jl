@@ -171,6 +171,7 @@ end
         fields = split(only(filter(startswith("primary,cell_tests,ad,200,170,1028,2091,7,24,"), loops)), ',')
         cell = NamedTuple{Tuple(Symbol.(header))}(Tuple(something(tryparse(Float64, s), s) for s in fields))
         cases = (
+            ("over 99% of the data energy", [("noise_band.csv", ["snr_db" => "30"], "data_share_in_band", 0.99)]),
             ("window repetition count", [("bench/window_cost_primary.csv", ["window" => w], "repetitions", 0)
                 for w in ("inversion_window", "whole_subsurface")]),
             ("window repetition count", [("bench/window_cost_primary.csv", ["window" => "whole_subsurface"], "repetitions", 17)]),

@@ -593,6 +593,8 @@ end
 from("numNoiseBandShare", "numNoiseBandGHz", "numNyquistGHz", "numNoiseThirtyBandSnr") do
     t = table(joinpath(DATA, "noise_band.csv"))
     thirty = row(t, :snr_db, 30.0)
+    0.99 < thirty.data_share_in_band <= 1 ||
+        error("the band does not contain over 99% of the data energy; revise Section 3.3")
     define("numNoiseBandShare", sig(100 * thirty.noise_share_in_band, 2)); define("numNoiseBandGHz", sig(thirty.band_hz / 1e9, 2))
     define("numNyquistGHz", sig(thirty.nyquist_hz / 1e9, 2)); define("numNoiseThirtyBandSnr", pct(thirty.band_snr_db))
     # Section 3.3 says that at 30 dB the noise within the band is as strong as the scattered field.
