@@ -56,7 +56,9 @@ steps, are counted in full until two consecutive instances agree (three after a 
 differs); the later instances add that count. The blocks of a reverse sweep are not stepped through: a
 block of B >= 2 steps executes a + bB instructions, with a and b counted on blocks of 2 and 4 steps of the
 same gradient and checked on 3 (`GPR_COUNT_PREDICT=0` steps through every block). The 3D tables count the
-three lengths in parallel processes, once for all rows of the same step and unknowns. On Windows a call of the memory allocator counts as one instruction, because
+three lengths once for all rows of the same step and unknowns, on the first 12 steps of the record: in
+parallel processes for the AD step, and in one process for the forward step as it stands, whose counts
+differ between processes by up to 5e-3 on the small grid. On Windows a call of the memory allocator counts as one instruction, because
 the allocator places blocks at random and its own instructions differ from call to call. A count depends
 on the instruction set, because Julia compiles for the processor it runs on. The memory columns
 (`examples/memory_count.jl` with `examples/icount/memtrace.c`, Windows only) add to Julia's count of

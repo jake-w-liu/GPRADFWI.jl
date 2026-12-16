@@ -232,7 +232,8 @@ calibration_group(scale,method) = (scale,startswith(method,"native_"),endswith(m
 predicting() = get(ENV,"GPR_COUNT_PREDICT","1") != "0"
 
 # The count of the first block of `L` steps of the kind of a row's gradient, on the first
-# AD3D_CALIBRATION_STEPS steps of the row's problem (printed for compare_ad3d).
+# AD3D_CALIBRATION_STEPS steps of the row's problem (printed for compare_ad3d); with L == 0, the counts
+# of all BLOCK_LENGTHS in this one process, separated by commas.
 function ad3d_calibrate(scale,method,L)
     calibrates(method) || throw(ArgumentError("$method predicts no blocks"))
     load_counter(; hook=GPRADFWI._COUNT_POINT, point=GPRADFWI._count_point)
@@ -244,9 +245,11 @@ function ad3d_calibrate(scale,method,L)
     small = compile_problem(p)
     coefficient_storage(small) == coefficient_storage(p) ||
         error("the compile problem has another coefficient storage than the counted problem")
-    gradient(small,min(L,3)); gradient(small,min(L,3))
+    warm = L == 0 ? 2 : min(L,3)
+    gradient(small,warm); gradient(small,warm)
     GPRADFWI.KA.zeros(GPRADFWI.KA.CPU(),Float64,2^17+1)
-    println(block_count(B -> gradient(p,B),calibration_kind(native),L))
+    lengths = L == 0 ? BLOCK_LENGTHS : (L,)
+    println(join((block_count(B -> gradient(p,B),calibration_kind(native),n) for n in lengths),','))
 end
 
 # `measure` is `instructions` (the row's count) or `memory` (its bytes).
@@ -348,8 +351,9 @@ ad3d_column(name) = something(findfirst(==(name),split(AD3D_HEADER,',')))
 function compare_ad3d(io,scales=keys(AD3D_METHODS))
     println(io,"# One shot per row, counted in a fresh process with one thread; $(provenance(threads=false)), $(Sys.KERNEL).")
     println(io,"# instructions are those of one call (instruction_count.jl); predicted_blocks blocks were counted as block_intercept + block_slope * B ",
-            "from single-level blocks of 2 and 4 steps, checked on 3, on the first 12 steps of the record, each counted in a ",
-            "process of its own once for the rows of the same step and unknowns. held_bytes is the memory that the call holds and allocated_bytes ",
+            "from single-level blocks of 2 and 4 steps, checked on 3, on the first 12 steps of the record, once for the rows ",
+            "of the same step and unknowns (each length in a process of its own for the AD step, all three in one process for the ",
+            "forward step as it stands). held_bytes is the memory that the call holds and allocated_bytes ",
             "the bytes that it allocates, Enzyme's records included, measured in a second fresh process (memory_count.jl).")
     println(io,"# state_bytes is one field state, restart_bytes the stored states, hand_history_bytes the forward history kept by the hand adjoint and record_bytes the record of one reverse-mode block.")
     println(io,"# The gradient columns give the relative difference from the hand-derived adjoint.")
@@ -366,17 +370,25 @@ function compare_ad3d(io,scales=keys(AD3D_METHODS))
         errlog = joinpath(get(ENV,"GPR_BENCH_LOGS",tempdir()),"ad3d_$name.stderr")
         Base.acquire(() -> chomp(read(pipeline(cmd;stderr=errlog),String)),slots)
     end
-    # One calibration per group of rows, its three block lengths counted side by side. Their tasks are
-    # created before those of the rows, so that they ask for process slots first (the semaphore serves
-    # its waiters in order) and the rows of a group, which wait for its calibration, start sooner.
+    # One calibration per group of rows. The blocks of the AD step are counted in three processes side by
+    # side: their counts agree between processes to about 3e-5. Those of the forward step as it stands
+    # differ between processes by up to 5e-3 on the small grid, whereas in one process they lie on a line
+    # to 1e-5, so its three lengths are counted in one process. The calibration tasks are created before
+    # those of the rows, so that they ask for process slots first (the semaphore serves its waiters in
+    # order) and the rows of a group, which wait for its calibration, start sooner.
     calibrations = Dict{Any,Task}()
     for (scale,method) in rows
         calibrates(method) && predicting() || continue
         group = calibration_group(scale,method)
         haskey(calibrations,group) && continue
-        counts = [@async parse(Int,worker("calibrate_$(scale)_$(method)_$L",`--calibrate $scale $method $L`))
-                  for L in BLOCK_LENGTHS]
-        calibrations[group] = @async affine_blocks(BLOCK_LENGTHS,fetch.(counts))
+        calibrations[group] = if startswith(method,"native_")
+            @async affine_blocks(BLOCK_LENGTHS,parse.(Int,split(worker("calibrate_$(scale)_$(method)_all",
+                                                                          `--calibrate $scale $method 0`),',')))
+        else
+            counts = [@async parse(Int,worker("calibrate_$(scale)_$(method)_$L",`--calibrate $scale $method $L`))
+                      for L in BLOCK_LENGTHS]
+            @async affine_blocks(BLOCK_LENGTHS,fetch.(counts))
+        end
     end
     # The instructions and the memory of a row, each from a fresh process.
     function trial(scale,method)

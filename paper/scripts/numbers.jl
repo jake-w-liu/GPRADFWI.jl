@@ -1516,7 +1516,7 @@ from("numThreeDAdOverForward", "numThreeDHandOverForward", "numThreeDAdOverHand"
      "numPoleGradientAgreement", "numThreeDBlock", "numThreeDRecordMB", "numThreeDWindowCells",
      "numThreeDSingleSweep", "numThreeDMemoryGB", "numThreeDNativeOverForward", "numThreeDNativeBlock",
      "numThreeDNativeSegment", "numRecordStates", "numThreeDNativeSweepGB", "numCostRowsThreeD",
-     "numThreeDNativeFastest"; partial_benchmark=true) do
+     "numThreeDNativeFastest", "numNativeSpread"; partial_benchmark=true) do
     c = ad3d_rows(ad3d(), "cylinder")
     forward, hand, ad, poles = c["forward"], c["hand_adjoint"], c["two_level"], c["two_level_poles"]
     hand_poles = c["hand_adjoint_poles"]
@@ -1556,6 +1556,13 @@ from("numThreeDAdOverForward", "numThreeDHandOverForward", "numThreeDAdOverHand"
     solves(before) > solves(ad) || error("the 3D AD step no longer lowers the cost of the forward step as written; revise Section 3.6")
     sweep = ad3d_rows(ad3d(), "cylinder_native")
     native = vcat([before], [r for (m, r) in sweep])
+    # The appendix: the blocks of the forward step as it stands were calibrated in two processes, those of
+    # the cylinder stage and of the cylinder_native stage, whose counts per step differ by numNativeSpread.
+    slopes = unique(r.block_slope for (m, r) in sweep)
+    length(slopes) == 1 || error("the rows of the step as it stands do not share one calibration")
+    native_spread = abs(only(slopes) / before.block_slope - 1)
+    native_spread < 1e-2 || error("two calibrations of the step as it stands differ by 1e-2 or more; revise the appendix")
+    define("numNativeSpread", native_spread == 0 ? "0" : power(native_spread))
     # The Discussion: the AD step needs less memory than the step as it stands with every measured schedule.
     ad.held_bytes < minimum(r.held_bytes for r in native) ||
         error("the 3D AD step does not need less memory than the step as it stands; revise the Discussion")
