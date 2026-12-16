@@ -25,7 +25,7 @@
 module InstructionCount
 
 using Base.Libc.Libdl
-export load_counter, counted, counted_twice, calibrate_blocks!
+export load_counter, counted, counted_twice, calibrate_blocks!, block_count, affine_blocks, BLOCK_LENGTHS
 
 const LIBRARY = Ref("")
 const POINT_COST = Ref(-1)
@@ -176,29 +176,53 @@ function counted(f::F; warm::Bool=true) where {F}
 end
 
 """
-    calibrate_blocks!(run, kind; lengths=(2, 4, 3), rtol=1e-4) -> (; intercept, slope, lengths, counts)
+    calibrate_blocks!(run, kind; lengths=BLOCK_LENGTHS, rtol=1e-4) -> (; intercept, slope, lengths, counts)
 
 The parts of `kind` (blocks of a reverse sweep) whose count is an affine function of their length,
 a + b * length, predicted from short blocks. `run(L)` computes the same gradient as the counted call
 with blocks of L steps; each such call is counted with the first instance of every part trusted, and
-the count of its block part of length L is read. The first two lengths give a and b; every length must
-lie on the line to `rtol` (the paths of a few routines depend on the memory addresses of the process).
+the count of its block part of length L is read (`block_count`). The first two lengths give a and b;
+every length must lie on the line to `rtol` (`affine_blocks`), since counts of the same call vary by
+about 1e-4 between processes.
 From two steps on, every step of a block adds the same instructions to within some tens; a block of one
 step is not on the line. Later counts in the process add a + b * length for every part of `kind`
 instead of stepping through it.
 """
-function calibrate_blocks!(run::F, kind; lengths=(2, 4, 3), rtol=1e-4) where {F}
-    length(lengths) >= 3 && allunique(lengths) || throw(ArgumentError("three distinct block lengths at least"))
+function calibrate_blocks!(run::F, kind; lengths=BLOCK_LENGTHS, rtol=1e-4) where {F}
+    fit = affine_blocks(lengths, [block_count(run, kind, L) for L in lengths]; rtol)
+    predict!(kind, fit.intercept, fit.slope)
+    return fit
+end
+
+"The block lengths of a calibration: the first two fix the line, the third checks it."
+const BLOCK_LENGTHS = (2, 4, 3)
+
+"""
+    block_count(run, kind, L) -> Int
+
+The instructions of the first block of `L` steps of part `kind` in `run(L)`. That block is counted and
+trusted, so that the later blocks of the call are skipped; no block of any kind is predicted.
+"""
+function block_count(run::F, kind, L) where {F}
     clear_predictions!()
-    counts = map(lengths) do L
-        trust_first(true)
-        c = try
-            counted(() -> run(L))
-        finally
-            trust_first(false)
-        end
-        only(p.count for p in c.parts if p.kind == kind && p.length == L)
+    trust_first(true)
+    c = try
+        counted(() -> run(L))
+    finally
+        trust_first(false)
     end
+    return only(p.count for p in c.parts if p.kind == kind && p.length == L)
+end
+
+"""
+    affine_blocks(lengths, counts; rtol=1e-4) -> (; intercept, slope, lengths, counts)
+
+The count a + bB of a block of B steps through the counts of blocks of `lengths[1]` and `lengths[2]` steps,
+checked on every length to `rtol`. The counts may come from separate processes.
+"""
+function affine_blocks(lengths, counts; rtol=1e-4)
+    length(lengths) >= 3 && allunique(lengths) && length(counts) == length(lengths) ||
+        throw(ArgumentError("three distinct block lengths at least, each with its count"))
     # The slope is rounded to whole instructions per step; the steps of a block differ by some tens.
     L1, L2 = lengths[1], lengths[2]
     slope = div(counts[2] - counts[1], L2 - L1, RoundNearest)
@@ -207,7 +231,6 @@ function calibrate_blocks!(run::F, kind; lengths=(2, 4, 3), rtol=1e-4) where {F}
         abs(c - (intercept + slope * L)) <= rtol * c ||
             error("the count of a block of $L steps, $c, is not affine in its length ($(intercept + slope * L) predicted)")
     end
-    predict!(kind, intercept, slope)
     return (; intercept, slope, lengths=collect(lengths), counts=collect(counts))
 end
 

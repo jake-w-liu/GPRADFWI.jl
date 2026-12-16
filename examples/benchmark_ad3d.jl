@@ -215,8 +215,19 @@ function ad3d_schedule(p,method)
     return (; native, poles, block, segment)
 end
 
-function ad3d_trial(scale,method,measure)
-    measure in ("instructions","memory") || throw(ArgumentError("measure instructions or memory"))
+# The rows whose counts predict their reverse-mode blocks (every gradient but the hand adjoint and the
+# single sweep with cell branches), the kind of part of their blocks, and the rows that share one
+# calibration: a + bB depends on the problem, on the step (the AD step or the native one) and on the pole
+# gradients, not on the schedule of a row, since the calibration runs single-level blocks of 2, 4 and 3 steps.
+calibrates(method) = !(startswith(method,"hand_adjoint") || startswith(method,"forward") || method=="one_block_cell_tests")
+calibration_kind(native) = native ? POINT_NATIVE_BLOCK_3D : GPRADFWI._POINT_AD_BLOCK_3D
+calibration_group(scale,method) = (scale,startswith(method,"native_"),endswith(method,"_poles"))
+predicting() = get(ENV,"GPR_COUNT_PREDICT","1") != "0"
+
+# `measure` is `instructions` (the row's count), `memory` (its bytes) or `calibrate` (the count of the first
+# block of `L` steps of the row's kind, printed for compare_ad3d).
+function ad3d_trial(scale,method,measure,L=0)
+    measure in ("instructions","memory","calibrate") || throw(ArgumentError("measure instructions, memory or calibrate"))
     # Enzyme's records of numbers are counted only in the memory process, before any gradient is compiled.
     measure == "memory" ? count_records!() : load_counter(; hook=GPRADFWI._COUNT_POINT, point=GPRADFWI._count_point)
     p = ad3d_problem(scale)
@@ -247,6 +258,11 @@ function ad3d_trial(scale,method,measure)
     # The CPU backend of KernelAbstractions fills a workspace above 1 MiB with zeros through a kernel,
     # which it compiles at the first such workspace; the grid of a few cells has none.
     GPRADFWI.KA.zeros(GPRADFWI.KA.CPU(),Float64,2^17+1)
+    if measure == "calibrate"
+        calibrates(method) || throw(ArgumentError("$method predicts no blocks"))
+        println(block_count(B -> evaluate(p,B,nothing),calibration_kind(native),L))
+        return
+    end
     if measure == "memory"
         memory = held_memory(() -> evaluate(p,block); hook=GPRADFWI._COUNT_POINT,
                              transient=(GPRADFWI._POINT_AD_BLOCK_3D,POINT_NATIVE_BLOCK_3D))
@@ -254,9 +270,12 @@ function ad3d_trial(scale,method,measure)
         return
     end
     calibration = nothing
-    if !(hand || startswith(method,"forward") || method=="one_block_cell_tests") && get(ENV,"GPR_COUNT_PREDICT","1") != "0"
-        kind = native ? POINT_NATIVE_BLOCK_3D : GPRADFWI._POINT_AD_BLOCK_3D
-        calibration = calibrate_blocks!(L -> evaluate(p,L,nothing),kind)
+    if calibrates(method) && predicting()
+        kind = calibration_kind(native)
+        # compare_ad3d passes the calibration of the row's group; a trial run alone calibrates itself.
+        given = tryparse.(Int,(get(ENV,"GPR_COUNT_INTERCEPT",""),get(ENV,"GPR_COUNT_SLOPE","")))
+        calibration = any(isnothing,given) ? calibrate_blocks!(B -> evaluate(p,B,nothing),kind) :
+                      (InstructionCount.predict!(kind,given...); (intercept=given[1],slope=given[2]))
     end
     tally = counted(() -> evaluate(p,block))
     result = tally.value
@@ -305,26 +324,49 @@ ad3d_column(name) = something(findfirst(==(name),split(AD3D_HEADER,',')))
 function compare_ad3d(io,scales=keys(AD3D_METHODS))
     println(io,"# One shot per row, counted in a fresh process with one thread; $(provenance(threads=false)), $(Sys.KERNEL).")
     println(io,"# instructions are those of one call (instruction_count.jl); predicted_blocks blocks were counted as block_intercept + block_slope * B ",
-            "from single-level blocks of 2 and 4 steps. held_bytes is the memory that the call holds and allocated_bytes ",
+            "from single-level blocks of 2 and 4 steps, checked on 3, each counted in a process of its own once for the rows ",
+            "of the same step and unknowns. held_bytes is the memory that the call holds and allocated_bytes ",
             "the bytes that it allocates, Enzyme's records included, measured in a second fresh process (memory_count.jl).")
     println(io,"# state_bytes is one field state, restart_bytes the stored states, hand_history_bytes the forward history kept by the hand adjoint and record_bytes the record of one reverse-mode block.")
     println(io,"# The gradient columns give the relative difference from the hand-derived adjoint.")
     println(io,AD3D_HEADER)
     project = dirname(Base.active_project())
     rows = [(scale,method) for scale in scales for method in AD3D_METHODS[scale]]
-    # The instructions and the memory of a row, each from a fresh process whose error output goes to a
-    # file of its own, so that a crash leaves a trace. GPR_COUNT_JOBS rows are counted side by side.
+    jobs = something(tryparse(Int,get(ENV,"GPR_COUNT_JOBS","4")),0)
+    jobs >= 1 || throw(ArgumentError("GPR_COUNT_JOBS must be a positive integer"))
+    # Every count runs in a fresh process whose error output goes to a file of its own, so that a crash
+    # leaves a trace; at most GPR_COUNT_JOBS processes run side by side.
+    slots = Base.Semaphore(jobs)
+    function worker(name,args,env=())
+        cmd = addenv(`$(Base.julia_cmd()) --startup-file=no --threads=1,0 --project=$project $(@__FILE__) $args`,env...)
+        errlog = joinpath(get(ENV,"GPR_BENCH_LOGS",tempdir()),"ad3d_$name.stderr")
+        Base.acquire(() -> chomp(read(pipeline(cmd;stderr=errlog),String)),slots)
+    end
+    # One calibration per group of rows, its three block lengths counted side by side. Their tasks are
+    # created before those of the rows, so that they ask for process slots first (the semaphore serves
+    # its waiters in order) and the rows of a group, which wait for its calibration, start sooner.
+    calibrations = Dict{Any,Task}()
+    for (scale,method) in rows
+        calibrates(method) && predicting() || continue
+        group = calibration_group(scale,method)
+        haskey(calibrations,group) && continue
+        counts = [@async parse(Int,worker("calibrate_$(scale)_$(method)_$L",`--calibrate $scale $method $L`))
+                  for L in BLOCK_LENGTHS]
+        calibrations[group] = @async affine_blocks(BLOCK_LENGTHS,fetch.(counts))
+    end
+    # The instructions and the memory of a row, each from a fresh process.
     function trial(scale,method)
+        group = calibration_group(scale,method)
+        env = !(calibrates(method) && haskey(calibrations,group)) ? () :
+              let fit = fetch(calibrations[group])
+                  ("GPR_COUNT_INTERCEPT" => string(fit.intercept),"GPR_COUNT_SLOPE" => string(fit.slope))
+              end
         output = map(("instructions","memory")) do measure
-            worker = `$(Base.julia_cmd()) --startup-file=no --threads=1,0 --project=$project $(@__FILE__) --trial $scale $method $measure`
-            errlog = joinpath(get(ENV,"GPR_BENCH_LOGS",tempdir()),"ad3d_trial_$(scale)_$(method)_$measure.stderr")
-            chomp(read(pipeline(worker;stderr=errlog),String))
+            worker("trial_$(scale)_$(method)_$measure",`--trial $scale $method $measure`,env)
         end
         return join(output,',')
     end
-    jobs = something(tryparse(Int,get(ENV,"GPR_COUNT_JOBS","4")),0)
-    jobs >= 1 || throw(ArgumentError("GPR_COUNT_JOBS must be a positive integer"))
-    for line in asyncmap(r -> trial(r...),rows;ntasks=jobs)
+    for line in asyncmap(r -> trial(r...),rows;ntasks=max(length(rows),1))
         println(io,line)
     end
     flush(io)
@@ -348,6 +390,10 @@ if abspath(PROGRAM_FILE)==@__FILE__
         haskey(AD3D_METHODS,scale) && (ARGS[3] in AD3D_METHODS[scale] ||
             occursin(r"^(block_[1-9][0-9]*|two_level(_[1-9][0-9]*_[1-9][0-9]*)?)(_poles)?$",ARGS[3])) || error("unknown scale or method")
         ad3d_trial(scale,ARGS[3],ARGS[4])
+    elseif length(ARGS)==4 && ARGS[1]=="--calibrate"
+        scale = Symbol(ARGS[2])
+        haskey(AD3D_METHODS,scale) && ARGS[3] in AD3D_METHODS[scale] || error("unknown scale or method")
+        ad3d_trial(scale,ARGS[3],"calibrate",parse(Int,ARGS[4]))
     else
         path, scales = ad3d_arguments(ARGS)
         if isnothing(path)
