@@ -171,6 +171,9 @@ end
         fields = split(only(filter(startswith("primary,cell_tests,ad,200,170,1028,2091,7,24,"), loops)), ',')
         cell = NamedTuple{Tuple(Symbol.(header))}(Tuple(something(tryparse(Float64, s), s) for s in fields))
         cases = (
+            ("window repetition count", [("bench/window_cost_primary.csv", ["window" => w], "repetitions", 0)
+                for w in ("inversion_window", "whole_subsurface")]),
+            ("window repetition count", [("bench/window_cost_primary.csv", ["window" => "whole_subsurface"], "repetitions", 17)]),
             ("earlier 3D forward solve is not slower", [("previous/bench/ad3d_cylinder.csv",
                 ["scale" => "cylinder", "method" => "two_level"], "own_forward_minimum_seconds", 3.5)]),
             ("cheapest AD gradient", [("bench/loops_primary.csv",

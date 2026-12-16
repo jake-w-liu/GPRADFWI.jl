@@ -1093,6 +1093,8 @@ subsurface_window() = timed(row(table(joinpath(BENCH, "window_cost_primary.csv")
 from("numSubsurfaceShare", "numSubsurfaceBlock", "numSubsurfaceAdOverHand") do
     t = table(joinpath(BENCH, "window_cost_primary.csv"))
     small, whole = timed(row(t, :window, "inversion_window")), subsurface_window()
+    isinteger(whole.repetitions) && whole.repetitions == small.repetitions > 0 ||
+        error("inconsistent window repetition count")
     # Section 2.5: the computing thread is bound to one processor, which the table records.
     hasproperty(small, :processor) && small.processor >= 0 && whole.processor == small.processor ||
         error("the window table does not record the processor of its bound thread; revise Section 2.5")
