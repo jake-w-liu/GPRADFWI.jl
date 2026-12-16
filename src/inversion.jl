@@ -167,6 +167,8 @@ end
 function _add_enzyme_shot!(g, f::F, x, config, obs, wave, args::Vararg{Any,N}) where {F,N}
     peak = maximum(abs, wave)
     shift = 0 < peak < 0x1p-450 ? 128 : peak > 0x1p450 ? -128 : 0
+    extra = _line_current_seed(config, peak, obs)
+    extra > 0 && (shift = max(shift, extra))
     first_drive = findfirst(!iszero, wave)
     loss(z) = f(z, config, obs, wave, args...)
     # A drive can reach another cell much weaker than it left the source.
@@ -581,8 +583,10 @@ threads.
 - `gradient_backend`: `:checkpointed` (default CPU AD), `:enzyme` (monolithic AD),
   `:adjoint`, or `:finite_difference`. The optional `block_size` selects time steps
   per replayed Enzyme block; the default is that of [`checkpointed_gradient`](@ref).
-  For extreme waveforms, `:enzyme` scales each shot's reverse seed by a power
-  of two and restores the physical gradient before adding it to the survey.
+  For extreme waveforms or weak line currents per unit area on large cells,
+  `:enzyme` scales each shot's reverse seed by a power of two and restores
+  the physical gradient before adding it to the survey. The same Float64
+  range limits as in [`checkpointed_gradient`](@ref) apply.
   A tiny leading pulse followed by a stronger drive can require two seeds
   in one reverse call. Each component uses the larger seed when finite.
   Float32 finite differences multiply `cbrt(eps(Float32))`

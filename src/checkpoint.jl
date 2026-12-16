@@ -143,7 +143,12 @@ the coefficient constructor. Only one block's record is live at a time.
 Return `(; misfit, gradient, schedule, stats)`. The `stats` counters record
 the payload of the allocated restart arrays and of the window record, and the
 number of repeated forward steps. For a source with peak amplitude at most
-`2^256`, the reverse seed is `2^128` to retain small coefficient derivatives.
+`2^256`, the reverse seed is normally `2^128` to retain small coefficient
+derivatives. Very weak line currents per unit area on large cells can use
+a larger seed if the field and observation scales allow it. A subnormal
+coefficient derivative can have reduced precision. If the estimated
+current-density derivative and the field transpose cannot share a
+Float64 scale, the solver raises `DomainError`.
 The final gradient is in the original units.
 A source above `2^450`, or one with nonzero
 magnitudes below `2^-450` and above `2^256`, can incur up to one extra

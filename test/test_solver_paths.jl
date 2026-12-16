@@ -100,6 +100,68 @@ end
     check_shot(multipole_forward_misfit_eps,(e,medium,s,mask))
 end
 
+@testset "2D material derivatives at tiny line current density" begin
+    # At the first arrival, dE/dcb = I/(dx*dy). This coefficient
+    # derivative can vanish even when E, dE/deps and dE/dsigma are normal.
+    e, z = fill(4.,5,5), zeros(5,5)
+    mask = falses(5,5)
+    mask[3,3] = true
+    medium = MultiPoleDebyeMedium(zeros(5,5,2),zeros(5,5,2))
+    opts = (; max_iter=0, verbose=false, gradient_backend=:enzyme)
+    for (dx,I,nt) in ((1e155,1e-60,2), (1e155,-1e-150,2), (1e125,1e-120,1))
+        c = create_config(; nx=5,ny=5,dx,fc=1e7,npml=0,src_ix=3,src_iy=3,
+                          rx_ix_list=[3],rx_iy=3,nt)
+        w = zeros(nt)
+        w[1] = I
+        obs = run_forward!(c,e,z,z,z,w)
+        obs[1] = 1.
+        E = big(c.dt)*I/(4big(eps0)*big(dx)^2)
+        expected = Float64.(((1-E)*E/4) .* [1,big(c.dt)/(2big(eps0))])
+        @test all(x -> floatmin() < abs(x) < floatmax(), expected)
+        # Only the first datum has a nonzero residual. A few rounded
+        # factors enter both the source increment and material pullback.
+        for poles in ((z,z),(medium,))
+            args = ([4.,0.], c, obs, w, e, poles..., z, mask, :both)
+            cp = checkpointed_gradient(args...; block_size=1)
+            @test all(isapprox.(cp.gradient,expected;rtol=24eps()))
+            fit = length(poles) == 2 ?
+                run_fwi(c,obs,w,e,z,z,z,mask; param_type=:both, opts...) :
+                run_fwi_multipole([c],[obs],[w],e,medium,z,mask; opts...)
+            reference = length(poles) == 2 ? hypot(expected...) : abs(expected[1])
+            @test only(fit.grad_norm_history) ≈ reference rtol=24eps()
+        end
+    end
+end
+
+@testset "A delayed 2D pulse can need the remaining reverse seed range" begin
+    z, e = zeros(5,5), fill(4.,5,5)
+    mask = falses(5,5)
+    mask[3,3] = true
+    obs = reshape([0.,1.],2,1)
+    for (dx,I) in ((1e155,-1e-150), (1e175,1e-125))
+        c = create_config(; nx=5,ny=5,dx,fc=1e7,npml=0,src_ix=3,src_iy=3,
+                          rx_ix_list=[3],rx_iy=3,nt=2)
+        w = [0.,I]
+        args = (c,obs,w,e,z,z,z,mask)
+        cp() = checkpointed_gradient([4.,0.],args...,:both;block_size=1).gradient
+        direct() = only(run_fwi(args...; param_type=:both, gradient_backend=:enzyme,
+                                max_iter=0,verbose=false).grad_norm_history)
+        E = big(c.dt)*I/(4big(eps0)*big(dx)^2)
+        expected = Float64.(((1-E)*E/4) .* [1,big(c.dt)/(2big(eps0))])
+        @test all(x -> floatmin() < abs(x) < floatmax(), expected)
+        if dx == 1e155
+            # The common scale must keep cb times the adjoint finite.
+            # The resulting coefficient derivative has about 42 bits.
+            @test all(isapprox.(cp(),expected;rtol=0x1p-40))
+            @test direct() ≈ hypot(expected...) rtol=0x1p-40
+        else
+            # Even the largest safe scale cannot retain the cotangent.
+            @test_throws DomainError cp()
+            @test_throws DomainError direct()
+        end
+    end
+end
+
 @testset "Monolithic 2D Enzyme gradients at extreme amplitudes" begin
     c = create_config(nx=7, ny=7, npml=2, dx=.01, fc=500e6, nt=1, src_ix=3, src_iy=3,
                       rx_ix_list=[3], rx_iy=3)

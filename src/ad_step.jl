@@ -839,6 +839,8 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     else
         (0, 0)
     end
+    extra = _line_current_seed(config, peak, obs)
+    extra > 0 && (shift = max(shift, extra))
     checkpoints = Vector{typeof(state)}(undef, schedule.checkpoints)
     _field_mode_2d(config.dt) do
         for b in eachindex(checkpoints)
@@ -899,6 +901,43 @@ end
 
 _ad_components(g::AbstractVector) = (g,)
 _ad_components(g::NamedTuple) = values(g)
+
+# The derivative at a line source contains I/(dx*dy) before the
+# constitutive pullback restores one power of cb for permittivity and
+# two for conductivity. A large time step can put both derivatives in
+# range even when the seeded current density itself would round to zero.
+function _line_current_seed(config, peak, obs)
+    config.dt > 0x1p62 * eps0 && !iszero(peak) || return 0
+    density = exponent(peak) + 1 - exponent(config.dx) - exponent(config.dy)
+    density < -450 || return 0
+    gain = exponent(config.dt) + 2 - exponent(eps0)
+    field = gain + density
+    # Read wide samples through the ordinary receiver conversion. Only
+    # steps after the first propagate a cotangent to an earlier update.
+    residual = propagated = field
+    for r in axes(obs, 2), n in axes(obs, 1)
+        datum = _receiver_residual(0.0, obs[n, r])
+        iszero(datum) && continue
+        power = exponent(datum) + 1
+        residual = max(residual, power)
+        n > 1 && (propagated = max(propagated, power))
+    end
+    # Reserve 64 exponent bits for sums and local amplification. The
+    # material pullback can reach cb*E times the seeded residual. Across
+    # steps the field transpose also forms cb times that residual.
+    reserve = max(residual, residual + gain + field, propagated + gain)
+    shift = clamp(min(2gain + 64, 960 - reserve), 0, 960)
+    # Spend the margin if a potentially normal physical derivative
+    # would otherwise rely on a tiny coefficient cotangent. Four bits
+    # cover the separate exponent estimates for I, dx, dy and the datum.
+    power = density + residual
+    if power + shift < -1018 && power + 2gain >= -1022
+        shift = max(shift, min(-1018 - power, 1022 - reserve, 1022))
+        power + shift >= (get_zero_subnormals() ? -1018 : -1070) ||
+            throw(DomainError(peak, "line current density is outside the 2D adjoint range"))
+    end
+    return shift
+end
 
 # The same shot can contain a large derivative at the transmitter and a
 # tiny derivative at a receiver reached only by an earlier pulse. One
