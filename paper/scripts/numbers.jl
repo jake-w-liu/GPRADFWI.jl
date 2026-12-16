@@ -1040,6 +1040,11 @@ from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreemen
     factor == ratio_digits(sig(faster, 2), display_cost.a, 1) && faster > over_forward(ad) ||
         error("the speed-up does not follow from the forward solves of Table 3; revise Section 3.1")
     words = Dict("2" => "two", "3" => "three", "4" => "four", "5" => "five", "6" => "six", "7" => "seven", "8" => "eight", "9" => "nine")
+    # The Conclusions apply this same factor to the block schedule specifically.
+    blocked = over_forward(region_blocks)
+    factor == ratio_digits(string(blocked), string(over_forward(ad)), 1) ==
+              ratio_digits(sig(blocked, 2), display_cost.a, 1) ||
+        error("the block schedule gives a different speed-up in the Conclusions")
     define("numStepSpeedup", get(words, factor, factor))
     define("numStepHandReference", sig(speedup, 2))
     # The caption of Table 3 compares the AD step with all the listed AD gradients.

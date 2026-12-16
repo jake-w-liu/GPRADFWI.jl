@@ -138,7 +138,7 @@ end
     end
 end
 
-"Set `column` of the one row of a CSV table whose columns equal `selector` to `value`."
+"Set `column` of the one row of a CSV table whose columns equal `selector` to `value` or apply a function to its numeric value."
 function change_row(path, selector, column, value)
     lines = readlines(path)
     h = findfirst(l -> !startswith(l, '#') && !isempty(strip(l)), lines)
@@ -148,7 +148,8 @@ function change_row(path, selector, column, value)
             all(p -> split(lines[k], ',')[at(first(p))] == last(p), selector)]
     length(hits) == 1 || error("the selector matches $(length(hits)) rows of $path")
     fields = String.(split(lines[only(hits)], ','))
-    fields[at(column)] = string(value)
+    i = at(column)
+    fields[i] = string(value isa Function ? value(parse(Float64, fields[i])) : value)
     lines[only(hits)] = join(fields, ',')
     write(path, join(lines, '\n') * "\n")
 end
@@ -228,6 +229,17 @@ end
         for (f, original) in zip(parts, originals)
             write(f, original)
         end
+        # The same rounded factor must describe both the cheaper schedule
+        # in the Results and the block schedule in the Conclusions.
+        primary = joinpath(data, "bench", "loops_primary.csv")
+        saved = read(primary)
+        sweep = ["loops" => "regions", "mode" => "ad", "block_size" => "1028"]
+        for column in ("median_seconds", "minimum_seconds", "time_over_own_forward",
+                       "time_over_hand_adjoint", "paired_over_forward", "paired_over_hand")
+            change_row(primary, sweep, column, x -> 0.4x)
+        end
+        @test_throws "block schedule gives a different speed-up" generate_controls(data)
+        write(primary, saved)
         # With every table restored, the generator builds again.
         history = filter(l -> !startswith(l, '#'), readlines(joinpath(data, "primary_history.csv")))
         @test generate_controls(data)["numPrimaryIterations"] == first(split(last(history), ','))
