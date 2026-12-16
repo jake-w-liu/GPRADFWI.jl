@@ -153,6 +153,29 @@ function test_2d_receiver_range()
     end
 end
 
+@testset "Interior electric updates require a representable coefficient" begin
+    # The exact first sample is normal, but dt/(eps0*eps_r) rounds to zero.
+    # Storing zero in cb would disconnect the source from the field.
+    dx, eps_r, I = 1e-200, 1e150, 1e-220
+    c = create_config(;nx=5,ny=5,dx,fc=1e7,npml=0,src_ix=3,src_iy=3,
+                      rx_ix_list=[3],rx_iy=3,nt=1)
+    cb = big(c.dt)/(big(eps0)*eps_r)
+    @test iszero(Float64(cb))
+    @test floatmin() < cb*I/big(dx)^2 < floatmax()
+    e, z = fill(4.,5,5), zeros(5,5)
+    medium = MultiPoleDebyeMedium(zeros(5,5,2),zeros(5,5,2))
+    for (forward,physics) in ((run_forward!,(z,z)),(run_forward_multipole!,(medium,)))
+        e[3,3] = eps_r
+        @test_throws DomainError forward(c,e,physics...,z,[I])
+        # The outermost cells do not take part in the electric update.
+        e[3,3] = 4.
+        e[1,1] = eps_r
+        sample = big(c.dt)*I/(4big(eps0)*big(dx)^2)
+        @test only(forward(c,e,physics...,z,[I])) ≈ Float64(sample) rtol=16eps()
+        e[1,1] = 4.
+    end
+end
+
 @testset "Representable electric fields after scaling the 2D line current" begin
     # A collocated receiver on step one sees only dt*I/(eps0*eps*dx*dy).
     # Both factors of a product can be normal even if the product rounds

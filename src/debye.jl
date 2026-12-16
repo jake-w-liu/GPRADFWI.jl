@@ -105,6 +105,16 @@ end
     return ldexp(ldexp(x, -e)/denominator, e - shift)
 end
 
+# Only interior nodes use cb. Rounding a positive coefficient to zero
+# there would disconnect a node from both the curl and the source.
+@inline function _electric_coefficient(dt, denominator, shift, i, j, nx, ny)
+    cb = _balance_ratio(dt, denominator, shift)
+    if !(0.0 < cb < Inf) && 1 < i < nx && 1 < j < ny
+        throw(DomainError(cb, "electric update coefficient exceeds Float64 range"))
+    end
+    return cb
+end
+
 @inline function _scaled_product(x, y, shift)
     ex, ey = iszero(x) ? 0 : exponent(x), exponent(y)
     return ldexp(ldexp(x, -ex) * ldexp(y, -ey), ex + ey - shift)
@@ -137,7 +147,8 @@ end
 """
     init_debye_coeffs(eps_inf, deps, tau, sigma, dt, nx, ny)
 
-Compute Debye ADE coefficients for each grid cell.
+Compute Debye ADE coefficients for each grid cell. Each interior cell must
+have a finite, positive Float64 curl coefficient.
 
 The update scheme is:
 1. Compute tentative D from curl H
@@ -229,7 +240,7 @@ function init_debye_coeffs(eps_inf::AbstractMatrix{<:Real}, deps::AbstractMatrix
             denom = dielectric + _scaled_drive(de, ta, dt, shift) + conduction
         end
         ca[i, j] = (dielectric - conduction) / denom
-        cb[i, j] = _balance_ratio(dt, denom, shift)
+        cb[i, j] = _electric_coefficient(dt, denom, shift, i, j, nx, ny)
         cp[i, j] = active ? _pole_feedback(relaxation, dt, ta, denom, shift) : 0.0
     end
 

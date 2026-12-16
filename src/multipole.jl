@@ -57,7 +57,8 @@ end
 """
     init_multipole_coeffs(eps_inf, medium, sigma, dt, nx, ny)
 
-Precompute the semi-implicit multi-pole Debye coefficients. The resulting
+Precompute the semi-implicit multi-pole Debye coefficients. Each interior
+cell must have a finite, positive Float64 curl coefficient. The resulting
 update is the direct multi-pole generalization of `init_debye_coeffs`:
 
 ```
@@ -153,7 +154,7 @@ function init_multipole_coeffs(eps_inf::AbstractMatrix{<:Real},
             denom = dielectric + drives + conduction
         end
         ca[i, j] = (dielectric - conduction) / denom
-        cb[i, j] = _balance_ratio(dt, denom, shift)
+        cb[i, j] = _electric_coefficient(dt, denom, shift, i, j, nx, ny)
         for p in 1:npoles
             if medium.deps[i, j, p] != 0.0
                 cp[i, j, p] = _pole_feedback(cp[i, j, p], dt, medium.tau[i, j, p], denom, shift)
