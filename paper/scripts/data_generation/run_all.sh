@@ -6,7 +6,7 @@
 # A job may begin with settings of the form NAME=value for its process.
 # Smoke jobs go to GPR_DATA/smoke. Other custom caps use partial/max_iter_N.
 # The 3D inversions and the GPU fits use several threads and are started
-# separately with run_3d.sh; the timing tables come from run_benchmarks.sh.
+# separately with run_3d.sh; the cost tables come from run_benchmarks.sh.
 set -euo pipefail
 shopt -s nullglob
 # The experiment scripts and the noise collector append /smoke to GPR_DATA.
@@ -63,7 +63,7 @@ new_stage() {
   if [[ -n $smoke ]]; then mkdir "$work"; fi
 }
 # Copy only missing inputs. A standalone control and a subset of noise seeds
-# can use earlier results without republishing or modifying them.
+# can read the tables of jobs that ran before them without republishing or modifying them.
 stage_inputs() {
   local subdir=$1 file path files=()
   shift

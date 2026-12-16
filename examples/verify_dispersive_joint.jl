@@ -1,5 +1,4 @@
 # julia +1.13.5 --threads=1,4 --project=. examples/verify_dispersive_joint.jl OUTPUT [primary|primary_aperture|asymmetric]
-# julia +1.13.5 --threads=1,4 --project=. examples/verify_dispersive_joint.jl OUTPUT seeds [cpu|cuda]
 # For the default generation run, pass OUTPUT primary. Omitting the scene checks all three.
 module DispersiveJointVerification
 
@@ -101,16 +100,11 @@ function check_profiles(path, row, maps, support, train, observed, host, fitted,
                                           ("profile", :profile_loss, conditional_norm))
             reported = parse(Float64,getproperty(profile,key))
             isfinite(reported) && reported >= 0 || error("invalid $label loss in $path")
-            # Historical fits used Float64. Float32 generation writes the
-            # independently scored native losses alongside its optimizer losses.
+            # The fit writes the losses of its own precision and, beside them, the losses scored
+            # independently in Float64 by the native solver.
             native_key = Symbol(key, "_native")
-            reference = if hasproperty(profile,native_key)
-                parse(Float64,getproperty(profile,native_key))
-            elseif get(row,:fitting_precision,"Float64") == "Float64"
-                reported
-            else
-                error("missing Float64 $label score for the Float32 fit in $path")
-            end
+            hasproperty(profile,native_key) || error("missing Float64 $label score in $path")
+            reference = parse(Float64,getproperty(profile,native_key))
             isapprox(sqrt(2reference),native_norm;rtol=2e-8,atol=absolute_error) ||
                 error("$label residual norm in $path: recorded $(sqrt(2reference)), replayed $native_norm")
         end
@@ -256,68 +250,11 @@ function aggregate(dir)
     return (;nmodels=length(metrics),nprofiles=length(profiles),ngathers=length(geometries))
 end
 
-# The geometry fit starts from an epsilon-only image. Replaying that inversion
-# separately identifies which fits depend on a change to bounded L-BFGS.
-function verify_seeds(dir;backend=nothing)
-    mkpath(dir)
-    archive = joinpath(@__DIR__,"..","benchmarks","results","dispersive_joint_seed_audit.csv")
-    previous = Dict((r.scene,r.case)=>r for r in tablerows(archive))
-    rows = NamedTuple[]
-    for name in SCENES
-        ctx,bg,truth = Survey.scene(name)
-        ref = first(ctx.configs)
-        xs = [c.source.ix for c in ctx.configs]
-        mask = name == "primary_aperture" ? Survey.aperture_mask(ref,xs,bg) : ctx.param_mask
-        cells = findall(mask)
-        train = Survey.acquisition(ref,xs,ref.source.fc .* [.2,1.,1.8])
-        nominal = train.bands[2]
-        clean = run_forward_survey(train.configs,train.waves,truth...)
-        host = run_forward_survey(train.configs,train.waves,bg...)
-        for case in (name == "primary_aperture" ? ("clean",) : ("clean","noise"))
-            data = case == "clean" ? clean : Survey.noise_data(clean,host,Xoshiro(240091),30.)
-            low,high = Inf,-Inf
-            bound_visits = 0
-            function bounds(state)
-                low = min(low,minimum(state.params))
-                high = max(high,maximum(state.params))
-                bound_visits += count(v -> v == 1 || v == 25,state.params)
-            end
-            image = run_fwi_multisource(train.configs[nominal],data[nominal],train.waves[nominal],
-                bg...,mask;param_type=:eps_inf,gradient_backend=:adjoint,lambda=1.,lambda_sigma=1e4,
-                max_iter=50,backend,batch_size=isnothing(backend) ? 1 : 5,callback=bounds,verbose=false)
-            shape,epsilon = GPRADFWI._inclusion_seed(image.eps_inf_est,bg[1],cells,ref.dy/ref.dx)
-            old = previous[(name,case)]
-            reference = parse.(Float64,(old.new_x,old.new_y,old.new_radius,old.new_eps))
-            geometry_error = maximum(abs(shape[i]-reference[i]) for i in 1:3)
-            push!(rows,(;scene=name,case,backend=isnothing(backend) ? "native" : string(nameof(typeof(backend))),
-                         iterations=image.n_iter,accepted_min_eps=low,accepted_max_eps=high,bound_visits,
-                         center_x=shape[1],center_y=shape[2],radius=shape[3],mean_eps=epsilon,
-                         archived_geometry_max_abs_diff_cells=geometry_error,
-                         archived_mean_eps_abs_diff=abs(epsilon-reference[4])))
-            Survey.csv(joinpath(dir,"bounded_seed_replay.csv"),rows)
-            println(last(rows))
-            flush(stdout)
-        end
-    end
-    return rows
-end
-
 end
 
 if abspath(PROGRAM_FILE)==@__FILE__
-    length(ARGS) in 1:3 || error("supply an output directory and an optional scene or seeds backend")
-    if length(ARGS)>=2 && ARGS[2]=="seeds"
-        device = get(ARGS,3,"cpu")
-        backend = if device == "cuda"
-            @eval import CUDA
-            CUDA.CUDABackend()
-        elseif device == "cpu"
-            nothing
-        else
-            error("choose cpu or cuda for the seed replay")
-        end
-        Base.invokelatest(DispersiveJointVerification.verify_seeds,ARGS[1];backend)
-    elseif length(ARGS)==2 && ARGS[2]=="aggregate"
+    length(ARGS) in 1:2 || error("supply an output directory and an optional scene")
+    if length(ARGS)==2 && ARGS[2]=="aggregate"
         println(DispersiveJointVerification.aggregate(ARGS[1]))
     else
         length(ARGS)<=2 || error("scene verification takes a single scene name")

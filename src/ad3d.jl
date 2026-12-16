@@ -236,12 +236,13 @@ function _ad3_workspace(ctx,npoles;pole_gradients::Bool=true)
               rows,rows_bar=map(zero,rows),fixed,record)
 end
 
-# Copy the wavefield into reusable block boundary `b`, created on first use.
-function _ad3_save!(boundaries,b,state)
+# Reusable block boundary `b`, created on first use.
+function _ad3_slot!(boundaries,b,state)
     b > length(boundaries) && push!(boundaries,map(group -> map(similar,group),state))
-    _copy_arrays!(boundaries[b],state)
     return boundaries[b]
 end
+# Copy the wavefield into block boundary `b`.
+_ad3_save!(boundaries,b,state) = _copy_arrays!(_ad3_slot!(boundaries,b,state),state)
 
 # `prepared` shares the voxel coefficients of one model between its shots.
 function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,pole_gradients,
@@ -334,9 +335,17 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
     _flush_subnormals() do
         for s in 1:nsegments-1
             for n in (s-1)*per*span+1:s*per*span
+                _count_point(_POINT_AD_STEP_3D,1,0)
                 _yee3_fast_step!(state,amp,pol,ctx.profiles,ctx.g,src,current[n])
+                _count_point(_POINT_AD_STEP_3D,1,1)
             end
-            per == 1 && s == nsegments-1 || _ad3_save!(boundaries,s,state)
+            if !(per == 1 && s == nsegments-1)
+                # A marked part allocates nothing (see `_count_point`), so the boundary is created first.
+                slot = _ad3_slot!(boundaries,s,state)
+                _count_point(_POINT_AD_SAVE_3D,1,0)
+                _copy_arrays!(slot,state)
+                _count_point(_POINT_AD_SAVE_3D,1,1)
+            end
         end
     end
 
@@ -362,14 +371,27 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
         # after its first. The last of them stays in the working state, which
         # already holds the start of the last segment.
         if head < tail && s < nsegments
-            s == 1 ? _yee3_initialize!(state,ctx.g,nothing,true) : _copy_arrays!(state,boundaries[s-1])
+            if s == 1
+                _yee3_initialize!(state,ctx.g,nothing,true)
+            else
+                _count_point(_POINT_AD_RESTORE_3D,1,0)
+                _copy_arrays!(state,boundaries[s-1])
+                _count_point(_POINT_AD_RESTORE_3D,1,1)
+            end
         end
         _flush_subnormals() do
             for b in head:tail-1
                 for n in (b-1)*span+1:b*span
+                    _count_point(_POINT_AD_STEP_3D,1,0)
                     _yee3_fast_step!(state,amp,pol,ctx.profiles,ctx.g,src,current[n])
+                    _count_point(_POINT_AD_STEP_3D,1,1)
                 end
-                b < tail-1 && _ad3_save!(boundaries,nsegments+b-head,state)
+                if b < tail-1
+                    slot = _ad3_slot!(boundaries,nsegments+b-head,state)
+                    _count_point(_POINT_AD_SAVE_3D,1,0)
+                    _copy_arrays!(slot,state)
+                    _count_point(_POINT_AD_SAVE_3D,1,1)
+                end
             end
         end
         for b in tail:-1:head
@@ -384,6 +406,7 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
             else
                 boundaries[s-1]
             end
+            _count_point(_POINT_AD_BLOCK_3D,min(b*span,nt)-(b-1)*span,0)
             _flush_subnormals() do
                 Enzyme.autodiff(Enzyme.Reverse,_ad3_window_block!,Enzyme.Active,
                     Enzyme.Duplicated(start,state_bar), Enzyme.Duplicated(amp,amp_bar), pol_arg,
@@ -394,6 +417,7 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
                     Enzyme.Const((b-1)*span+1), Enzyme.Const(min(b*span,nt)), Enzyme.Const(loss_parts),
                     Enzyme.Const(seeds),Enzyme.Const(source_activity),Enzyme.Const(seed_scale))
             end
+            _count_point(_POINT_AD_BLOCK_3D,min(b*span,nt)-(b-1)*span,1)
             ordinary += loss_parts[1]
             tiny += loss_parts[2]
         end
@@ -494,8 +518,8 @@ function _resume_collector(thread)
 end
 
 # Run `shot(k)` for every index in `active` and return the results in a vector of length `ns`.
-# With several threads the shots run concurrently, but only while the collector is paused: a collection
-# that starts while another thread executes Enzyme-generated code crashed Julia 1.12 with Enzyme 0.13.
+# With several threads the shots run concurrently, but only while the collector is paused, so that no
+# collection starts while another thread executes Enzyme-generated code.
 # Shots that need differently compiled code have different `variant(k)`; the first shot of every
 # variant that is not yet in `compiled` runs alone, so that Enzyme compiles while the collector
 # runs, and the variant is added to `compiled`. A caller that differentiates the same code again,

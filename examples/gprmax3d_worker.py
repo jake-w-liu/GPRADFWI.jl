@@ -6,7 +6,6 @@ import logging
 import math
 import platform
 import sys
-import time
 import warnings
 from importlib.metadata import version
 from pathlib import Path
@@ -15,7 +14,6 @@ import gprMax
 import gprMax.config as config
 import h5py
 import numpy as np
-import psutil
 from gprMax.solvers import Solver
 
 
@@ -28,14 +26,6 @@ def environment(device):
         driver = str(drv.get_driver_version())
         pycuda = version("pycuda")
     return (platform.platform(), platform.python_version(), gpu, driver, pycuda)
-
-
-def peak_rss():
-    if sys.platform == "win32":
-        return psutil.Process().memory_info().peak_wset
-    import resource
-    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return rss if sys.platform == "darwin" else rss * 1024
 
 
 def numerical_bytes(updates, device):
@@ -111,28 +101,21 @@ def run(args):
             raise RuntimeError("gprMax did not use the specified grid or precision")
         if config.get_model_config().ompthreads != args.threads or len(iterator) != args.steps:
             raise RuntimeError("gprMax did not use the specified threads or step count")
-        state, coeff, receiver = numerical_bytes(solver.updates, args.device)
-        # Original production time loop and its output finalisation. Setup,
-        # CUDA module compilation, context release, and HDF5 I/O are outside.
-        start = time.perf_counter()
-        result = original(solver, iterator)
-        elapsed = time.perf_counter() - start
-        samples.append((elapsed, state, coeff, receiver, solver.solvetime))
-        return result
+        samples.append(numerical_bytes(solver.updates, args.device))
+        return original(solver, iterator)
 
     Solver._solve = observe
     try:
-        gprMax.run(inputfile=str(path), n=args.repeats + 1, geometry_fixed=True,
+        # Two shots of the same scene from zero fields: the second must reproduce the first.
+        gprMax.run(inputfile=str(path), n=2, geometry_fixed=True,
                    gpu=[0] if args.device == "cuda" else None,
                    cpu_precision={32: "single", 64: "double"}[args.precision],
                    gpu_precision={32: "single", 64: "double"}[args.precision],
                    hide_progress_bars=True, log_level=logging.WARNING)
     finally:
         Solver._solve = original
-    if len(samples) != args.repeats + 1:
-        raise RuntimeError("gprMax repetition count differs from the request")
-    peak = peak_rss()
-    # Every repetition is a new zero-field shot with the same geometry.
+    if len(samples) != 2:
+        raise RuntimeError("gprMax ran a different number of shots than requested")
     results = sorted(args.folder.glob("scene*.h5"), key=lambda f: int(f.stem.removeprefix("scene") or 0))
     if len(results) != len(samples):
         raise RuntimeError(f"expected {len(samples)} HDF5 gathers in {args.folder}")
@@ -157,10 +140,9 @@ def run(args):
         np.savetxt(args.folder / "reference.csv", np.column_stack((moment, *channels)), delimiter=",", fmt="%.17g")
     with (args.folder / "gprmax.csv").open("w", newline="") as f:
         rows = csv.writer(f)
-        rows.writerow(["seconds", "state_bytes", "coefficient_id_bytes", "process_peak_rss_bytes", "dt_s",
-                       "receiver_bytes", "solver_reported_seconds"])
-        for elapsed, state, coeff, receiver, reported in samples[1:]:
-            rows.writerow([elapsed, state, coeff, peak, dt, receiver, reported])
+        rows.writerow(["state_bytes", "coefficient_id_bytes", "dt_s", "receiver_bytes"])
+        state, coeff, receiver = samples[-1]
+        rows.writerow([state, coeff, dt, receiver])
 
 
 if __name__ == "__main__":
@@ -176,7 +158,6 @@ if __name__ == "__main__":
     p.add_argument("device", choices=["cpu", "cuda"])
     p.add_argument("precision", type=int, choices=[32, 64])
     p.add_argument("threads", type=int)
-    p.add_argument("repeats", type=int)
     p.add_argument("steps", type=int)
     p.add_argument("cells", type=int, nargs=3)
     run(p.parse_args())

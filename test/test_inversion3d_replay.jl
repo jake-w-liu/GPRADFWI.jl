@@ -69,9 +69,13 @@ end
     @test last(seed)==image[3,3,3]
 end
 
-@testset "Archived 3D acquisition, truth and priors" begin
+# The archived fits come with the tables of the article (benchmarks/results); a checkout without them
+# skips this check.
+const ARCHIVED_3D = joinpath(@__DIR__,"..","benchmarks","results","inversion3d.csv")
+isfile(ARCHIVED_3D) || @info "No archived 3D fits in benchmarks/results; their metadata check is skipped"
+isfile(ARCHIVED_3D) && @testset "Archived 3D acquisition, truth and priors" begin
     ctx=problem()
-    rows=rows_from_csv(joinpath(@__DIR__,"..","benchmarks","results","inversion3d.csv"))
+    rows=rows_from_csv(ARCHIVED_3D)
     @test Tuple(getproperty.(rows,:case))==CASES
     for row in rows
         bands=validate_replay_setup(ctx,row)

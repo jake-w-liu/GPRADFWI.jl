@@ -2,6 +2,29 @@
 #
 using Enzyme: Enzyme, EnzymeRules
 
+# Points at which a process that counts executed instructions (examples/instruction_count.jl) recognizes
+# the repeated parts of a solve or a gradient: `kind` names the loop, `length` the number of time steps of
+# the part, and `phase` its beginning (0) or its end (1). The counter sets `_COUNT_POINT` to its function;
+# in every other process a point only tests that pointer. Points are not inlined, so that a point costs
+# the same instructions wherever it stands, and Enzyme treats them as inactive. Points stand outside
+# differentiated code, whose record a call could change. Only the reverse-mode blocks (`_POINT_*_BLOCK_*`)
+# allocate inside a part, and they release what they allocate before they end (Enzyme's record of the
+# block); every other part allocates nothing, so that its instructions do not depend on the state of the
+# memory allocator (examples/memory_count.jl checks both).
+const _COUNT_POINT = Ref{Ptr{Cvoid}}(C_NULL)
+@noinline function _count_point(kind::Int, length::Int, phase::Int)
+    point = _COUNT_POINT[]
+    point == C_NULL || ccall(point, Cvoid, (Int, Int, Int), kind, length, phase)
+    return nothing
+end
+EnzymeRules.inactive(::typeof(_count_point), args...) = nothing
+# The loops that mark their parts, one kind each: a count stands for one code path.
+const _POINT_FORWARD_2D, _POINT_HAND_TRACE_2D, _POINT_HAND_REVERSE_2D = 1, 2, 3
+const _POINT_AD_STEP_2D, _POINT_AD_COPY_2D, _POINT_AD_BLOCK_2D = 4, 5, 6
+const _POINT_NATIVE_STEP_2D, _POINT_NATIVE_COPY_2D, _POINT_NATIVE_BLOCK_2D = 7, 8, 9
+const _POINT_FORWARD_3D, _POINT_HAND_FORWARD_3D, _POINT_HAND_REVERSE_3D = 11, 12, 13
+const _POINT_AD_STEP_3D, _POINT_AD_SAVE_3D, _POINT_AD_RESTORE_3D, _POINT_AD_BLOCK_3D = 14, 15, 16, 17
+
 # A caller can differentiate a forward solve or an individual kernel. The
 # transpose of a difference adds to adjacent entries, so the independent
 # iterations of the primal loop need not be independent in its reverse.
@@ -202,15 +225,17 @@ _native_layout(step!) = ()
 _native_layout(::typeof(_wave_step!)) = (_trace_layout(),)
 
 # The time loop of the forward solve. It is inlined, so that the reverse pass
-# of `forward_misfit` sees one function, as before the loop had a name.
+# of `forward_misfit` sees one function.
 @inline function _forward_traces(config::FDTDConfig, dc, src_waveform, state, profiles, layout=_trace_layout())
     nrx = length(config.rx_ix)
     rec_data = Matrix{Float64}(undef, config.nt, nrx)
     @inbounds for n in 1:config.nt
+        _count_point(_POINT_FORWARD_2D, 1, 0)
         _wave_step!(state, dc, profiles, config, Float64(src_waveform[n]), dc, layout)
         for r in 1:nrx
             rec_data[n, r] = state.Ez[config.rx_ix[r], config.rx_iy[r]]
         end
+        _count_point(_POINT_FORWARD_2D, 1, 1)
     end
 
     return _checked_wavefield(rec_data)
@@ -608,6 +633,27 @@ end
 # zero. The unscaled product retains their representable derivative r.
 @inline _tiny_residual(r) = 0x1p-580 < abs(r) < 0x1p-510
 @inline _half_square(r) = (0.5 * r) * r
+# The derivative of a half-square is the seed times the argument. The code that Enzyme derives from
+# (0.5r)r adds two products of half of r, which drops the last bit of a subnormal r unless fast-math
+# merges them; this rule gives the exact product with or without fast-math.
+function EnzymeRules.augmented_primal(config::EnzymeRules.RevConfig, func::Enzyme.Const{typeof(_half_square)},
+                                      ::Type{<:Enzyme.Annotation}, r::Enzyme.Annotation{T}) where {T<:AbstractFloat}
+    primal = EnzymeRules.needs_primal(config) ? func.val(r.val) : nothing
+    return EnzymeRules.AugmentedReturn(primal, nothing, nothing)
+end
+# A batch of W seeds (W > 1) comes as a tuple of W annotations and goes back as a tuple of W values.
+function EnzymeRules.reverse(config::EnzymeRules.RevConfig, func::Enzyme.Const{typeof(_half_square)},
+                             dret::Union{Enzyme.Active,Tuple{Vararg{Enzyme.Active}}}, tape,
+                             r::Enzyme.Annotation{T}) where {T<:AbstractFloat}
+    r isa Enzyme.Active || return (nothing,)
+    return (dret isa Tuple ? map(d -> d.val * r.val, dret) : dret.val * r.val,)
+end
+function EnzymeRules.reverse(config::EnzymeRules.RevConfig, func::Enzyme.Const{typeof(_half_square)},
+                             ::Type{<:Enzyme.Const}, tape, r::Enzyme.Annotation{T}) where {T<:AbstractFloat}
+    r isa Enzyme.Active || return (nothing,)
+    W = EnzymeRules.width(config)
+    return (W == 1 ? zero(T) : ntuple(_ -> zero(T), Val(W)),)
+end
 @inline function _add_receiver_loss(parts, r)
     normal, tiny = parts
     if _tiny_residual(r)

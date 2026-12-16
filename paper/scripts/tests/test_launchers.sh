@@ -10,7 +10,7 @@ tmp_parent="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
 root="$(mktemp -d "$tmp_parent/gpr-launchers.XXXXXX")"
 [[ "$(dirname "$(cd "$root" && pwd -P)")" == "$tmp_parent" ]] || exit 2
 trap 'rm -rf "$root"' EXIT
-unset GPR_SMOKE GPR_BENCH_REPEATS
+unset GPR_SMOKE GPR_COUNT_JOBS
 export GPR_DATA="$root"
 mkdir -p "$root/logs" "$root/bench"
 case "${1:-}" in
@@ -22,16 +22,15 @@ case "${1:-}" in
         fi
         ;;
     join|bench)
-        for part in cylinder cylinder_blocks cylinder_native extruded cylinder_together; do
+        for part in cylinder cylinder_blocks cylinder_native extruded; do
             case "$part" in
                 cylinder) methods='forward hand_adjoint checkpointed two_level hand_adjoint_poles two_level_poles native_two_level' ;;
                 cylinder_blocks) methods='block_4 block_8 block_13 block_24 block_48 block_96 two_level_2_34 two_level_8_64 two_level_13_91' ;;
                 cylinder_native) methods='native_block_4 native_block_8 native_block_13 native_block_24 native_block_48 native_block_96 native_two_level_2_34 native_two_level_8_64 native_two_level_13_91' ;;
                 extruded) methods='forward hand_adjoint two_level' ;;
-                cylinder_together) methods='forward_x5 hand_adjoint_x5 two_level_x5' ;;
             esac
-            { echo 'scale,method,seconds,bytes'
-              for method in $methods; do printf '%s,%s,2,4096\n' "$part" "$method"; done
+            { echo 'scale,method,instructions,held_bytes'
+              for method in $methods; do printf '%s,%s,2000000,4096\n' "$part" "$method"; done
             } >"$root/bench/ad3d_$part.csv"
         done
         if [[ $1 == bench ]]; then
@@ -41,15 +40,15 @@ case "${1:-}" in
             cat >"$root/bin/julia" <<'SH'
 #!/bin/bash
 set -euo pipefail
-[[ $3 == --threads=1,1 && $5 == */benchmark_ad3d.jl && $7 == extruded ]]
-# Five timed calls by default; an explicit count takes precedence.
-[[ ${GPR_BENCH_REPEATS:-} == "${expect_repeats:-5}" ]] || exit 98
+[[ $3 == --threads=1,0 && $5 == */benchmark_ad3d.jl && $7 == extruded ]]
+# Four counting processes side by side by default; an explicit number takes precedence.
+[[ ${GPR_COUNT_JOBS:-} == "${expect_jobs:-4}" ]] || exit 98
 case "$outcome" in
     fail) exit 17 ;;
     interrupted) head -n 2 "$fixture" >"$6"; exit 17 ;;
     missing) exit 0 ;;
     incomplete) head -n 2 "$fixture" >"$6" ;;
-    fresh) sed 's/,2,4096/,3,4096/' "$fixture" >"$6" ;;
+    fresh) sed 's/,2000000,4096/,3000000,4096/' "$fixture" >"$6" ;;
     *) exit 99 ;;
 esac
 SH
@@ -102,23 +101,23 @@ SH
                 [[ -z $(find "$root" -name '.gpr-*' -print -quit) ]]
             done
             outcome=fresh bash "$here/run_benchmarks.sh" ad3d extruded
-            [[ $(grep -c '^extruded,.*,3,4096$' "$root/bench/ad3d.csv") == 3 ]]
+            [[ $(grep -c '^extruded,.*,3000000,4096$' "$root/bench/ad3d.csv") == 3 ]]
             [[ $(<"$root/logs/bench_ad3d.exit") == 0 ]]
-            # The README's comparison with the earlier package sets its own counts.
-            GPR_BENCH_REPEATS=1 expect_repeats=1 outcome=fresh bash "$here/run_benchmarks.sh" ad3d extruded
-            if GPR_BENCH_REPEATS=3 outcome=fresh bash "$here/run_benchmarks.sh" ad3d extruded; then exit 1; fi
+            # An explicit number of counting processes takes precedence over the default of four.
+            GPR_COUNT_JOBS=2 expect_jobs=2 outcome=fresh bash "$here/run_benchmarks.sh" ad3d extruded
+            if GPR_COUNT_JOBS=3 outcome=fresh bash "$here/run_benchmarks.sh" ad3d extruded; then exit 1; fi
             exit 0
         fi
         bash "$here/run_benchmarks.sh" ad3d
         cp "$root/bench/ad3d.csv" "$root/valid.csv"
         for invalid in swapped empty partial duplicate wrongscale blank; do
             case "$invalid" in
-                blank) data=$'scale,method,seconds,bytes\nextruded,forward,,4096\nextruded,hand_adjoint,2,4096\nextruded,two_level,2,4096' ;;
-                swapped) data=$'scale,method,bytes,seconds\nextruded,forward,4096,2' ;;
-                empty) data='scale,method,seconds,bytes' ;;
-                partial) data=$'scale,method,seconds,bytes\nextruded,forward,2,4096' ;;
-                duplicate) data=$'scale,method,seconds,bytes\nextruded,forward,2,4096\nextruded,forward,3,8192' ;;
-                wrongscale) data=$'scale,method,seconds,bytes\ncylinder,forward,2,4096' ;;
+                blank) data=$'scale,method,instructions,held_bytes\nextruded,forward,,4096\nextruded,hand_adjoint,2000000,4096\nextruded,two_level,2000000,4096' ;;
+                swapped) data=$'scale,method,held_bytes,instructions\nextruded,forward,4096,2000000' ;;
+                empty) data='scale,method,instructions,held_bytes' ;;
+                partial) data=$'scale,method,instructions,held_bytes\nextruded,forward,2000000,4096' ;;
+                duplicate) data=$'scale,method,instructions,held_bytes\nextruded,forward,2000000,4096\nextruded,forward,3000000,8192' ;;
+                wrongscale) data=$'scale,method,instructions,held_bytes\ncylinder,forward,2000000,4096' ;;
             esac
             printf '%s\n' "$data" >"$root/bench/ad3d_extruded.csv"
             if bash "$here/run_benchmarks.sh" ad3d; then

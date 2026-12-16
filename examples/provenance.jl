@@ -5,8 +5,12 @@
 # file is included, so that a commit made during a long run does not change the
 # record; "-dirty" marks uncommitted changes. A copy that is not a git repository,
 # such as the output of `git archive`, names its commit in GPR_PACKAGE_COMMIT.
+# Including this file also turns off the reassociation that Enzyme's fast-math flags
+# allow in derivative code, so that an AD gradient has the same bits in every process
+# and an inversion repeats exactly; the provenance line states it.
 using GPRADFWI
 if !@isdefined(PACKAGE_COMMIT)
+    GPRADFWI.Enzyme.API.fast_math!(false)
     const PACKAGE_COMMIT = let dir = pkgdir(GPRADFWI)
         git(args...) = try
             readchomp(pipeline(`git -C $dir $args`; stderr=devnull))
@@ -23,7 +27,7 @@ if !@isdefined(PACKAGE_COMMIT)
     end
     package_commit() = PACKAGE_COMMIT
     provenance(; threads::Bool=true) =
-        "Julia $VERSION, Enzyme $(pkgversion(GPRADFWI.Enzyme)), GPRADFWI $(pkgversion(GPRADFWI)) " *
+        "Julia $VERSION, Enzyme $(pkgversion(GPRADFWI.Enzyme)) (fast-math off), GPRADFWI $(pkgversion(GPRADFWI)) " *
         "($(package_commit())), $(Sys.cpu_info()[1].model)" *
         (threads ? ", threads=$(Threads.nthreads(:default)),$(Threads.nthreads(:interactive))" : "")
 end

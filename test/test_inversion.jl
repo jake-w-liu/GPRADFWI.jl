@@ -8,7 +8,7 @@
         nt=nt,
     )
 
-    # ── Helper: small test problem matching the paper ─────────────────────
+    # ── Helper: small test problem ─────────────────────
 
     function setup_small_inversion(; nt=100)
         nx, ny = 40, 30

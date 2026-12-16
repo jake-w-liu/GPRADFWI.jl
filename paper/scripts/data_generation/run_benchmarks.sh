@@ -1,28 +1,26 @@
 #!/bin/bash
-# Timing and memory tables of the manuscript (data/bench). The computing
-# threads use the processors listed in GPR_BENCH_CPUS, here five performance
-# cores of the Core Ultra 7 265K. The window stage times both windows in one
-# process on the first processor. Its ratios use the forward solve of each
-# repetition. No call waits for an idle machine by default. GPR_BENCH_MAX_OTHER_LOAD=<x>
-# optionally repeats a call during which more than x processors were busy.
-# Counts that do not depend on the load (steps, record bytes, stored states,
-# memory) are written next to the times.
+# Cost and memory tables of the manuscript (data/bench). Every cost is a count of the instructions
+# that the computing thread executes (examples/instruction_count.jl) and every memory a count of
+# allocated bytes (examples/memory_count.jl), each measured in a fresh process with one default
+# thread. Neither depends on the load of the machine, so the processes of a stage run side by side:
+# GPR_COUNT_JOBS (default 4) sets how many. Invocations with different GPR_BENCH_LOCK values may run
+# at the same time on one output directory, provided that they request different stages.
 #   bash run_benchmarks.sh [stage ...]
-# Stages of the manuscript (the default): loops blocks fine gradients split
-# scatter window (exp_window_cost.jl of this folder) threads (exp_threads.jl, the AD row of
-# loops with one and with two default threads) record (exp_enzyme_record.jl, Enzyme's record of
-# a step) cylinder cylinder_blocks cylinder_native (the time step of the forward solver differentiated
-# as it stands) extruded cylinder_together (five shots at once), and ad3d, which joins the 3D tables. Further stages: cache, small and
-# extruded_short. The exit status of each stage is written next to its log.
+# Stages of the manuscript (the default): loops blocks fine gradients split scatter window
+# (exp_window_cost.jl of this folder) threads (exp_threads.jl, the AD row of loops with one and with
+# two default threads) record (exp_enzyme_record.jl, Enzyme's record of a step) cylinder
+# cylinder_blocks cylinder_native (the time step of the forward solver differentiated as it stands)
+# extruded, and ad3d, which joins the 3D tables. Further stages: small and extruded_short. The exit
+# status of each stage is written next to its log.
 set -euo pipefail
 source "$(dirname "$0")/run_all.sh"
-lock_output benchmarks
+lock_output "benchmarks${GPR_BENCH_LOCK:+-$GPR_BENCH_LOCK}"
 mkdir -p "$data/bench"
 # GPR_BENCH_SCRIPTS names the folder of the benchmark scripts (default: the examples of the package).
 scripts="${GPR_BENCH_SCRIPTS:-$pkg/examples}"
-export GPR_BENCH_CPUS="${GPR_BENCH_CPUS:-19,18,9,8,7}"
 export GPR_BENCH_LOGS="$data/logs"
-julia_run() { GPR_DATA="${work%"$smoke"}" julia "$julia_channel" --startup-file=no --threads=1,1 --project="$pkg" "$@"; }
+export GPR_COUNT_JOBS="${GPR_COUNT_JOBS:-4}"
+julia_run() { GPR_DATA="${work%"$smoke"}" julia "$julia_channel" --startup-file=no --threads=1,0 --project="$pkg" "$@"; }
 # Validate single replacements as well as the complete join. Only the first
 # part supplies provenance. All parts must agree on column order.
 read_ad3d() {
@@ -34,7 +32,6 @@ read_ad3d() {
       needed["cylinder_blocks"]="block_4 block_8 block_13 block_24 block_48 block_96 two_level_2_34 two_level_8_64 two_level_13_91"
       needed["cylinder_native"]="native_block_4 native_block_8 native_block_13 native_block_24 native_block_48 native_block_96 native_two_level_2_34 native_two_level_8_64 native_two_level_13_91"
       needed["extruded"]="forward hand_adjoint two_level"
-      needed["cylinder_together"]="forward_x5 hand_adjoint_x5 two_level_x5"
     }
     FNR == 1 {
       if (NR != 1 && !rows) reject("preceding part has no rows")
@@ -67,7 +64,7 @@ read_ad3d() {
 join_ad3d() {
   local scale path parts=()
   if (( parts_failed )); then echo "a requested scale failed, skipping join"; return 1; fi
-  for scale in cylinder cylinder_blocks cylinder_native extruded cylinder_together; do
+  for scale in cylinder cylinder_blocks cylinder_native extruded; do
     path="$out/ad3d_$scale.csv"
     [[ -f $path ]] || path="$data/bench/ad3d_$scale.csv"
     [[ -s $path ]] || { echo "no table of the scale $scale"; return 1; }
@@ -78,35 +75,28 @@ join_ad3d() {
 run_stage() {
   local stage=$1
   case "$stage" in
-    loops)     julia_run "$scripts/benchmark_loop_structure.jl" primary "$out/loops_primary.csv" 7 ;;
-    fine)      julia_run "$scripts/benchmark_loop_structure.jl" fine "$out/loops_fine.csv" 5 ;;
-    blocks)    julia_run "$scripts/benchmark_checkpoint_blocks.jl" primary "$out/blocks_primary.csv" 5 \
+    loops)     julia_run "$scripts/benchmark_loop_structure.jl" primary "$out/loops_primary.csv" ;;
+    fine)      julia_run "$scripts/benchmark_loop_structure.jl" fine "$out/loops_fine.csv" ;;
+    blocks)    julia_run "$scripts/benchmark_checkpoint_blocks.jl" primary "$out/blocks_primary.csv" \
                          2 4 8 16 24 33 48 64 96 128 192 257 514 nt ;;
-    gradients) julia_run "$scripts/benchmark_gradients.jl" primary "$out/gradients_primary.csv" 3 ;;
-    split)     julia_run "$scripts/benchmark_split.jl" primary "$out/split_primary.csv" 7 ;;
-    # One process, bound to the first processor of the list.
-    cache)     GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" julia_run "$scripts/benchmark_cache.jl" "$out/cache_primary.csv" 5 4 ;;
-    scatter)   GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" julia_run "$scripts/benchmark_scatter.jl" "$out/scatter_primary.csv" 9 ;;
-    # 21 repetitions: the memory-bound AD gradient over the whole subsurface varies with the load
-    # of the machine (7 repetitions spanned 7.3 to 11.8 forward solves under 16 busy processors).
-    window)    GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" GPR_BENCH_REPS=21 julia_run "$here/exp_window_cost.jl" ;;
-    # One process per thread setting, each bound to the first processor of the list.
-    threads)   GPR_BENCH_CPU="${GPR_BENCH_CPUS%%,*}" julia_run "$here/exp_threads.jl" 3 ;;
+    gradients) julia_run "$scripts/benchmark_gradients.jl" primary "$out/gradients_primary.csv" ;;
+    split)     julia_run "$scripts/benchmark_split.jl" primary "$out/split_primary.csv" ;;
+    scatter)   julia_run "$scripts/benchmark_scatter.jl" "$out/scatter_primary.csv" ;;
+    window)    julia_run "$here/exp_window_cost.jl" ;;
+    # One process per thread setting.
+    threads)   julia_run "$here/exp_threads.jl" ;;
     record)    julia_run "$here/exp_enzyme_record.jl" ;;
     small|extruded_short)
                julia_run "$scripts/benchmark_ad3d.jl" "$out/ad3d_$stage.csv" "$stage" ;;
-    # Five timed calls per row on the grid of the 3D inversion by default, as in the tables of
-    # the manuscript; an explicit GPR_BENCH_REPEATS takes precedence. The extruded grid takes
-    # single runs whatever the count.
-    cylinder|cylinder_blocks|cylinder_native|extruded|cylinder_together)
+    cylinder|cylinder_blocks|cylinder_native|extruded)
                local part="$out/ad3d_$stage.csv"
                rm -f -- "$part" || return 1
-               GPR_BENCH_REPEATS="${GPR_BENCH_REPEATS:-5}" julia_run "$scripts/benchmark_ad3d.jl" "$part" "$stage" || return $?
+               julia_run "$scripts/benchmark_ad3d.jl" "$part" "$stage" || return $?
                [[ -s $part ]] && read_ad3d "$part" >/dev/null ;;
     *)         echo "unknown stage $stage"; return 1 ;;
   esac
 }
-[ "$#" -gt 0 ] || set -- loops blocks fine gradients split scatter window threads record cylinder cylinder_blocks cylinder_native extruded cylinder_together ad3d
+[ "$#" -gt 0 ] || set -- loops blocks fine gradients split scatter window threads record cylinder cylinder_blocks cylinder_native extruded ad3d
 failed=0
 parts_failed=0
 join=no
@@ -114,7 +104,7 @@ for stage in "$@"; do
   [[ "$stage" =~ ^[a-z0-9_]+$ ]] || { echo "invalid stage name" >&2; exit 1; }
   case "$stage" in
     ad3d) join=yes ;;
-    cylinder|cylinder_blocks|cylinder_native|extruded|cylinder_together)
+    cylinder|cylinder_blocks|cylinder_native|extruded)
       # A retained aggregate must follow its parts when just one is rerun.
       if [[ -f "$data/bench/ad3d.csv" ]]; then join=yes; fi ;;
   esac
@@ -128,7 +118,7 @@ fi
 for stage in "$@"; do
   case "$stage" in
     ad3d) continue ;;
-    cylinder|cylinder_blocks|cylinder_native|extruded|cylinder_together)
+    cylinder|cylinder_blocks|cylinder_native|extruded)
       if [[ $join == yes ]]; then
         work=$joined
         out="$work/bench"

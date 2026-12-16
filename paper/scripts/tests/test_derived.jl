@@ -40,10 +40,21 @@ end
     rows = split(Dict(MACROS)["numCostRowsExtruded"], '\n')
     @test length(rows) == 3
     fields = [split(strip(line), " & ") for line in rows]
-    seconds(row) = parse(Float64, replace(row[3], "{,}" => ""))
-    @test seconds(["", "", "1{,}263"]) == 1263
+    @test fields[1][4] == "1"
+    # The ratio quoted in the text follows from the forward solves printed in the hand and AD rows.
+    @test ratio_digits(fields[3][4], fields[2][4], 2) == macros["numRefAdOverHand"]
+    # Instructions are printed to three figures and forward solves to their last printed digit, so each
+    # stands for an interval. This uses the printed values independently of the generator's guards: the
+    # forward solves of a row must be possible for the instructions printed beside them.
+    value(text) = parse(Float64, replace(text, "{,}" => ""))
+    @test value("1{,}263") == 1263
+    third(x) = 0.5 * 10.0^(floor(Int, log10(x)) - 2)
+    last_digit(text) = (m = match(r"\.(\d+)$", text); 0.5 * 10.0^(-(isnothing(m) ? 0 : length(m[1]))))
+    forward = value(fields[1][3])
     for k in 2:3
-        # This uses the printed seconds independently of the generator's guard.
-        @test fields[k][4] == sig(seconds(fields[k]) / seconds(fields[1]), 2)
+        instructions, solves = value(fields[k][3]), fields[k][4]
+        low = max((instructions - third(instructions)) / (forward + third(forward)), value(solves) - last_digit(solves))
+        high = min((instructions + third(instructions)) / (forward - third(forward)), value(solves) + last_digit(solves))
+        @test low <= high
     end
 end

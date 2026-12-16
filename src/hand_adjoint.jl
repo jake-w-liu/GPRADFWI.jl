@@ -221,6 +221,7 @@ function _hand_forward_traces!(config, dc, source, runs, workspace, traces)
     synthetic = Matrix{Float64}(undef, config.nt, length(config.rx_ix))
     Ez = state.Ez
     @inbounds for n in 1:config.nt
+        _count_point(_POINT_HAND_TRACE_2D, 1, 0)
         _wave_step!(state, dc, profiles, config, source[n], dc, _ROWS)
         for r in axes(runs, 2)
             row, cell = runs[1, r], runs[2, r]
@@ -231,6 +232,7 @@ function _hand_forward_traces!(config, dc, source, runs, workspace, traces)
         for r in eachindex(config.rx_ix)
             synthetic[n, r] = Ez[config.rx_ix[r], config.rx_iy[r]]
         end
+        _count_point(_POINT_HAND_TRACE_2D, 1, 1)
     end
     return _checked_wavefield(synthetic), traces, state, profiles
 end
@@ -645,12 +647,14 @@ end
 
 function _hand_reverse_sweep!(acc, f, dc, k, g, rx, residual, nt)
     for n in nt:-1:1
+        _count_point(_POINT_HAND_REVERSE_2D, 1, 0)
         if g.regions
             _hand_reverse_rows!(acc, f, dc, k, g, rx, residual, n)
         else
             _hand_reverse_cells!(f, dc, k, g, rx, residual, n)
             _hand_accumulate!(acc, f.W, 0, 1, g.nx * g.ny, n)
         end
+        _count_point(_POINT_HAND_REVERSE_2D, 1, 1)
     end
     return nothing
 end

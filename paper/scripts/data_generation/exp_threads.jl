@@ -1,20 +1,14 @@
-# The AD gradient of the primary problem in a process with two default threads against one
-# with one default thread. Enzyme 0.13 compiles the reverse sweep of every function with
-# atomic updates of the derivatives when Julia has more than one default thread (its compiler
-# sets `parallel = Threads.nthreads() > 1` and passes it as `atomicAdd`), although a shot runs
-# on one thread. The table of the 2D costs therefore times every gradient with one default
-# thread. Each process here is the worker of that table's AD row (examples/
-# benchmark_loop_structure.jl --worker primary window ad auto <repetitions>): its computing
-# thread is bound to the processor in GPR_BENCH_CPU (default: the first of GPR_BENCH_CPUS,
-# 19 as for the cost table), it compiles on a small grid, records the memory of a first
-# gradient, and every repetition times the forward solve, the hand adjoint and the AD gradient
-# in turn. A row is one repetition; ad_over_forward divides the gradient by the forward solve
-# of the same repetition. The processes run one after the other, with --threads=1,1 (the
-# setting of the cost table) and --threads=2 (two default threads and one interactive thread).
-# For each setting a further process compiles the AD gradient of a small problem with Enzyme's
-# dump of the code that it generates, and atomic_fadd_instructions counts the atomic additions
-# (atomicrmw fadd) in that code, a count that does not depend on the load of the machine.
-#   julia +1.13.5 --project=$GPR_PACKAGE exp_threads.jl [repetitions]
+# The AD gradient of the primary problem in a process with two default threads against one with one
+# default thread. Enzyme 0.13 compiles the reverse sweep of every function with atomic updates of the
+# derivatives when Julia has more than one default thread (its compiler sets
+# `parallel = Threads.nthreads() > 1` and passes it as `atomicAdd`), although a shot runs on one thread.
+# The cost tables therefore count every gradient with one default thread. Each process here is the
+# worker of the AD row of the cost table (examples/benchmark_loop_structure.jl --worker primary window ad
+# auto instructions), run with --threads=1,0 (the setting of the cost table) and --threads=2,0, together with the worker
+# of the forward solve under the same setting; both count the instructions of one call. For each setting a
+# further process compiles the AD gradient of a small problem with Enzyme's dump of the code that it
+# generates, and atomic_fadd_instructions counts the atomic additions (atomicrmw fadd) in that code.
+#   julia +1.13.5 --project=$GPR_PACKAGE exp_threads.jl
 include("common.jl")
 using Serialization
 if ARGS == ["--probe"]
@@ -28,8 +22,6 @@ if ARGS == ["--probe"]
     exit()
 end
 const WORKER = joinpath(PKG, "examples", "benchmark_loop_structure.jl")
-repetitions = parse(Int, get(ARGS, 1, "3"))
-cpu = get(ENV, "GPR_BENCH_CPU", first(split(get(ENV, "GPR_BENCH_CPUS", "19"), ',')))
 project = dirname(Base.active_project())
 julia = Base.julia_cmd()
 pools(flag) = parse.(Int, split(readchomp(`$julia --startup-file=no --threads=$flag -e 'print(Threads.nthreads(:default), " ", Threads.nthreads(:interactive))'`)))
@@ -45,33 +37,28 @@ function atomic_additions(flag)
     end
 end
 measured = mktempdir() do tmp
-    map(("1,1", "2")) do flag
-        raw = joinpath(tmp, "threads_" * replace(flag, ',' => '_'))
-        worker = `$julia --startup-file=no --project=$project --threads=$flag $WORKER --worker primary window ad auto $repetitions $raw`
-        run(setenv(worker, merge(ENV, Dict("GPR_BENCH_CPU" => cpu))))
-        (; flag, pools=pools(flag), atomics=atomic_additions(flag), result=deserialize(raw))
+    map(("1,0", "2,0")) do flag
+        worker(mode, block) = begin
+            raw = joinpath(tmp, "threads_$(replace(flag, ',' => '_'))_$mode")
+            run(`$julia --startup-file=no --project=$project --threads=$flag $WORKER --worker primary window $mode $block instructions $raw`)
+            deserialize(raw)
+        end
+        (; flag, pools=pools(flag), atomics=atomic_additions(flag), ad=worker("ad", "auto"), forward=worker("forward", "nt"))
     end
 end
-reference = first(measured).result.gradient
-rows = NamedTuple[]
-for m in measured, k in 1:repetitions
-    r = m.result
-    push!(rows, (; default_threads=m.pools[1], interactive_threads=m.pools[2], repetition=k, nx=r.nx, ny=r.ny, nt=r.nt,
-                   parameters=r.parameters, block_size=r.block, record_bytes=r.record_bytes,
-                   ad_seconds=r.seconds[k], forward_seconds=r.forward_seconds[k], hand_seconds=r.hand_seconds[k],
-                   ad_over_forward=r.seconds[k] / r.forward_seconds[k], ad_over_hand=r.seconds[k] / r.hand_seconds[k],
-                   collector_seconds=r.collector[k], peak_memory_rise_bytes=r.peak_rise,
-                   gradient_relative_difference=norm(r.gradient - reference) / norm(reference),
-                   atomic_fadd_instructions=m.atomics,
-                   processor=something(r.processor, -1), other_load_processors=round(r.other_load; digits=2)))
+reference = first(measured).ad.gradient
+rows = map(measured) do m
+    r = m.ad
+    (; default_threads=m.pools[1], interactive_threads=m.pools[2], nx=r.nx, ny=r.ny, nt=r.nt,
+       parameters=r.parameters, block_size=r.block, record_bytes=r.record_bytes,
+       ad_instructions=r.instructions, forward_instructions=m.forward.instructions,
+       ad_over_forward=r.instructions / m.forward.instructions,
+       gradient_relative_difference=norm(r.gradient - reference) / norm(reference),
+       atomic_fadd_instructions=m.atomics)
 end
 write_rows(joinpath(DATA, "bench", "threads_primary.csv"), rows;
-           comment="One fresh process per thread setting, its computing thread bound to logical processor $cpu; " *
-                   "$(provenance(threads=false)), " *
-                   "$(Sys.KERNEL). The worker of the AD row of loops_primary.csv; every repetition " *
-                   "times the forward solve, the hand adjoint and the AD gradient in turn. gradient_relative_difference refers to " *
+           comment="One fresh process per thread setting and method, counted with one counting thread; $(provenance(threads=false)), " *
+                   "$(Sys.KERNEL). The workers of the AD and forward rows of loops_primary.csv; gradient_relative_difference refers to " *
                    "the gradient of the process with one default thread. atomic_fadd_instructions counts the atomic additions " *
-                   "in the code that Enzyme generates for the AD gradient of a small problem with the setting of the row. " *
-                   "other_load_processors is the largest number of " *
-                   "processors that the rest of the machine kept busy during a timed call of the process.")
+                   "in the code that Enzyme generates for the AD gradient of a small problem with the setting of the row.")
 foreach(println, rows)

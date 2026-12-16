@@ -1,0 +1,105 @@
+# Child process of test_instruction_count.jl: counts of executed instructions (examples/instruction_count.jl)
+# and, on Windows, the trace of the memory that compiled code allocates (examples/memory_count.jl).
+# Printed: one name and one integer per line.
+using GPRADFWI
+include(joinpath(@__DIR__, "..", "examples", "instruction_count.jl"))
+using .InstructionCount
+
+load_counter(; hook=GPRADFWI._COUNT_POINT, point=GPRADFWI._count_point)
+println("point cost ", InstructionCount.POINT_COST[])
+
+# A loop of n identical iterations; the count must grow by the same number of instructions per iteration.
+@noinline function loop(x, n)
+    s = 0.0
+    for i in 1:n
+        s += muladd(x, i, s * 1e-3)
+    end
+    return s
+end
+counts = map(n -> counted(() -> loop(1.5, n)).instructions, (1000, 2000, 3000))
+println("loop 1000 ", counts[1]); println("loop 2000 ", counts[2]); println("loop 3000 ", counts[3])
+println("loop repeat ", counted(() -> loop(1.5, 2000)).instructions)
+
+# Parts marked by points, counted with the points switched off (as in every process but a counting one),
+# with every instance counted, and with the repeated instances skipped: the three counts are equal.
+@noinline function parts(x, n, marked)
+    s = 0.0
+    for k in 1:n
+        marked && GPRADFWI._count_point(98, 7, 0)
+        s += loop(x + k, 50)
+        marked && GPRADFWI._count_point(98, 7, 1)
+    end
+    return s
+end
+active = GPRADFWI._COUNT_POINT[]
+GPRADFWI._COUNT_POINT[] = C_NULL
+off = counted(() -> parts(0.5, 40, true))
+GPRADFWI._COUNT_POINT[] = active
+skipping = counted(() -> parts(0.5, 40, true))
+InstructionCount.allow_skip(false)
+full = counted(() -> parts(0.5, 40, true))
+InstructionCount.allow_skip(true)
+println("parts off ", off.instructions)
+println("parts skipping ", skipping.instructions)
+println("parts full ", full.instructions)
+println("parts skipped ", only(skipping.parts).skipped)
+println("parts values equal ", Int(off.value == skipping.value == full.value == parts(0.5, 40, false)))
+
+# A part whose first instance does more work, as a first step that initializes something: it is counted on
+# until three consecutive instances agree, and the later instances add that count.
+@noinline function first_heavier(x, n)
+    s = 0.0
+    for k in 1:n
+        GPRADFWI._count_point(96, 1, 0)
+        s += loop(x + k, k == 1 ? 80 : 40)
+        GPRADFWI._count_point(96, 1, 1)
+    end
+    return s
+end
+recovered = counted(() -> first_heavier(0.5, 30))
+InstructionCount.allow_skip(false)
+everything = counted(() -> first_heavier(0.5, 30))
+InstructionCount.allow_skip(true)
+println("recovered ", recovered.instructions)
+println("recovered complete ", everything.instructions)
+println("recovered skipped ", only(recovered.parts).skipped)
+println("recovered first excess ", only(recovered.parts).first[1] - only(recovered.parts).first[2])
+
+# Parts whose count is affine in their length, predicted from parts of 2 and 4 steps (as the blocks
+# of a reverse sweep): the prediction equals the count of every instance.
+@noinline function sweep(x, L, n)
+    s = 0.0
+    for k in 1:n
+        GPRADFWI._count_point(97, L, 0)
+        s += loop(x + k, 40L)
+        GPRADFWI._count_point(97, L, 1)
+    end
+    return s
+end
+calibration = calibrate_blocks!(L -> sweep(0.25, L, 3), 97)
+predicted = counted(() -> sweep(0.25, 7, 5))
+InstructionCount.clear_predictions!()
+complete = counted(() -> sweep(0.25, 7, 5))
+println("sweep predicted ", predicted.instructions)
+println("sweep complete ", complete.instructions)
+println("sweep predicted parts ", sum(p -> p.state === :predicted ? p.skipped : 0, predicted.parts; init=0))
+println("sweep slope ", calibration.slope)
+
+if Sys.iswindows()
+    # A call of the allocator counts as one instruction, and so a count that allocates repeats exactly.
+    @noinline allocate(n) = ccall(:free, Cvoid, (Ptr{Cvoid},), ccall(:malloc, Ptr{Cvoid}, (Csize_t,), n))
+    @noinline function allocating(n)
+        for k in 1:n
+            allocate(1000 + 64k)
+        end
+    end
+    a, b = counted(() -> allocating(200)), counted(() -> allocating(200))
+    println("allocating ", a.instructions); println("allocating repeat ", b.instructions)
+    println("allocator calls ", a.allocator_calls)
+    include(joinpath(@__DIR__, "..", "examples", "memory_count.jl"))
+    MemoryCount.count_records!()
+    before = MemoryCount.traced_bytes()
+    allocating(10)
+    println("traced bytes ", MemoryCount.traced_bytes() - before)
+    println("traced live ", MemoryCount.trace_count(:memtrace_live))
+end

@@ -1,10 +1,8 @@
-# The two passes of the single-sweep AD gradient and of the hand-derived adjoint,
-# each against the forward solve timed in the same process.
-#   julia +1.13.5 --threads=1,1 --project=. examples/benchmark_split.jl primary output.csv 7
-# Replace primary with medium for the other grid.
-# One process with one computing thread (bound as in peak_memory.jl). Every timed call
-# records the processors that the rest of the machine kept busy during it, and the table
-# gives the fastest and the median of the repetitions, which run in turn.
+# The two passes of the single-sweep AD gradient and of the hand-derived adjoint: the instructions
+# that each executes (instruction_count.jl), against those of the forward solve.
+#   julia +1.13.5 --threads=1,0 --project=. examples/benchmark_split.jl primary output.csv
+# Replace primary with medium for the other grid. One process with one thread counts every part
+# after one uncounted call of the whole sequence.
 # Parts: `forward` is the forward solve of the package; `ad_step` the time step of the AD
 # gradient run without differentiation, writing its record; `ad_forward` and `ad_reverse`
 # the two passes of the single sweep of `checkpointed_gradient`, run by Enzyme in split
@@ -13,8 +11,7 @@
 using GPRADFWI, Enzyme, LinearAlgebra, Serialization, Statistics
 include(joinpath(@__DIR__, "benchmark_loop_structure.jl"))
 
-const SPLIT_HEADER = "scale,part,nx,ny,nt,parameters,repetitions,minimum_seconds,median_seconds," *
-                     "minimum_over_forward,median_over_forward,other_load_processors,paired_over_forward"
+const SPLIT_HEADER = "scale,part,nx,ny,nt,parameters,instructions,instructions_over_forward"
 
 "The arguments of the single sweep of `_ad_sweep` for the problem `q` (one block of all steps)."
 function split_arguments(q)
@@ -29,7 +26,7 @@ function split_arguments(q)
     rows = (; buffer=zeros(nx), work=zeros(nx))
     receivers = [(q.cfg.rx_iy[r] - 1) * nx + q.cfg.rx_ix[r] - 1 for r in eachindex(q.cfg.rx_ix)]
     # These shots use the ordinary seed branch of _ad_sweep. Reject drives
-    # requiring its separate scale probe instead of timing a different sweep.
+    # requiring its separate scale probe instead of counting a different sweep.
     maximum(abs,q.wave) <= 0x1p256 || throw(ArgumentError("split benchmark requires an ordinary drive"))
     return (; state, dstate=map(zero, state), material, dmaterial=map(zero, material), rows, drows=map(zero, rows),
               fixed=map(copy, material), polarization, prof=G._ad_profiles(q.cfg, profiles), window, record,
@@ -60,10 +57,12 @@ function split_thunks(a, q)
     return forward, reverse, args
 end
 
-function timed_split_part(f, k)
-    # The first reverse uses the timed forward. Each retry needs clean shadows and a new tape.
-    on_retry = k === :ad_reverse ? f.ad_forward : nothing
-    return timed_quietly(getproperty(f, k); on_retry)
+# The reverse pass consumes the tape of the forward pass, so its forward pass runs, uncounted,
+# just before it; every other part runs once, uncounted, before it is counted.
+function counted_split_part(f, k)
+    k === :ad_reverse || return counted(getproperty(f, k))
+    f.ad_forward()
+    return counted(f.ad_reverse; warm=false)
 end
 
 # Match the per-step record layout of _ad_block_loss! without evaluating
@@ -98,8 +97,8 @@ function split_hand_parts(q)
     return (; hand_forward, hand_reverse)
 end
 
-function split_worker(scale, reps, path)
-    processor = bind_processor()
+function split_worker(scale, path)
+    load_counter(; hook=GPRADFWI._COUNT_POINT, point=GPRADFWI._count_point)
     G = GPRADFWI
     p = loop_problem(scale)
     function parts(q)
@@ -133,39 +132,26 @@ function split_worker(scale, reps, path)
     pairing = loop_material_gradient(p, f.a.dmaterial) ./ f.a.seed_scale
     difference = norm(pairing - combined.gradient) / norm(combined.gradient)
     difference < 1e-12 || error("the split sweep differs from checkpointed_gradient by $difference")
-    seconds = Dict(k => Float64[] for k in order)
-    load = Dict(k => 0.0 for k in order)
-    for _ in 1:reps, k in order
-        run, other = timed_split_part(f, k)
-        push!(seconds[k], run.time)
-        load[k] = max(load[k], other)
-    end
-    serialize(path, (; processor, seconds, load, order, nx=p.cfg.nx, ny=p.cfg.ny, nt=p.cfg.nt,
+    instructions = Dict(k => counted_split_part(f, k).instructions for k in order)
+    serialize(path, (; instructions, order, nx=p.cfg.nx, ny=p.cfg.ny, nt=p.cfg.nt,
                      parameters=length(p.x), difference))
 end
 
-function split_report(scale, path, reps)
+function split_report(scale, path)
     project = dirname(Base.active_project())
     mktempdir() do tmp
         raw = joinpath(tmp, "split")
-        worker = `$(Base.julia_cmd()) --startup-file=no --project=$project --threads=1,1 $(@__FILE__) --worker $scale $reps $raw`
-        run(setenv(worker, processor_environment()))
+        run(`$(Base.julia_cmd()) --startup-file=no --project=$project --threads=1,0 $(@__FILE__) --worker $scale $raw`)
         out = deserialize(raw)
-        bound = isnothing(out.processor) ? "" : " bound to logical processor $(out.processor)"
-        fastest, middle = minimum(out.seconds[:forward]), median(out.seconds[:forward])
+        forward = out.instructions[:forward]
         open(path, "w") do io
-            println(io, "# One process with one computing thread$bound; ",
-                    "$(provenance(threads=false)), $(Sys.KERNEL). The split sweep equals checkpointed_gradient to ",
-                    "$(round(out.difference; sigdigits=2)).")
-            println(io, "# Ratios refer to the forward solve of the same process (fastest against fastest, median against median); ",
-                    "every repetition times the parts in turn, and paired_over_forward is the median over the repetitions of the ratio of a part to the forward solve of the same repetition. ",
-                    "other_load_processors is the largest number of processors that the rest of the machine kept busy during a timed call of the part.")
+            println(io, "# One process with one thread; $(provenance(threads=false)), $(Sys.KERNEL). The split sweep equals ",
+                    "checkpointed_gradient to $(round(out.difference; sigdigits=2)).")
+            println(io, "# instructions are those of one call of the part (instruction_count.jl); instructions_over_forward divides them by the forward solve.")
             println(io, SPLIT_HEADER)
             for k in out.order
-                t = out.seconds[k]
-                println(io, join((scale, k, out.nx, out.ny, out.nt, out.parameters, length(t), minimum(t), median(t),
-                                  minimum(t) / fastest, median(t) / middle, round(out.load[k]; digits=2),
-                                  median(t ./ out.seconds[:forward])), ','))
+                println(io, join((scale, k, out.nx, out.ny, out.nt, out.parameters, out.instructions[k],
+                                  out.instructions[k] / forward), ','))
             end
         end
     end
@@ -174,8 +160,8 @@ end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     if !isempty(ARGS) && first(ARGS) == "--worker"
-        split_worker(ARGS[2], parse(Int, ARGS[3]), ARGS[4])
+        split_worker(ARGS[2], ARGS[3])
     else
-        split_report(get(ARGS, 1, "primary"), get(ARGS, 2, "split_primary.csv"), parse(Int, get(ARGS, 3, "7")))
+        split_report(get(ARGS, 1, "primary"), get(ARGS, 2, "split_primary.csv"))
     end
 end

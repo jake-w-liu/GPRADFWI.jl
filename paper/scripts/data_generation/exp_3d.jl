@@ -24,21 +24,19 @@ function main(mode, iterations, lambda)
     else
         error("choose ad, adjoint or cuda")
     end
-    trace = NamedTuple[]
-    record(state) = push!(trace, (; iteration=state.iteration, seconds=time() - started[]))
-    started = Ref(time())
-    seconds = @elapsed r = run_fwi3d(s.grid, s.host, s.sources, s.receivers, waves, observed, s.window;
-        param_type=:eps_inf, max_iter=iterations, lambda, callback=record, verbose=false, options...)
+    r = run_fwi3d(s.grid, s.host, s.sources, s.receivers, waves, observed, s.window;
+        param_type=:eps_inf, max_iter=iterations, lambda, verbose=false, options...)
     est, truth, host = r.eps_inf_est, s.truth.eps_inf, s.host.eps_inf
     label = cylinder_label(mode, lambda, iterations)
+    # The code of the run; a run on the GPU also names the GPU.
+    note = mode == "cuda" ? provenance() * "; GPU " * Main.CUDA.name(Main.CUDA.device()) : provenance()
     row = (; gradient=mode, nx=N[1], ny=N[2], nz=N[3], spacing_m=H, dt_s=s.grid.dt, steps=NT, centre_frequency_hz=FC,
              shots=ns, traces_per_shot=length(s.receivers), parameters=count(s.window), target_voxels=count(s.target),
-             lambda, iterations=r.n_iter, data_initial=first(r.loss_data_history), data_final=last(r.loss_data_history),
+             lambda, iterations=r.n_iter, iteration_cap=iterations, data_initial=first(r.loss_data_history), data_final=last(r.loss_data_history),
              data_reduction_pct=reduction_pct(r.loss_data_history), penalty_final=last(r.loss_reg_eps_history),
-             recovery(est, truth, host, s.window)..., wall_seconds=seconds)
-    write_rows(joinpath(DATA, "$(label)_summary.csv"), [row]; comment=provenance())
-    write_rows(joinpath(DATA, "$(label)_history.csv"),
-        [(; h..., seconds=k == 1 ? 0.0 : trace[k].seconds) for (k, h) in enumerate(history_rows(r))]; comment=provenance())
+             recovery(est, truth, host, s.window)...)
+    write_rows(joinpath(DATA, "$(label)_summary.csv"), [row]; comment=note)
+    write_rows(joinpath(DATA, "$(label)_history.csv"), history_rows(r); comment=note)
     write_rows(joinpath(DATA, "$(label)_model.csv"),
         [(; i=I[1], j=I[2], k=I[3], x_m=(I[1] - 0.5) * H, y_m=(I[2] - 0.5) * H, depth_m=(I[3] - SURFACE + 0.5) * H,
             eps_true=truth[I], eps_host=host[I], eps_est=est[I], target=Int(s.target[I]))

@@ -3,14 +3,6 @@ module TestBenchmarkAD3D
 using Test
 include(joinpath(@__DIR__, "..", "examples", "benchmark_ad3d.jl"))
 
-@testset "The 3D benchmark needs a positive number of repetitions" begin
-    for invalid in ("0", "-1", "bad")
-        @test_throws ArgumentError ad3d_repetitions(invalid)
-    end
-    @test ad3d_repetitions("1") == 1
-    @test ad3d_repetitions("5") == 5
-end
-
 @testset "The 3D trial records the block length actually used" begin
     nt = AD3D_SCALES.small[2]
     @test ad3d_lengths(nt, 128, nothing) == (nt, nothing)
@@ -20,58 +12,28 @@ end
     @test ad3d_lengths(560, 103, nothing) == (103, nothing)
 end
 
-@testset "The 3D CSV defines the simultaneous-worker statistics" begin
+@testset "The 3D CSV names its code, its measures and its columns" begin
     # An empty set of scales emits just the comments and column names.
     io = IOBuffer()
     compare_ad3d(io, ())
     lines = split(chomp(String(take!(io))), '\n')
     @test length(lines) == 5
     @test lines[5] == AD3D_HEADER
-    @test occursin(r"one shot per worker"i, lines[1])
-    @test occursin(r"_xK.*references.*ratios.*NaN", lines[2])
-    @test occursin(r"_xK.*median.*worker maxima.*minus \(K - 1\)", lines[3])
-    @test occursin(r"_xK.*medians.*first worker", lines[4])
-end
-
-@testset "The 3D benchmark checks processor assignments before opening the CSV" begin
-    withenv("GPR_BENCH_CPU" => nothing, "GPR_BENCH_CPUS" => nothing) do
-        args = ["out.csv", "cylinder_together"]
-        expected = ("out.csv", (:cylinder_together,))
-        @test ad3d_arguments(args) == expected
-        @test !haskey(processor_environment(5; together=true), "GPR_BENCH_CPU")
-        withenv("GPR_BENCH_CPUS" => "19,18,9,8,7", "GPR_BENCH_MAX_OTHER_LOAD" => "0.5") do
-            @test ad3d_arguments(args) == expected
-            workers = [processor_environment(i; together=true) for i in 1:5]
-            @test [w["GPR_BENCH_CPU"] for w in workers] == ["19","18","9","8","7"]
-            @test all(w -> !haskey(w, "GPR_BENCH_MAX_OTHER_LOAD"), workers)
-        end
-        withenv("GPR_BENCH_CPUS" => "19") do
-            @test ad3d_arguments(["cylinder"]) == (nothing, (:cylinder,))
-            @test_throws ArgumentError ad3d_arguments(args)
-            @test_throws ArgumentError ad3d_arguments(["out.csv"])
-        end
-        withenv("GPR_BENCH_CPU" => "19") do
-            @test_throws ArgumentError ad3d_arguments(args)
-        end
-        for ids in ("19,18,9,8,19","19,18,9,8,019",",,,,","1,,2,3,4,5","1,2,3,4,-1","1,2,3,4,X")
-            withenv("GPR_BENCH_CPUS" => ids) do
-                @test_throws ArgumentError ad3d_arguments(args)
-                @test_throws ArgumentError processor_environment(5; together=true)
-            end
-        end
-    end
+    @test endswith(AD3D_HEADER, ",held_bytes,allocated_bytes")
+    @test occursin(r"^# One shot per row, counted in a fresh process with one thread; Julia [0-9.]+, Enzyme [0-9.]+ \(fast-math off\), GPRADFWI", lines[1])
+    @test occursin(r"^# instructions are those of one call.*second fresh process \(memory_count\.jl\)\.$", lines[2])
+    @test occursin(r"^# state_bytes is one field state.*record_bytes the record of one reverse-mode block\.$", lines[3])
+    @test lines[4] == "# The gradient columns give the relative difference from the hand-derived adjoint."
 end
 
 @testset "3D scale names cannot overwrite a file" begin
-    withenv("GPR_BENCH_CPU" => nothing, "GPR_BENCH_CPUS" => nothing) do
-        @test ad3d_arguments(String[]) == (nothing, keys(AD3D_METHODS))
-        @test ad3d_arguments(["cylinder"]) == (nothing, (:cylinder,))
-        @test ad3d_arguments(["small", "extruded"]) == (nothing, (:small, :extruded))
-        @test ad3d_arguments(["out.csv", "cylinder"]) == ("out.csv", (:cylinder,))
-        @test ad3d_arguments(["out.csv"]) == ("out.csv", keys(AD3D_METHODS))
-        @test_throws ArgumentError ad3d_arguments(["out.csv", "unknown"])
-        @test_throws ArgumentError ad3d_arguments(["cylinder", "unknown"])
-    end
+    @test ad3d_arguments(String[]) == (nothing, keys(AD3D_METHODS))
+    @test ad3d_arguments(["cylinder"]) == (nothing, (:cylinder,))
+    @test ad3d_arguments(["small", "extruded"]) == (nothing, (:small, :extruded))
+    @test ad3d_arguments(["out.csv", "cylinder"]) == ("out.csv", (:cylinder,))
+    @test ad3d_arguments(["out.csv"]) == ("out.csv", keys(AD3D_METHODS))
+    @test_throws ArgumentError ad3d_arguments(["out.csv", "unknown"])
+    @test_throws ArgumentError ad3d_arguments(["cylinder", "unknown"])
 end
 
 

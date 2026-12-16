@@ -38,7 +38,7 @@ rows = map((("wrong_host", initial), ("estimated_host", calibrated))) do (label,
     m = host_maps(x)
     held = compute_misfit(run_forward!(ctx.configs[holdout], m..., ctx.src_waveforms[holdout]),
                           ctx.obs_datas_clean[holdout])
-    seconds = @elapsed fit = run_fwi_multisource(ctx.configs, ctx.obs_datas_clean, ctx.src_waveforms,
+    fit = run_fwi_multisource(ctx.configs, ctx.obs_datas_clean, ctx.src_waveforms,
         m..., ctx.param_mask; gradient_backend=:checkpointed, lambda=1.0, max_iter=MAX_ITER, verbose=false)
     write_rows(joinpath(DATA, "background_$(label)_history.csv"), history_rows(fit); comment=provenance())
     write_rows(joinpath(DATA, "background_$(label)_maps.csv"),
@@ -52,8 +52,7 @@ rows = map((("wrong_host", initial), ("estimated_host", calibrated))) do (label,
        iterations=fit.n_iter, data_initial=first(fit.loss_data_history),
        data_final=last(fit.loss_data_history), data_reduction_pct=reduction_pct(fit.loss_data_history),
        recovery(fit.eps_inf_est, ctx.eps_inf_true, true_host[1], ctx.param_mask)...,
-       ring_contrast_recovery_pct=100 * contrast(fit.eps_inf_est) / contrast(ctx.eps_inf_true),
-       wall_seconds=seconds)
+       ring_contrast_recovery_pct=100 * contrast(fit.eps_inf_est) / contrast(ctx.eps_inf_true))
 end
 write_rows(joinpath(DATA, "background_summary.csv"), collect(rows);
            comment=provenance() * "; true host (4, 6, $(cell_depth(ctx, ctx.layer2_top)) m, 1, 1, 1)")

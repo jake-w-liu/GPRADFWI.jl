@@ -3,18 +3,7 @@ module TestBenchmarkGradients
 using Test
 include(joinpath(@__DIR__, "..", "examples", "benchmark_gradients.jl"))
 
-@testset "Survey memory records use one baseline" begin
-    if Threads.nthreads(:interactive) > 0 && Threads.nthreads(:default) > 0
-        for (pages, expected) in (((120, 125, 175), 175), ((120, 110, 105), 120))
-            reads = Threads.Atomic{Int}(0)
-            rss() = 4096 * pages[min(3, 1 + Threads.atomic_add!(reads, 1))]
-            @test sample_memory(() -> 42; read_rss=rss) == (42, 120*4096, expected*4096)
-        end
-    end
-end
-
-# Also run this file with --project pointing at the previous checkout.
-@testset "Matched forward under the active checkout" begin
+@testset "Matched forward misfit" begin
     ctx = compilation_context()
     init = copy(ctx.e)
     init[ctx.mask] .= ctx.x .+ 0.125
@@ -24,40 +13,26 @@ end
     @test survey_evaluation(:forward, ctx, init[ctx.mask], 6).value ≈ expected
 end
 
-# Exercise the worker on its small survey without requiring a sampler thread.
+# The worker on the small survey of the compilation context.
 benchmark_context(::Val{:tiny}) = compilation_context()
-sample_memory(f::Function) = (f(), 0, 0)
-const waits = Int[]
-const busy = [4.0, 2.0, 1.0]
-wait_for_quiet(::Float64; window=5.0, windows=3) = push!(waits, windows)
-busy_processors(::NamedTuple, ::NamedTuple) = popfirst!(busy)
 
-function worker_rows(limit, block_size=6)
-    withenv("GPR_BENCH_MAX_OTHER_LOAD" => limit, "GPR_BENCH_CPU" => nothing) do
-        mktempdir() do dir
-            path = joinpath(dir, "survey")
-            benchmark_worker(:forward, Val(:tiny), 2, block_size, path)
-            deserialize(path).rows
+@testset "The survey worker repeats each gradient bit for bit" begin
+    ctx = compilation_context()
+    out = mktempdir() do dir
+        map((:hand, :checkpoint)) do method
+            path = joinpath(dir, String(method))
+            benchmark_worker(method, Val(:tiny), 6, path)
+            deserialize(path)
         end
     end
-end
-
-@testset "Optional load limit for survey timings" begin
-    @test length(worker_rows(nothing, nothing)) == 2
-    for limit in (nothing, "")
-        rows = worker_rows(limit)
-        @test getproperty.(rows, :replicate) == [1, 2]
-        @test keys(first(rows)) == (:replicate, :warm_seconds, :gc_seconds, :compilation_seconds, :allocated_bytes)
-        @test isempty(waits) && length(busy) == 3
-    end
-    # Even after subtracting one worker, only the first attempt exceeds two.
-    rows = worker_rows("2")
-    @test waits == [3, 3, 1]
-    @test isempty(busy)
-    @test getproperty.(rows, :replicate) == [1, 2]
-    @test 1 <= rows[1].other_load_processors <= 2
-    @test 0 <= rows[2].other_load_processors <= 1
-    @test_throws ArgumentError worker_rows("NaN")
+    hand, ad = out
+    @test hand.metadata.parameters == ad.metadata.parameters == length(ctx.x)
+    @test hand.metadata.shots == length(ctx.configs)
+    @test hand.observations_sha256 == ad.observations_sha256 == observation_hash(ctx.obs)
+    @test norm(ad.result.gradient - hand.result.gradient) <= 1e-10 * norm(hand.result.gradient)
+    @test ad.result.value ≈ hand.result.value rtol=1e-12
+    @test isnothing(hand.fd) && isnothing(ad.fd)
+    @test_throws ArgumentError survey_evaluation(:unknown, ctx, ctx.x, 6)
 end
 
 end

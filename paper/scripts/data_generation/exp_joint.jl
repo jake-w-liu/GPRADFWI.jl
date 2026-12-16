@@ -59,7 +59,7 @@ end
 trace = NamedTuple[]
 include("joint_record.jl")
 record = joint_recorder(trace, ctx.param_mask, target, eps_start, host[1], host[4], fixed_eps)
-seconds = @elapsed r = run_fwi_multisource(ctx.configs, ctx.obs_datas_clean, ctx.src_waveforms,
+r = run_fwi_multisource(ctx.configs, ctx.obs_datas_clean, ctx.src_waveforms,
     eps_start, poles..., host[4], ctx.param_mask; max_iter=iterations, param_type,
     gradient_backend=:checkpointed, lambda=1.0, lambda_sigma=c.lambda_sigma, eps_scale=1.0,
     sigma_scale=c.sigma_scale, verbose=false, callback=record)
@@ -71,8 +71,7 @@ row = (; case, assumed_poles=c.poles, sigma_scale=c.sigma_scale, lambda_sigma=c.
          true_eps_contrast=contrast(ctx.eps_inf_true, host[1]),
          est_eps_contrast=contrast(r.eps_inf_est, host[1]),
          eps_rmse=sqrt(mean(abs2, (r.eps_inf_est .- ctx.eps_inf_true)[ctx.param_mask])),
-         sigma_rmse=sqrt(mean(abs2, (r.sigma_est .- ctx.sigma_true)[ctx.param_mask])),
-         wall_seconds=seconds)
+         sigma_rmse=sqrt(mean(abs2, (r.sigma_est .- ctx.sigma_true)[ctx.param_mask])))
 note = fixed === :image ? "; eps_inf fixed at the image of joint_$(c.image)" : ""
 write_rows(joinpath(DATA, "joint_runs", "joint_$(label).csv"), [row];
            comment=provenance() * "; sigma_scale and the conductivity columns (sigma) in S/m" * note)

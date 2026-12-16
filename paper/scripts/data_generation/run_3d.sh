@@ -11,7 +11,8 @@
 #        updates with active Debye poles. Keep one default thread.
 set -euo pipefail
 source "$(dirname "$0")/run_all.sh"
-lock_output 3d
+# GPR_3D_LOCK lets launches of different run groups share an output folder.
+lock_output "3d${GPR_3D_LOCK:+-$GPR_3D_LOCK}"
 # The manifest in each checkout's GPU environment points to that checkout.
 default_gpu="$here/gpu"
 [ -z "${GPR_PACKAGE:-}" ] || default_gpu="$pkg/paper/scripts/data_generation/gpu"

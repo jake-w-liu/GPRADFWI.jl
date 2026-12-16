@@ -9,12 +9,14 @@
 # package does. Stores per interior cell and step, counted in the loop bodies below: forward 3
 # (hx, hy, ez); scatter 11 (5 in the reversed E update, 1 in its shifted loop, 3 and 2 in the
 # reversed Hy and Hx updates); gather 5 (hyb, hxb, and eb three times).
-# One process with one computing thread (bound as in peak_memory.jl); every timed run records the
-# processors that the rest of the machine kept busy, and the table gives the fastest and the
-# median of the repetitions, which run in turn.
+# One process with one thread counts the instructions that each form executes over all steps
+# (instruction_count.jl); each step is a marked part, so that two steps are single-stepped and
+# the others add their count.
+#   julia --project=. examples/benchmark_scatter.jl output.csv
 using GPRADFWI, LinearAlgebra, Random, Statistics
-include(joinpath(@__DIR__, "peak_memory.jl"))
 include(joinpath(@__DIR__, "provenance.jl"))
+include(joinpath(@__DIR__, "instruction_count.jl"))
+using .InstructionCount
 const NX, NY, NT = 200, 170, 1028
 const STORES = (forward=3, scatter=11, gather=5)
 
@@ -104,10 +106,17 @@ function reverse_gather!(eb, hxb, hyb, ca, cb, db)
     end
 end
 
-run_steps(f!, a...) = (for _ in 1:NT; f!(a...); end)
+# One kind of part for each form, so that the count of one form is never added to another.
+function run_steps(kind, f!, a...)
+    for _ in 1:NT
+        GPRADFWI._count_point(kind, 1, 0)
+        f!(a...)
+        GPRADFWI._count_point(kind, 1, 1)
+    end
+end
 
-function scatter_report(path, reps)
-    processor = bind_processor()
+function scatter_report(path)
+    load_counter(; hook=GPRADFWI._COUNT_POINT, point=GPRADFWI._count_point)
     rng = Xoshiro(3)
     ca, cb, db = 0.9 .+ 0.1 .* rand(rng, NX, NY), 0.3 .* rand(rng, NX, NY), 0.25
     fields() = (randn(rng, NX, NY), randn(rng, NX, NY), randn(rng, NX, NY))
@@ -126,39 +135,22 @@ function scatter_report(path, reps)
     transpose = abs(lhs - rhs) / abs(lhs)
     transpose < 1e-14 || error("the scatter reverse is not the transpose of the step ($transpose)")
     ez, hx, hy = fields(); eb, hxb, hyb = fields()
-    runs = (forward = () -> run_steps(forward!, ez, hx, hy, ca, cb, db),
-            scatter = () -> run_steps(reverse_scatter!, eb, hxb, hyb, ca, cb, db, g),
-            gather = () -> run_steps(reverse_gather!, eb, hxb, hyb, ca, cb, db))
-    reset() = foreach(a -> fill!(a, 0.0), (ez, hx, hy, eb, hxb, hyb))
-    for _ in 1:2, f in runs
-        f()
-    end
-    seconds = Dict(k => Float64[] for k in keys(runs))
-    load = Dict(k => 0.0 for k in keys(runs))
-    for _ in 1:reps, k in keys(runs)
-        reset()
-        run, other = timed_quietly(runs[k])
-        push!(seconds[k], run.time)
-        load[k] = max(load[k], other)
-    end
-    fastest, middle = minimum(seconds[:forward]), median(seconds[:forward])
-    bound = isnothing(processor) ? "" : " bound to logical processor $processor"
+    runs = (forward = () -> run_steps(31, forward!, ez, hx, hy, ca, cb, db),
+            scatter = () -> run_steps(32, reverse_scatter!, eb, hxb, hyb, ca, cb, db, g),
+            gather = () -> run_steps(33, reverse_gather!, eb, hxb, hyb, ca, cb, db))
+    instructions = Dict(k => counted(runs[k]).instructions for k in keys(runs))
     open(path, "w") do io
-        println(io, "# One process with one computing thread$bound; $(provenance(threads=false)), $(Sys.KERNEL). ",
+        println(io, "# One process with one thread; $(provenance(threads=false)), $(Sys.KERNEL). ",
                 "The two reverse forms agree to $(round(same; sigdigits=2)); the scatter is the transpose of the step to $(round(transpose; sigdigits=2)).")
-        println(io, "# Ratios refer to the forward step (fastest against fastest, median against median); every repetition times the three forms in turn, ",
-                "and paired_over_forward is the median over the repetitions of the ratio to the forward step of the same repetition. other_load_processors is the ",
-                "largest number of processors that the rest of the machine kept busy during a timed run.")
-        println(io, "form,nx,ny,nt,stores_per_cell,repetitions,minimum_seconds,median_seconds,minimum_over_forward,median_over_forward,other_load_processors,paired_over_forward")
+        println(io, "# instructions are those of all steps of a form (instruction_count.jl); instructions_over_forward divides them by the forward step.")
+        println(io, "form,nx,ny,nt,stores_per_cell,instructions,instructions_over_forward")
         for k in keys(runs)
-            t = seconds[k]
-            println(io, join((k, NX, NY, NT, STORES[k], length(t), minimum(t), median(t), minimum(t) / fastest,
-                              median(t) / middle, round(load[k]; digits=2), median(t ./ seconds[:forward])), ','))
+            println(io, join((k, NX, NY, NT, STORES[k], instructions[k], instructions[k] / instructions[:forward]), ','))
         end
     end
     return path
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    scatter_report(get(ARGS, 1, "scatter_primary.csv"), parse(Int, get(ARGS, 2, "9")))
+    scatter_report(get(ARGS, 1, "scatter_primary.csv"))
 end

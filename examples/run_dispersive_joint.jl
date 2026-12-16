@@ -12,7 +12,7 @@ module Primary
 include("full_domain_problem.jl")
 end
 module Reduced
-include("revision_reduced_common.jl")
+include("reduced_problem.jl")
 end
 
 function scene(name)
@@ -126,7 +126,7 @@ function experiment(out;name="primary",selection="all",backend=nothing,batch_siz
     ctx,bg,truth=scene(name)
     ref=first(ctx.configs)
     xs=[c.source.ix for c in ctx.configs]
-    # The historical primary rectangle incorporates prior knowledge of the
+    # The primary rectangle incorporates prior knowledge of the
     # target neighborhood. The aperture case uses the same data and broader support.
     mask=name=="primary_aperture" ? aperture_mask(ref,xs,bg) : ctx.param_mask
     tmask=truth[1] .!= bg[1]
@@ -149,7 +149,7 @@ function experiment(out;name="primary",selection="all",backend=nothing,batch_siz
            eligible_cells=count(mask),backend=isnothing(backend) ? "native" : string(nameof(typeof(backend))),
            batch_size,julia=string(VERSION)) for (d,survey) in (("train",train),("heldout",validation))
                                                     for (k,c) in enumerate(survey.configs)])
-    function score(case,m,obs,snr,result,time,fitted_bands)
+    function score(case,m,obs,snr,result,fitted_bands)
         pred=forward(train,m)
         heldout=forward(validation,m)
         smooth=!isnothing(result)
@@ -159,7 +159,7 @@ function experiment(out;name="primary",selection="all",backend=nothing,batch_siz
         end
         iou=smooth ? count(result.support .& tmask)/count(result.support .| tmask) : missing
         row=(;scene=name,case,train_snr_db=snr,train_sources=length(xs),heldout_sources=length(held),
-             eligible_cells=count(mask),true_target_cells=count(tmask),fit_seconds=time,
+             eligible_cells=count(mask),true_target_cells=count(tmask),
              fitting_backend=isnothing(backend) ? "native" : string(nameof(typeof(backend))),
              fitting_precision=string(GPRADFWI._field_precision(backend)),scoring_precision="Float64",
              fitted_frequencies_hz=join(round.(Int,freq[fitted_bands]),'+'),
@@ -230,9 +230,9 @@ function experiment(out;name="primary",selection="all",backend=nothing,batch_siz
         for (case,poles,scale) in (("cellwise_unscaled",host_poles,1.),
                                     ("cellwise_scaled",host_poles,physical_scale),
                                     ("cellwise_oracle_poles",(truth[2],truth[3]),physical_scale))
-            time=@elapsed r=cellwise(clean,:both,poles,scale)
+            r=cellwise(clean,:both,poles,scale)
             cell_history(case,r)
-            score(case,(r.eps_inf_est,poles...,r.sigma_est),clean,Inf,nothing,time,2:2)
+            score(case,(r.eps_inf_est,poles...,r.sigma_est),clean,Inf,nothing,2:2)
         end
     end
     choices = selection == "all" ? ("support","clean","noise") : (selection,)
@@ -242,7 +242,7 @@ function experiment(out;name="primary",selection="all",backend=nothing,batch_siz
         obs = isinf(snr) ? clean : noise_data(clean,train_host,Xoshiro(240091),snr)
         w=weights(obs,train_host,train.bands)
         # Seed only from nominal-band shot data of the case being fitted.
-        seedtime=@elapsed image=cellwise(obs,:eps_inf,host_poles,physical_scale).eps_inf_est
+        image=cellwise(obs,:eps_inf,host_poles,physical_scale).eps_inf_est
         csv(joinpath(out,"$(name)_$(choice)_initial_image.csv"),
             [(;x=I[1],y=I[2],eps_initial=image[I],eps_host=bg[1][I]) for I in findall(mask)])
         allshot=eachindex(obs)
@@ -251,13 +251,13 @@ function experiment(out;name="primary",selection="all",backend=nothing,batch_siz
                                     ("oracle_geometry_nominal",true,tmask,nominal)) :
                                   ((choice=="clean" ? "four_material" : "four_material_noise",true,nothing,allshot),)
         for (case,fit_poles,fixed_support,fitted) in cases
-            println("Fitting $name $case from a $seedtime s cellwise image")
+            println("Fitting $name $case from a cellwise image")
             flush(stdout)
-            time=@elapsed result=GPRADFWI.fit_dispersive_inclusion(train.configs[fitted],obs[fitted],train.waves[fitted],bg...,mask,image;
+            result=GPRADFWI.fit_dispersive_inclusion(train.configs[fitted],obs[fitted],train.waves[fitted],bg...,mask,image;
                                               shot_weights=w[fitted],fit_poles,fixed_support,backend,batch_size,
                                               sigma_profile=(median(bg[4][mask]),))
             m=(result.eps_inf_est,result.deps_est,result.tau_est,result.sigma_est)
-            score(case,m,obs,snr,result,time+seedtime,fitted==nominal ? (2:2) : eachindex(freq))
+            score(case,m,obs,snr,result,fitted==nominal ? (2:2) : eachindex(freq))
         end
     end
 end

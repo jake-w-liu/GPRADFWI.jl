@@ -739,93 +739,42 @@ end
     return r[1],r[2],intersect(r[3],planes)
 end
 
-# Lower a rectangular `for` nest over unit ranges to do-while loops. The
-# bounds are read and tested once before the nest, each level leaves on
-# equality with its last index, and no level may be unrolled. Trip counts
-# stay known, so the primal loops vectorize as the `for` nest does. With
-# Enzyme 0.13.129 the reverse pass over this form is faster than over the
-# `for` nest and makes far fewer collector allocations. The 2D region loops
-# keep `for` nests: there this lowering slowed the checkpointed gradient.
-# The visited indices, their order and the arithmetic are unchanged. The body
-# cannot contain `break` or `continue`.
-macro _counted(loop)
-    Meta.isexpr(loop,:for) || throw(ArgumentError("@_counted expects a for loop"))
-    specs = Meta.isexpr(loop.args[1],:block) ? loop.args[1].args : Any[loop.args[1]]
-    _has_jump(loop.args[2]) && throw(ArgumentError("@_counted bodies cannot break or continue"))
-    bounds,nonempty,nest = Expr(:block),true,loop.args[2]
-    for spec in reverse(specs)
-        index,range = spec.args
-        lo,hi = gensym(:lo),gensym(:hi)
-        push!(bounds.args,:(($lo,$hi) = (first($range::AbstractUnitRange{Int}),last($range))))
-        nonempty = :($lo <= $hi && $nonempty)
-        nest = quote
-            $index = $lo
-            while true
-                $nest
-                $index == $hi && break
-                $index += 1
-                $(Expr(:loopinfo,(Symbol("llvm.loop.unroll.disable"),)))
-            end
-        end
-    end
-    return esc(Expr(:block,bounds,:($nonempty && $nest),nothing))
-end
-_has_jump(ex) = ex isa Expr && (ex.head in (:break,:continue) || any(_has_jump,ex.args))
-
-# `@_counted` with a block of statements at the start of every level but the
-# innermost: `@_counted_lines (kblock, jblock) for k in rk, j in rj, i in ri ... end`.
-# A block runs once per value of its index, before the levels inside it. The
-# bounds are still read and tested once before the whole nest.
-macro _counted_lines(levels, loop)
-    return _counted_lines_expr(levels, loop, false)
-end
-# `@_counted_lines ivdep (blocks) for ... end` also marks the innermost level as
-# free of dependences between iterations, so that its short lines vectorize.
-# Use it only where no iteration writes what another reads, and never in code
-# that Enzyme differentiates: the reverse of a difference writes to neighbours.
-macro _counted_lines(mode, levels, loop)
-    mode in (:plain,:ivdep) || throw(ArgumentError("@_counted_lines mode must be plain or ivdep"))
-    plain = _counted_lines_expr(levels, loop, false)
-    mode === :plain && return plain
-    # Also protect direct calls to a fast tile, independently of the caller.
-    fast = _counted_lines_expr(levels, loop, true)
-    return quote
-        if Enzyme.within_autodiff()
-            $plain
-        else
-            $fast
-        end
-    end
-end
-function _counted_lines_expr(levels, loop, ivdep::Bool)
-    Meta.isexpr(loop,:for) || throw(ArgumentError("@_counted_lines expects a for loop"))
+# A rectangular `for` nest over unit ranges with a block of statements at the start of every level
+# but the innermost: `@_tile_loops mode (kblock, jblock) for k in rk, j in rj, i in ri ... end`.
+# A block runs once per value of its index, before the levels inside it, so that the CPML values
+# of a line are looked up once per line. Mode `plain` keeps plain `for` loops. Mode `ivdep` makes
+# the innermost level `@simd ivdep`, so that the short lines of the CPML strips vectorize; use it
+# only where no iteration writes what another reads, and never in code that Enzyme differentiates:
+# the reverse of a difference writes to neighbours. The body cannot contain `break` or `continue`.
+macro _tile_loops(mode, levels, loop)
+    mode in (:plain,:ivdep) || throw(ArgumentError("@_tile_loops mode must be plain or ivdep"))
+    Meta.isexpr(loop,:for) || throw(ArgumentError("@_tile_loops expects a for loop"))
     specs = Meta.isexpr(loop.args[1],:block) ? loop.args[1].args : Any[loop.args[1]]
     pre = Meta.isexpr(levels,:tuple) ? levels.args : Any[levels]
     length(pre) == length(specs)-1 || throw(ArgumentError("one block per outer level is required"))
-    (_has_jump(loop.args[2]) || any(_has_jump,pre)) && throw(ArgumentError("@_counted_lines bodies cannot break or continue"))
-    bounds,nonempty,nest = Expr(:block),true,loop.args[2]
-    for level in length(specs):-1:1
-        index,range = specs[level].args
-        lo,hi = gensym(:lo),gensym(:hi)
-        push!(bounds.args,:(($lo,$hi) = (first($range::AbstractUnitRange{Int}),last($range))))
-        nonempty = :($lo <= $hi && $nonempty)
-        head = level < length(specs) ? pre[level] : nothing
-        info = ivdep && level == length(specs) ?
-            Expr(:loopinfo,Symbol("julia.simdloop"),Symbol("julia.ivdep"),(Symbol("llvm.loop.unroll.disable"),)) :
-            Expr(:loopinfo,(Symbol("llvm.loop.unroll.disable"),))
-        nest = quote
-            $index = $lo
-            while true
-                $head
-                $nest
-                $index == $hi && break
-                $index += 1
-                $info
-            end
+    (_has_jump(loop.args[2]) || any(_has_jump,pre)) && throw(ArgumentError("@_tile_loops bodies cannot break or continue"))
+    function nest(simd::Bool)
+        index,range = specs[end].args
+        inner = Expr(:for,Expr(:(=),index,range),loop.args[2])
+        ex = simd ? Expr(:macrocall,Symbol("@simd"),__source__,:ivdep,inner) : inner
+        for level in length(specs)-1:-1:1
+            index,range = specs[level].args
+            ex = Expr(:for,Expr(:(=),index,range),Expr(:block,pre[level],ex))
         end
+        return ex
     end
-    return esc(Expr(:block,bounds,:($nonempty && $nest),nothing))
+    mode === :plain && return esc(Expr(:block,nest(false),nothing))
+    # Also protect direct calls to a fast tile, independently of the caller.
+    return esc(quote
+        if Enzyme.within_autodiff()
+            $(nest(false))
+        else
+            $(nest(true))
+        end
+        nothing
+    end)
 end
+_has_jump(ex) = ex isa Expr && (ex.head in (:break,:continue) || any(_has_jump,ex.args))
 
 # The `_simd` tiles let the short lines of the CPML strips vectorize. No tile
 # iteration writes what another reads, but Enzyme differentiates the plain tiles
@@ -837,7 +786,7 @@ for (name,mode) in ((:_yee3_htile!,:plain),(:_yee3_htile_simd!,:ivdep))
         # An absent strip gives an empty region. Returning here keeps empty inner
         # loops out of the reverse pass.
         (isempty(ri) || isempty(rj) || isempty(rk)) && return nothing
-        @inbounds @_counted_lines $mode (begin
+        @inbounds @_tile_loops $mode (begin
             lak = A==3 ? _yee3_line(mema,pa,k) : nothing
             lbk = B==3 ? _yee3_line(memb,pb,k) : nothing
         end, begin
@@ -903,7 +852,7 @@ for (name,mode) in ((:_yee3_etile!,:plain),(:_yee3_etile_simd!,:ivdep))
         ca,cb,cp = amp.ca,amp.cb,amp.cp
         c1,c0,c2 = pol.c1,pol.c0,pol.c2
         (isempty(ri) || isempty(rj) || isempty(rk)) && return nothing
-        @inbounds @_counted_lines $mode (begin
+        @inbounds @_tile_loops $mode (begin
             lak = A==3 ? _yee3_line(mema,pa,k) : nothing
             lbk = B==3 ? _yee3_line(memb,pb,k) : nothing
         end, begin
@@ -1142,7 +1091,9 @@ end
 # active PML axes and recorder, all of which are selected during setup.
 function _yee3_record_shot!(ctx,state,source,density,rec)
     for n in eachindex(density)
+        _count_point(_POINT_FORWARD_3D,1,0)
         _yee3_step!(ctx,state,source,density[n],rec,n)
+        _count_point(_POINT_FORWARD_3D,1,1)
     end
     ctx.native === Val(true) || isempty(density) ||
         ctx.gather(state.E,state.H,rec,length(density);ndrange=length(rec.nodes))

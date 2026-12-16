@@ -1,8 +1,9 @@
-# revision_reduced_common.jl
-# Shared reduced-domain setup for revision experiments (uncertainty + multi-seed noise).
+# reduced_problem.jl
+# The reduced multi-source problem (build_reduced_multisource_context), a smaller grid of the
+# layered scene for the loop, gradient and dispersive benchmarks.
 
 (VERSION.major, VERSION.minor) == (1, 13) ||
-    error("reduced-domain revision experiments require Julia 1.13; found Julia $(VERSION)")
+    error("the reduced problem requires Julia 1.13; found Julia $(VERSION)")
 
 using GPRADFWI
 using Printf

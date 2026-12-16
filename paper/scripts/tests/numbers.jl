@@ -38,13 +38,6 @@ end
         @test last(MACROS) == ("numUnavailable" => placeholder("numUnavailable"))
     end
 
-    @testset "Window path difference covers every shared iteration" begin
-        short = convergence("window").t
-        long = convergence("window_1500").t
-        longer = Dict(zip(long.iteration, long.rmse))
-        discrepancy = maximum(abs(r - longer[k]) for (k, r) in zip(short.iteration, short.rmse))
-        @test Dict(MACROS)["numWindowPathDifference"] == power(discrepancy)
-    end
 
     @testset "Published intervals enclose the reported runs" begin
         m = Dict(MACROS)

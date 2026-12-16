@@ -5,6 +5,10 @@
 # Blocks of `block_size` steps, inside segments of `segment_size` steps for a
 # second level of stored states (nothing for one level).
 
+# The parts that a process counting executed instructions recognizes in this sweep
+# (GPRADFWI._count_point; examples/instruction_count.jl).
+const POINT_NATIVE_STEP_3D, POINT_NATIVE_SAVE_3D, POINT_NATIVE_RESTORE_3D, POINT_NATIVE_BLOCK_3D = 21, 22, 23, 24
+
 # The schedule that makes the states held and the record of one block,
 # nt/S + S/B + r*B states, fewest for a record of r states per step:
 # B = cbrt(nt/r^2) and S = sqrt(nt*B). The native step records 2.0 to 2.4
@@ -45,9 +49,16 @@ function native_ad_gradient3d(grid, model, source, receivers, waveform, observat
     G._flush_subnormals() do
         for s in 1:nsegments-1
             for n in (s-1)*per*span+1:s*per*span
+                G._count_point(POINT_NATIVE_STEP_3D, 1, 0)
                 G._yee3_native_step!(state, amp, pol, ctx.profiles, ctx.g, src, current[n])
+                G._count_point(POINT_NATIVE_STEP_3D, 1, 1)
             end
-            per == 1 && s == nsegments - 1 || G._ad3_save!(boundaries, s, state)
+            if !(per == 1 && s == nsegments - 1)
+                slot = G._ad3_slot!(boundaries, s, state)
+                G._count_point(POINT_NATIVE_SAVE_3D, 1, 0)
+                G._copy_arrays!(slot, state)
+                G._count_point(POINT_NATIVE_SAVE_3D, 1, 1)
+            end
         end
     end
     pol_arg = pole_gradients ? Enzyme.Duplicated(pol, pol_bar) : Enzyme.Const(pol)
@@ -58,14 +69,27 @@ function native_ad_gradient3d(grid, model, source, receivers, waveform, observat
         head, tail = (s-1)*per+1, min(s*per, nblocks)
         # Inner level: the state at the start of every block of the segment after its first.
         if head < tail && s < nsegments
-            s == 1 ? G._yee3_initialize!(state, ctx.g, nothing, true) : G._copy_arrays!(state, boundaries[s-1])
+            if s == 1
+                G._yee3_initialize!(state, ctx.g, nothing, true)
+            else
+                G._count_point(POINT_NATIVE_RESTORE_3D, 1, 0)
+                G._copy_arrays!(state, boundaries[s-1])
+                G._count_point(POINT_NATIVE_RESTORE_3D, 1, 1)
+            end
         end
         G._flush_subnormals() do
             for b in head:tail-1
                 for n in (b-1)*span+1:b*span
+                    G._count_point(POINT_NATIVE_STEP_3D, 1, 0)
                     G._yee3_native_step!(state, amp, pol, ctx.profiles, ctx.g, src, current[n])
+                    G._count_point(POINT_NATIVE_STEP_3D, 1, 1)
                 end
-                b < tail - 1 && G._ad3_save!(boundaries, nsegments + b - head, state)
+                if b < tail - 1
+                    slot = G._ad3_slot!(boundaries, nsegments + b - head, state)
+                    G._count_point(POINT_NATIVE_SAVE_3D, 1, 0)
+                    G._copy_arrays!(slot, state)
+                    G._count_point(POINT_NATIVE_SAVE_3D, 1, 1)
+                end
             end
         end
         for b in tail:-1:head
@@ -80,6 +104,7 @@ function native_ad_gradient3d(grid, model, source, receivers, waveform, observat
             else
                 boundaries[s-1]
             end
+            G._count_point(POINT_NATIVE_BLOCK_3D, min(b*span, nt) - (b-1)*span, 0)
             G._flush_subnormals() do
                 Enzyme.autodiff(Enzyme.Reverse, G._ad3_block!, Enzyme.Active,
                     Enzyme.Duplicated(start, state_bar), Enzyme.Duplicated(amp, amp_bar), pol_arg,
@@ -88,6 +113,7 @@ function native_ad_gradient3d(grid, model, source, receivers, waveform, observat
                     Enzyme.Const((b-1)*span+1), Enzyme.Const(min(b*span, nt)),
                     Enzyme.Const(loss_parts), Enzyme.Const(nothing))
             end
+            G._count_point(POINT_NATIVE_BLOCK_3D, min(b*span, nt) - (b-1)*span, 1)
             ordinary += loss_parts[1]
             tiny += loss_parts[2]
         end

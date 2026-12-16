@@ -15,12 +15,14 @@ set -eu
 [[ -f "$5" && "$4" == --project=* && -d "${4#--project=}" ]]
 case "$5" in
     */exp_3d.jl) [[ "$3" == --threads=1,5 ]] ;;
+    # Counting processes have one default thread and no interactive one.
+    */exp_window_cost.jl) [[ "$3" == --threads=1,0 ]] ;;
     *) [[ "$3" == --threads=1,1 ]] ;;
 esac
 case "$5" in
     */exp_window_cost.jl)
         [[ ! -e "output/logs/bench_window.exit" ]] || exit 19
-        [[ "${GPR_BENCH_CPU:-}" == 10 && "$GPR_BENCH_REPS" == 21 ]]
+        [[ "${GPR_COUNT_JOBS:-}" == 4 ]]
         echo window >"$GPR_DATA/bench/window_cost_primary.csv" ;;
     */exp_joint.jl)
         [[ "$6" == true_model_sigma ]]
@@ -41,8 +43,8 @@ case "$5" in
 esac
 SH
 chmod +x bin/julia
-unset GPR_BENCH_CPU GPR_MAX_ITER GPR_SMOKE
-export GPR_BENCH_CPUS=10,11 GPR_PACKAGE=frozen GPR_DATA=output
+unset GPR_COUNT_JOBS GPR_MAX_ITER GPR_SMOKE
+export GPR_PACKAGE=frozen GPR_DATA=output
 failed=0
 mkdir -p output/logs
 for name in bench_window exp3d_ad_lambda0.001_50; do

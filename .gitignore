@@ -2,3 +2,7 @@ docs/build/
 __pycache__/
 .DS_Store
 examples/output/
+# Builds of the counters in examples/icount
+examples/icount/*.dll
+examples/icount/*.so
+examples/icount/*.tmp

@@ -31,7 +31,7 @@ function record(state)
                    regularization=state.loss_reg_eps, gradient_norm=state.grad_norm,
                    score_window(state.params)...))
 end
-seconds = @elapsed r = run_fwi_multisource(
+r = run_fwi_multisource(
     ctx.configs, obs, ctx.src_waveforms, host..., mask;
     max_iter=iterations, param_type=:eps_inf, gradient_backend=GRADIENT, lambda,
     verbose=false, callback=record)
@@ -40,7 +40,7 @@ seconds = @elapsed r = run_fwi_multisource(
 label = convergence_label(scene, lambda, iterations)
 write_rows(joinpath(DATA, "$(label)_convergence.csv"), rows;
            comment=provenance() * "; gradient=$(GRADIENT); lambda=$(lambda); parameters=$(count(mask)); " *
-                   "iterations completed=$(r.n_iter); seconds=$(seconds)")
+                   "iterations completed=$(r.n_iter)")
 i_lo, i_hi = extrema(I -> I[1], findall(mask))
 j_lo, j_hi = extrema(I -> I[2], findall(mask))
 write_rows(joinpath(DATA, "$(label)_convergence_maps.csv"),

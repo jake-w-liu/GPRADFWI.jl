@@ -138,7 +138,7 @@ end
 
 # In 2D a subnormal magnetic field or polarization can drive a normal
 # electric field. Keep the caller's arithmetic for both directions of
-# propagation. Preserve the existing flush mode for a subnormal time step.
+# propagation, and flush subnormal values to zero for a subnormal time step.
 @inline function _field_mode_2d(f::F, dt::Float64, args::Vararg{Any,N}) where {F,N}
     return issubnormal(dt) ? _flush_subnormals(f, args...) : f(args...)
 end

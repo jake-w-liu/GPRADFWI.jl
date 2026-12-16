@@ -6,17 +6,17 @@ host = Primary.build_initial_model(ctx)
 
 function invert(backend)
     reason = Ref{Symbol}()
-    seconds = @elapsed result = run_fwi_multisource(
+    result = run_fwi_multisource(
         ctx.configs, ctx.obs_datas_clean, ctx.src_waveforms, host..., ctx.param_mask;
         max_iter=MAX_ITER, param_type=:eps_inf, gradient_backend=backend, lambda=1.0, verbose=false,
         on_stop=why -> (reason[]=why))
-    return result, seconds, reason[]
+    return result, reason[]
 end
 
 write_geometry(ctx)
-ad, t_ad, ad_stop = invert(:checkpointed)
-hand, t_hand, hand_stop = invert(:adjoint)
-rows = map((("checkpointed_ad", ad, t_ad, ad_stop), ("hand_adjoint", hand, t_hand, hand_stop))) do (name, r, t, reason)
+ad, ad_stop = invert(:checkpointed)
+hand, hand_stop = invert(:adjoint)
+rows = map((("checkpointed_ad", ad, ad_stop), ("hand_adjoint", hand, hand_stop))) do (name, r, reason)
     (; gradient=name, parameters=count(ctx.param_mask), iterations=r.n_iter,
        iteration_cap=MAX_ITER, stop_reason=reason,
        loss_initial=first(r.loss_history), loss_final=last(r.loss_history),
@@ -24,7 +24,7 @@ rows = map((("checkpointed_ad", ad, t_ad, ad_stop), ("hand_adjoint", hand, t_han
        data_initial=first(r.loss_data_history), data_final=last(r.loss_data_history),
        data_reduction_pct=reduction_pct(r.loss_data_history),
        recovery(r.eps_inf_est, ctx.eps_inf_true, host[1], ctx.param_mask)...,
-       wall_seconds=t, max_abs_difference_from_ad=maximum(abs, r.eps_inf_est - ad.eps_inf_est))
+       max_abs_difference_from_ad=maximum(abs, r.eps_inf_est - ad.eps_inf_est))
 end
 write_rows(joinpath(DATA, "primary_summary.csv"), rows; comment=provenance())
 write_rows(joinpath(DATA, "primary_history.csv"), history_rows(ad); comment=provenance() * "; checkpointed AD")

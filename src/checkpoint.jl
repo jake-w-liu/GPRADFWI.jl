@@ -299,14 +299,18 @@ function _checkpoint_blocks(step!, state, material, polarization, profiles, conf
     _field_mode_2d(config.dt) do
         for b in eachindex(checkpoints)
             for n in ((b - 1) * schedule.block_size + 1):(b * schedule.block_size)
+                _count_point(_POINT_NATIVE_STEP_2D, 1, 0)
                 step!(state, material, profiles, config, waveform[n], polarization, layout...)
+                _count_point(_POINT_NATIVE_STEP_2D, 1, 1)
             end
             if b == length(checkpoints)
                 # The last boundary can take ownership of the forward workspace.
                 checkpoints[b] = state
             else
                 checkpoints[b] = _reuse!(scratch, b + 2, state)
+                _count_point(_POINT_NATIVE_COPY_2D, 1, 0)
                 _copy_arrays!(checkpoints[b], state)
+                _count_point(_POINT_NATIVE_COPY_2D, 1, 1)
             end
         end
     end
@@ -326,6 +330,7 @@ function _checkpoint_blocks(step!, state, material, polarization, profiles, conf
         end
         lo = (b - 1) * schedule.block_size + 1
         hi = lo + min(schedule.block_size - 1, config.nt - lo)
+        _count_point(_POINT_NATIVE_BLOCK_2D, hi - lo + 1, 0)
         _field_mode_2d(config.dt) do
             Enzyme.autodiff(
                 Enzyme.Reverse, _wave_block_loss!, Enzyme.Active,
@@ -335,6 +340,7 @@ function _checkpoint_blocks(step!, state, material, polarization, profiles, conf
                 Enzyme.Const(waveform), Enzyme.Const(obs), Enzyme.Const(lo), Enzyme.Const(hi),
                 Enzyme.Const(block_parts), Enzyme.Const(groups))
         end
+        _count_point(_POINT_NATIVE_BLOCK_2D, hi - lo + 1, 1)
         loss_parts = (loss_parts[1] + block_parts[1], loss_parts[2] + block_parts[2])
         if b < schedule.nblocks
             replayed_steps += hi - lo + 1

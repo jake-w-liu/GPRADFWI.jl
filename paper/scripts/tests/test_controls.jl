@@ -25,9 +25,56 @@ function change_column(path, prefix, name, value)
     write(path, join(lines, '\n') * "\n")
 end
 
+"The lines of a CSV table, the column index of a name, and the rows whose columns equal `selector`."
+function selected_rows(path, selector)
+    lines = readlines(path)
+    h = findfirst(l -> !startswith(l, '#') && !isempty(strip(l)), lines)
+    header = split(lines[h], ',')
+    at(name) = only(findall(==(name), header))
+    hits = [k for k in h+1:length(lines) if !isempty(strip(lines[k])) &&
+            all(p -> split(lines[k], ',')[at(first(p))] == last(p), selector)]
+    return lines, at, hits
+end
+
+"The value of `column` in the one row whose columns equal `selector`, or in the `which`-th such row."
+function table_value(path, selector, column; which=nothing)
+    lines, at, hits = selected_rows(path, selector)
+    return parse(Float64, split(lines[isnothing(which) ? only(hits) : hits[which]], ',')[at(column)])
+end
+
+"Set `column` of the one row of a CSV table whose columns equal `selector` (or of the `which`-th such row) to `value` or apply a function to its numeric value."
+function change_row(path, selector, column, value; which=nothing)
+    lines, at, hits = selected_rows(path, selector)
+    isnothing(which) && length(hits) != 1 && error("the selector matches $(length(hits)) rows of $path")
+    k = isnothing(which) ? only(hits) : hits[which]
+    fields = String.(split(lines[k], ','))
+    i = at(column)
+    fields[i] = string(value isa Function ? value(parse(Float64, fields[i])) : value)
+    lines[k] = join(fields, ',')
+    write(path, join(lines, '\n') * "\n")
+end
+
+"""
+The changes that scale the instruction count of a row of a 2D cost table by `factor`, with the two ratios
+that follow from it: the forward count of the row (its count over its ratio) and the count of the hand
+adjoint of the table stay as they are, so that the checks of the counts of the row still pass.
+"""
+function scaled_count(path, selector, factor; which=nothing)
+    old = table_value(path, selector, "instructions"; which)
+    forward = round(old / table_value(path, selector, "instructions_over_forward"; which))
+    hand = table_value(path, ["loops" => "regions", "mode" => "hand"], "instructions")
+    count = round(Int, factor * old)
+    return [("instructions", count), ("instructions_over_forward", count / forward), ("instructions_over_hand", count / hand)]
+end
+function scale_count(path, selector, factor; which=nothing)
+    for (column, value) in scaled_count(path, selector, factor; which)
+        change_row(path, selector, column, value; which)
+    end
+end
+
 @testset "Conductivity and window controls" begin
     mktempdir() do data
-        for dir in ("bench", "joint_runs", "previous")
+        for dir in ("bench", "joint_runs", "validation")
             cp(joinpath(source,dir), joinpath(data,dir))
         end
         for file in ("primary_summary.csv", "primary_history.csv", "primary_maps.csv")
@@ -35,10 +82,7 @@ end
         end
         window = joinpath(data,"bench","window_cost_primary.csv")
         joint = joinpath(data,"joint_runs","joint_true_model_sigma.csv")
-        archive = joinpath(data,"bench","archive","loops_primary_enzyme0.13.129.csv")
         for (file, prefix, column, value, reason) in (
-                (archive,"primary,cell_tests,ad,200,170,1028,2091,5,1028,",
-                 "time_over_own_forward",11,"historical cost"),
                 (joint,"true_model_sigma,","eps_rmse",1,"true permittivity"),
                 (joint,"true_model_sigma,","assumed_poles","host","true permittivity"),
                 (joint,"true_model_sigma,","lambda_sigma",1,"true permittivity"),
@@ -46,14 +90,23 @@ end
                 (window,"whole_subsurface,","grid_share",0.1,"window geometry"),
                 (window,"whole_subsurface,","block_size",17,"window geometry"),
                 (window,"whole_subsurface,","gradient_relative_difference",-1,"two gradients"),
-                (window,"whole_subsurface,","paired_hand_over_forward",0.5,"cost more"),
-                (window,"whole_subsurface,","hand_over_forward_high",0.01,"outside the measured range"),
-                (window,"whole_subsurface,","processor",-1,"processor of its bound thread"))
+                # A cost that no longer follows from the counts of its row, and a count that is no whole number.
+                (window,"whole_subsurface,","hand_over_forward",0.5,"inconsistent counts"),
+                (window,"whole_subsurface,","ad_instructions",1.5,"inconsistent counts"))
             original = read(file)
             change_column(file,prefix,column,value)
             @test_throws reason generate_controls(data)
             write(file,original)
         end
+        # Over the whole subsurface the hand adjoint, with its cost following from its count, costs less
+        # than in the inversion window.
+        whole = ["window" => "whole_subsurface"]
+        forward_count = table_value(window, whole, "forward_instructions")
+        original_window = read(window)
+        change_row(window, whole, "hand_instructions", round(Int, forward_count / 2))
+        change_row(window, whole, "hand_over_forward", round(Int, forward_count / 2) / forward_count)
+        @test_throws "cost more" generate_controls(data)
+        write(window, original_window)
         for file in (window,joint)
             original = read(file,String)
             write(file,replace(original, r"Julia [\d.]+"=>"Julia 1.0.0"))
@@ -61,14 +114,18 @@ end
             write(file,original)
         end
         baseline = generate_controls(data)
-        change_column(window,"whole_subsurface,","other_load_processors",19.99)
         # A wider window can change the upper ratio without changing the range for the inversion windows.
-        change_column(window,"whole_subsurface,","paired_ad_over_forward",8.0)
-        change_column(window,"whole_subsurface,","paired_hand_over_forward",3.2)
+        # Over the whole subsurface the AD gradient then costs 36 forward solves and the hand adjoint four,
+        # a ratio of nine, above that of every other grid.
+        for (gradient, solves) in (("ad", 36), ("hand", 4))
+            count = solves * round(Int, forward_count)
+            change_row(window, whole, "$(gradient)_instructions", count)
+            change_row(window, whole, "$(gradient)_over_forward", count / forward_count)
+        end
         macros = generate_controls(data)
-        @test macros["numLoadHigh"] == "20"
-        @test parse(Float64, macros["numRatioHigh"]) == max(2.5, parse(Float64, baseline["numRatioHigh"]))
+        @test macros["numRatioHigh"] == "9.0"
         @test macros["numAdForwardHigh"] == baseline["numAdForwardHigh"]
+        write(window, original_window)
         ad3d = joinpath(data,"bench","ad3d.csv")
         extruded = joinpath(data, "bench", "ad3d_extruded.csv")
         original, part = read(ad3d), read(extruded)
@@ -91,67 +148,56 @@ end
             name = "inversion3d_cuda_lambda0.001_$(suffix).csv"
             cp(joinpath(source,name),joinpath(data,name))
         end
-        @test parse(Float64, generate_controls(data)["numThreeDPreviousForwardSeconds"]) > 0
-        earlier = joinpath(data,"previous","bench","ad3d_cylinder.csv")
-        original_earlier = read(earlier)
-        for (column, value, reason) in (("own_forward_minimum_seconds", Inf, "3D forward reference"),
-                                        ("paired_over_forward", 1.0, "paired cost"))
-            change_column(earlier,"cylinder,two_level,",column,value)
-            @test_throws reason generate_controls(data)
-            write(earlier, original_earlier)
+        @test parse(Float64, generate_controls(data)["numThreeDNativeOverForward"]) > 0
+        # The forward step as it stands must cost more forward solves than the AD step. The row changes in
+        # the part and in the joined table, so that the comparison, not the join, rejects it; its count stays
+        # a positive whole number, so that the checks of the row itself pass.
+        cylinder = joinpath(data,"bench","ad3d_cylinder.csv")
+        originals = (read(cylinder), read(ad3d))
+        cheaper = floor(Int, 0.9 * table_value(cylinder, ["scale" => "cylinder", "method" => "two_level"], "instructions"))
+        for file in (cylinder, ad3d)
+            change_row(file, ["scale" => "cylinder", "method" => "native_two_level"], "instructions", cheaper)
         end
+        @test_throws "no longer lowers the cost of the forward step" generate_controls(data)
+        write(cylinder, originals[1]); write(ad3d, originals[2])
         blocks = joinpath(data,"bench","blocks_primary.csv")
-        block_rows = filter(line -> !startswith(line, '#'), readlines(blocks))
-        ad_row = split(first(filter(line -> occursin(",ad,", line), block_rows)), ',')
-        selector = join(ad_row[1:9], ',') * ","
         raw_blocks = read(blocks)
+        shortest = ["mode" => "ad", "block_size" => "2"]
         for (column, value, reason) in (("replayed_steps", -1, "2D replay count"),
                                         ("restart_states", -1, "2D replay count"),
-                                        ("peak_memory_rise_bytes", 0, "2D memory rise"),
-                                        ("paired_over_forward", NaN, "2D paired time"))
-            change_column(blocks,selector,column,value)
+                                        ("held_bytes", 0, "invalid count or memory"),
+                                        ("instructions_over_forward", NaN, "disagree with the counts of its table"))
+            change_row(blocks, shortest, column, value)
             @test_throws reason generate_controls(data)
             write(blocks, raw_blocks)
         end
         # Make 192 the measured minimum. The last block has 68 steps.
-        prefix = join(ad_row[1:8], ',') * ","
-        rss = only(findall(==("peak_memory_rise_bytes"), split(first(block_rows), ',')))
-        low = minimum(parse(Int, split(line, ',')[rss]) for line in block_rows if occursin(",ad,", line)) ÷ 2
-        change_column(blocks, prefix * "192,", "peak_memory_rise_bytes", low)
+        block_rows = filter(line -> !startswith(line, '#'), readlines(blocks))
+        held = only(findall(==("held_bytes"), split(first(block_rows), ',')))
+        low = minimum(parse(Int, split(line, ',')[held]) for line in block_rows if occursin(",ad,", line)) ÷ 2
+        change_row(blocks, ["mode" => "ad", "block_size" => "192"], "held_bytes", low)
         measured = generate_controls(data)
         @test measured["numBlockBest"] == "192"
         @test measured["numBlockReplay"] == "960"
         write(blocks, raw_blocks)
-        change_column(blocks, prefix * "1028,", "peak_memory_rise_bytes", low)
-        @test_throws "blocked 2D replay" generate_controls(data)
+        # A single sweep as the minimum lies far from the block length of least memory of the model.
+        change_row(blocks, ["mode" => "ad", "block_size" => "1028"], "held_bytes", low)
+        @test_throws "lies far from the model" generate_controls(data)
         write(blocks, raw_blocks)
         loops = joinpath(data,"bench","loops_primary.csv")
         original = read(loops)
-        change_column(loops,"primary,regions,ad,200,170,1028,2091,7,1028,","repetitions",3)
-        @test_throws "inconsistent repetition count" generate_controls(data)
+        # Two processes count the same window gradient; counts 1% apart cannot both stand for it.
+        scale_count(loops, ["loops" => "window", "mode" => "ad"], 1.01; which=2)
+        @test_throws "two counts of the same gradient differ" generate_controls(data)
         write(loops, original)
-        for (column, value) in (("paired_over_forward", 8.9), ("paired_over_hand", 100.0))
-            change_column(loops,"primary,regions,ad,200,170,1028,2091,7,1028,",column,value)
-            @test_throws "speed-up does not follow" generate_controls(data)
+        # A cost that no longer follows from the counts of its row.
+        sweep = ["loops" => "regions", "mode" => "ad", "block_size" => "1028"]
+        for (column, value) in (("instructions_over_forward", 8.9), ("instructions_over_hand", 100.0))
+            change_row(loops, sweep, column, value)
+            @test_throws "disagree with the counts of its table" generate_controls(data)
             write(loops, original)
         end
     end
-end
-
-"Set `column` of the one row of a CSV table whose columns equal `selector` to `value` or apply a function to its numeric value."
-function change_row(path, selector, column, value)
-    lines = readlines(path)
-    h = findfirst(l -> !startswith(l, '#') && !isempty(strip(l)), lines)
-    header = split(lines[h], ',')
-    at(name) = only(findall(==(name), header))
-    hits = [k for k in h+1:length(lines) if !isempty(strip(lines[k])) &&
-            all(p -> split(lines[k], ',')[at(first(p))] == last(p), selector)]
-    length(hits) == 1 || error("the selector matches $(length(hits)) rows of $path")
-    fields = String.(split(lines[only(hits)], ','))
-    i = at(column)
-    fields[i] = string(value isa Function ? value(parse(Float64, fields[i])) : value)
-    lines[only(hits)] = join(fields, ',')
-    write(path, join(lines, '\n') * "\n")
 end
 
 # Each mutation makes one sentence of the manuscript false; its guard must stop the build.
@@ -167,24 +213,32 @@ end
         estimate(i) = split(only(filter(startswith("$i,24,22,"), rows)), ',')[9]
         swap = [(ad_file, ["i" => "$i", "j" => "24", "k" => "22"], "eps_est", estimate(j))
                 for (i,j) in ((28,29), (29,28))]
-        loops = readlines(joinpath(data, "bench", "loops_primary.csv"))
-        header = split(first(filter(l -> !startswith(l, '#'), loops)), ',')
-        fields = split(only(filter(startswith("primary,cell_tests,ad,200,170,1028,2091,7,24,"), loops)), ',')
-        cell = NamedTuple{Tuple(Symbol.(header))}(Tuple(something(tryparse(Float64, s), s) for s in fields))
+        loops = joinpath(data, "bench", "loops_primary.csv")
+        # The cell-branch gradient with blocks at 0.9 times the forward solves of the AD step, with the costs
+        # that follow from its count.
+        cell = ["loops" => "cell_tests", "mode" => "ad", "block_size" => "24"]
+        step_cost = table_value(loops, ["loops" => "window", "mode" => "ad"], "instructions_over_forward"; which=1)
+        cheap_cells = [("bench/loops_primary.csv", cell, column, value) for (column, value) in
+                       scaled_count(loops, cell, 0.9 * step_cost / table_value(loops, cell, "instructions_over_forward"))]
+        # The process with two default threads with the counts of the process with one.
+        threads = joinpath(data, "bench", "threads_primary.csv")
+        one_thread, two_threads = (["default_threads" => "$n", "interactive_threads" => "0"] for n in 1:2)
+        same_work = [("bench/threads_primary.csv", two_threads, column,
+                      column == "ad_over_forward" ? table_value(threads, one_thread, column) :
+                                                    round(Int, table_value(threads, one_thread, column)))
+                     for column in ("ad_instructions", "forward_instructions", "ad_over_forward")]
+        # A record of the step as it stands of about eight values per cell and step that is not the one of
+        # the single sweep of Table 3.
+        sweep_record = table_value(loops, ["loops" => "regions", "mode" => "ad", "block_size" => "1028"], "held_bytes") /
+                       (8 * 1028 * 200 * 170)
         cases = (
             ("write more values per cell", [("bench/scatter_primary.csv", ["form" => "scatter"], "stores_per_cell", 2)]),
             ("four unused transmitter positions", [("dispersive_joint/primary_four_material_metrics.csv",
                 ["case" => "four_material"], "heldout_sources", 2)]),
             ("over 99% of the data energy", [("noise_band.csv", ["snr_db" => "30"], "data_share_in_band", 0.99)]),
-            ("window repetition count", [("bench/window_cost_primary.csv", ["window" => w], "repetitions", 0)
-                for w in ("inversion_window", "whole_subsurface")]),
-            ("window repetition count", [("bench/window_cost_primary.csv", ["window" => "whole_subsurface"], "repetitions", 17)]),
-            ("earlier 3D forward solve is not slower", [("previous/bench/ad3d_cylinder.csv",
-                ["scale" => "cylinder", "method" => "two_level"], "own_forward_minimum_seconds", 3.5)]),
-            ("cheapest AD gradient", [("bench/loops_primary.csv",
-                ["loops" => "cell_tests", "mode" => "ad", "block_size" => "24"], string(k), getproperty(cell, k)/8)
-                for k in (:median_seconds, :minimum_seconds, :time_over_own_forward,
-                          :time_over_hand_adjoint, :paired_over_forward, :paired_over_hand)]),
+            ("inconsistent counts in the window table", [("bench/window_cost_primary.csv", ["window" => "inversion_window"],
+                "forward_instructions", 0)]),
+            ("cheapest AD gradient", cheap_cells),
             ("the scaling changes the sign", [("joint_runs/joint_unscaled.csv", ["case" => "unscaled"], "est_sigma_contrast", -0.04)]),
             ("differ visibly", [("primary_summary.csv", ["gradient" => "hand_adjoint"], "max_abs_difference_from_ad", 0.5)]),
             ("at 10 dB the RMSE", [(f, ["snr_db" => "10", "seed" => "$s"], "rmse", 3.0)
@@ -201,12 +255,14 @@ end
             ("onset of the reflection", [("interface_arrival.csv", ["offset_m" => "0.0"], "energy_in_record_V2s_per_m2", 1.0)]),
             ("drift as in the joint run", [("joint_runs/joint_image_eps_sigma.csv", ["case" => "image_eps_sigma"], "est_sigma_contrast", -0.003)]),
             ("not near the true value", [("joint_runs/joint_true_model_sigma.csv", ["case" => "true_model_sigma"], "est_sigma_contrast", -0.001)]),
-            ("revise the text on threads", [("bench/threads_primary.csv", ["default_threads" => "2", "repetition" => "$k"], "ad_over_forward", 4.0) for k in 1:3]),
-            ("atomic additions with one default thread", [("bench/threads_primary.csv", ["default_threads" => "1", "repetition" => "1"], "atomic_fadd_instructions", 5)]),
+            ("do not add work to the AD gradient", same_work),
+            ("atomic additions with one default thread", [("bench/threads_primary.csv", one_thread, "atomic_fadd_instructions", 5)]),
+            ("the thread table's ratios disagree with its counts", [("bench/threads_primary.csv", two_threads, "forward_instructions", x -> 2x)]),
             ("not stored once per cell and step", [("bench/enzyme_record.csv", ["variant" => "index"], "values_per_coefficient_cell_step", 0.01)]),
             ("immutable coefficient is stored", [("bench/enzyme_record.csv", ["variant" => "tuple"], "values_per_coefficient_cell_step", 1.0)]),
             ("about eight values", [("bench/enzyme_record.csv", ["variant" => "active"], "values_per_cell_step", 4.0)]),
-            ("disagrees with the cost table", [("bench/enzyme_record.csv", ["variant" => "active"], "values_per_cell_step", 8.6)]),
+            ("disagrees with the cost table", [("bench/enzyme_record.csv", ["variant" => "active"], "values_per_cell_step",
+                sweep_record < 8 ? 8.9 : 7.1)]),
             ("each coefficient once", [("bench/enzyme_record.csv", ["variant" => "const"], "values_per_cell_step", 3.0)]))
         for (reason, edits) in cases
             saved = Dict(f => read(joinpath(data, f)) for (f, _, _, _) in edits)
@@ -229,25 +285,35 @@ end
         for (f, original) in zip(parts, originals)
             write(f, original)
         end
-        # The same rounded factor must describe both the cheaper schedule
-        # in the Results and the block schedule in the Conclusions.
+        # The same rounded factor must describe both the cheaper schedule in the Results and the block
+        # schedule in the Conclusions. The single sweep becomes the cheaper schedule, at a factor that
+        # rounds to the next lower digit, and its costs follow from its count.
         primary = joinpath(data, "bench", "loops_primary.csv")
         saved = read(primary)
+        cost(selector; which=nothing) = table_value(primary, selector, "instructions_over_forward"; which)
+        ad_cost = cost(["loops" => "window", "mode" => "ad"]; which=1)
         sweep = ["loops" => "regions", "mode" => "ad", "block_size" => "1028"]
-        for column in ("median_seconds", "minimum_seconds", "time_over_own_forward",
-                       "time_over_hand_adjoint", "paired_over_forward", "paired_over_hand")
-            change_row(primary, sweep, column, x -> 0.4x)
-        end
-        @test_throws "block schedule gives a different speed-up" generate_controls(data)
+        digit = round(cost(["loops" => "regions", "mode" => "ad", "block_size" => "24"]) / ad_cost; sigdigits=1)
+        scale_count(primary, sweep, (digit - 0.75) * ad_cost / cost(sweep))
+        @test_throws "block schedule gives a different factor" generate_controls(data)
         write(primary, saved)
-        # The four-property cylinder gradient uses the same inversion window.
+        # The four-property cylinder gradient uses the same inversion window, so that its cost enters the
+        # range of the Discussion. Its count moves to 0.9 and to 1.1 times that of the two-property gradient,
+        # within the bound that the text gives on their difference. Rounding is monotone: the range of the
+        # changed costs is the range of the rounded costs.
         pole_run = ["scale" => "cylinder", "method" => "two_level_poles"]
-        for f in parts, column in ("median_seconds", "minimum_seconds", "paired_over_forward", "paired_over_hand")
-            change_row(f, pole_run, column, x -> 0.9x)
-        end
-        @test generate_controls(data)["numAdForwardLow"] == "3.6"
-        for (f, original) in zip(parts, originals)
-            write(f, original)
+        base = generate_controls(data)
+        instructions(method) = table_value(parts[2], ["scale" => "cylinder", "method" => method], "instructions")
+        for (factor, name, bound) in ((0.9, "numAdForwardLow", min), (1.1, "numAdForwardHigh", max))
+            poles = round(Int, factor * instructions("two_level"))
+            for f in parts
+                change_row(f, pole_run, "instructions", poles)
+            end
+            @test parse(Float64, generate_controls(data)[name]) ==
+                  bound(parse(Float64, base[name]), round(poles / instructions("forward"); sigdigits=2))
+            for (f, original) in zip(parts, originals)
+                write(f, original)
+            end
         end
         # With every table restored, the generator builds again.
         history = filter(l -> !startswith(l, '#'), readlines(joinpath(data, "primary_history.csv")))

@@ -443,8 +443,10 @@ function _r3n_forward!(ctx,state,plan,runs,tape,qtape,rec)
     nvoxels,nruns = prod(ctx.g.n),size(runs,2)
     tasks = ctx.threaded ? min(Threads.nthreads(),ctx.g.n[3]) : 1
     for n in axes(rec,1)
+        _count_point(_POINT_HAND_FORWARD_3D,1,0)
         _yee3_step!(ctx,state,plan.src,plan.density[n],recorder,n)
         _r3n_runs(columns -> _r3n_record!(tape,qtape,state,runs,columns,n,nvoxels),tasks,nruns,size(tape,1))
+        _count_point(_POINT_HAND_FORWARD_3D,1,1)
     end
     return nothing
 end
@@ -476,6 +478,7 @@ function _r3n_reverse!(ctx,d,transpose,plan,runs,sens,tape,qtape,rec,nt)
     nz,nruns,nvoxels = g.n[3],size(runs,2),prod(g.n)
     tasks = ctx.threaded ? min(Threads.nthreads(),nz) : 1
     for n in nt:-1:1
+        _count_point(_POINT_HAND_REVERSE_3D,1,0)
         _r3n_inject!(d,plan,rec,n,true)
         isempty(axes(qtape,3)) ||
             _r3n_runs(columns -> _r3n_hold_poles!(qtape,d.Q,runs,columns,n,nvoxels),tasks,nruns,size(tape,1))
@@ -503,6 +506,7 @@ function _r3n_reverse!(ctx,d,transpose,plan,runs,sens,tape,qtape,rec,nt)
                 _flush_subnormals(() -> _r3n_hphases!(d,te,w,profiles,g,_yee3_plane_chunk(t,tasks,nz)))
             end
         end
+        _count_point(_POINT_HAND_REVERSE_3D,1,1)
     end
     return nothing
 end

@@ -1,10 +1,10 @@
 # Enzyme's record of a time step: the bytes that its reverse sweep stores per cell and step.
-# Enzyme keeps this record outside Julia's heap, so the allocation counter of Julia does not
-# see it; the measure is the rise of the resident memory of the process during one gradient,
-# sampled every millisecond on a thread of its own, the method of the package's tests
-# (test/ad_tape_child_sampler.jl). Every case runs in a fresh process started with
-# --threads=1,1 and compiles on a small problem of the same types first, so that the rise is
-# the record of the measured gradient and memory freed by one case cannot hide the next.
+# Enzyme allocates a record of plain numbers with malloc, outside Julia's heap. In this experiment
+# each such allocation is followed by a call that adds its size to a count (the package's
+# memory_count.jl), so that the exact count of allocated bytes contains it. The record per step is
+# the difference of the bytes that a gradient allocates over all steps and over half of them,
+# divided by the difference of the steps, so that the allocations that do not grow with the steps
+# cancel. Every case runs in a fresh process, which compiles its gradient on a small problem first.
 #
 # (a) A minimal 1D Yee loop, H[i] += (E[i+1] - E[i])/2 and E[i] = ca[i]E[i] + cb[i](H[i] - H[i-1]),
 #     with two read-only coefficient arrays and the source amplitude as the active input. Its
@@ -26,7 +26,16 @@
 include("common.jl")
 using Enzyme, Serialization
 const G = GPRADFWI
-include(joinpath(PKG, "test", "ad_tape_child_sampler.jl"))
+
+# Enzyme's records of plain numbers enter the count of allocated bytes (the package's memory_count.jl).
+include(joinpath(PKG, "examples", "memory_count.jl"))
+MemoryCount.count_records!()
+"Bytes allocated in `f()`, Enzyme's records of numbers included."
+function heap_bytes(f)
+    before = MemoryCount.allocated_bytes()
+    f()
+    return MemoryCount.allocated_bytes() - before
+end
 
 # ---------------------------------------------------------------- (a) minimal loop
 const CELLS, STEPS = 1024, 25_000
@@ -96,9 +105,10 @@ function minimal(variant)
     value(steps) = f(1.0, zeros(CELLS), zeros(CELLS), coefficients..., steps, mark...)
     derivative(3); value(3)
     result = Ref(NaN)
-    rise = rise_during(() -> (result[] = derivative(STEPS)))
+    half = heap_bytes(() -> derivative(STEPS ÷ 2))
+    record_bytes = (heap_bytes(() -> (result[] = derivative(STEPS))) - half) / (STEPS - STEPS ÷ 2)
     loss = value(STEPS)
-    return (; experiment="minimal_loop", variant, coefficient_arrays=2, cells=CELLS, steps=STEPS, rise_bytes=rise,
+    return (; experiment="minimal_loop", variant, coefficient_arrays=2, cells=CELLS, steps=STEPS, record_bytes_per_step=record_bytes,
               loss, derivative=result[], derivative_relative_error=abs(result[] - 2loss) / (2loss))
 end
 
@@ -111,8 +121,8 @@ function sweep_problem(cfg, obs, wave, e, d, t, s)
     return (; cfg, obs, wave, state, profiles, material, polarization=(; dc.c1, dc.c2),
               dstate=map(zero, state), dmaterial=map(zero, material), parts=zeros(2))
 end
-"One reverse sweep over all steps from the zero state, with active or constant coefficients."
-function sweep!(q, active)
+"One reverse sweep over the first `steps` steps from the zero state, with active or constant coefficients."
+function sweep!(q, active, steps=q.cfg.nt)
     foreach(a -> fill!(a, 0.0), q.state)
     foreach(a -> fill!(a, 0.0), q.dstate)
     foreach(a -> fill!(a, 0.0), q.dmaterial)
@@ -120,7 +130,7 @@ function sweep!(q, active)
     G._field_mode_2d(q.cfg.dt) do
         autodiff(Reverse, G._wave_block_loss!, Active, Const(G._wave_step!), Duplicated(q.state, q.dstate), material,
                  Const(q.polarization), Const(q.profiles), Const(q.cfg), Const(q.wave), Const(q.obs), Const(1),
-                 Const(q.cfg.nt), Const(q.parts))
+                 Const(steps), Const(q.parts))
     end
     return nothing
 end
@@ -139,11 +149,11 @@ function package_step(variant)
     constant(a) = fill(first(a[ctx.param_mask]), n, n)
     sweep!(sweep_problem(small, zeros(12, 2), create_source(small), constant(e), constant(d), constant(t), constant(s)), active)
     q = sweep_problem(cfg, ctx.obs_datas_clean[shot], ctx.src_waveforms[shot], e, d, t, s)
-    GC.gc()
-    rise = rise_during(() -> sweep!(q, active))
+    half = heap_bytes(() -> sweep!(q, active, cfg.nt ÷ 2))
+    record_bytes = (heap_bytes(() -> sweep!(q, active)) - half) / (cfg.nt - cfg.nt ÷ 2)
     material_gradient = active ? sum(a -> sum(abs, a), q.dmaterial) : NaN
     active && !(isfinite(material_gradient) && material_gradient > 0) && error("the coefficient gradient is zero or not finite")
-    return (; experiment="package_step", variant, coefficient_arrays=5, cells=cfg.nx * cfg.ny, steps=cfg.nt, rise_bytes=rise,
+    return (; experiment="package_step", variant, coefficient_arrays=5, cells=cfg.nx * cfg.ny, steps=cfg.nt, record_bytes_per_step=record_bytes,
               loss=sum(q.parts), derivative=sum(abs, q.dstate.Ez), derivative_relative_error=NaN)
 end
 
@@ -158,20 +168,21 @@ else
     mktempdir() do tmp
         for (experiment, variant) in CASES
             raw, log = joinpath(tmp, "$(experiment)_$variant"), joinpath(tmp, "$(experiment)_$variant.log")
-            child = `$(Base.julia_cmd()) --startup-file=no --project=$(dirname(Base.active_project())) --threads=1,1 $(@__FILE__) --case $(experiment):$variant $raw`
+            child = `$(Base.julia_cmd()) --startup-file=no --project=$(dirname(Base.active_project())) --threads=1,0 $(@__FILE__) --case $(experiment):$variant $raw`
             ok = open(io -> success(pipeline(child; stdout=io, stderr=io)), log, "w")
             ok || (print(read(log, String)); error("the case $experiment $variant failed"))
             r = deserialize(raw)
-            push!(rows, (; r.experiment, r.variant, r.coefficient_arrays, r.cells, r.steps, r.rise_bytes,
-                           values_per_cell_step=r.rise_bytes / (8 * r.cells * r.steps),
+            push!(rows, (; r.experiment, r.variant, r.coefficient_arrays, r.cells, r.steps, r.record_bytes_per_step,
+                           values_per_cell_step=r.record_bytes_per_step / (8 * r.cells),
                            values_per_coefficient_cell_step=r.experiment == "minimal_loop" ?
-                               r.rise_bytes / (8 * r.cells * r.steps * r.coefficient_arrays) : NaN,
+                               r.record_bytes_per_step / (8 * r.cells * r.coefficient_arrays) : NaN,
                            r.loss, r.derivative, r.derivative_relative_error))
             println(last(rows))
         end
     end
     write_rows(joinpath(DATA, "bench", "enzyme_record.csv"), rows;
-               comment=provenance() * "; one fresh process with --threads=1,1 per row; rise_bytes is the rise of the resident " *
-                       "memory during one gradient (package sampler, 1 ms); derivative is dL/da of the minimal loop " *
+               comment=provenance() * "; one fresh process with --threads=1,0 per row; record_bytes_per_step is the difference of the " *
+                       "bytes that Julia allocates in a gradient over all steps and over half of them, divided by the difference of the " *
+                       "steps, Enzyme's records of numbers included (memory_count.jl); derivative is dL/da of the minimal loop " *
                        "(oracle 2L) and the sum of |dL/dEz(0)| of the step")
 end

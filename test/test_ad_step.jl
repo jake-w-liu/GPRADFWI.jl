@@ -2,6 +2,9 @@ using Test, LinearAlgebra, GPRADFWI, Enzyme
 
 include("test_native_memory.jl")
 
+# The memory trace of examples/memory_count.jl: debug registers on Windows (x86-64), built with a C compiler.
+traceable() = Sys.iswindows() && Sys.ARCH === :x86_64 && !isnothing(Sys.which(get(ENV, "GPR_CC", "gcc")))
+
 # The gradient of the production step through the generic block sweep, which
 # Enzyme records in full. It is the reference for the window step.
 function _reference_gradient(x, cfg, obs, wave, e, d, t, s, mask, kind; block_size)
@@ -143,18 +146,27 @@ end
     end
 
     @testset "The reverse sweep stores no field values" begin
-        # Enzyme allocates its tape outside Julia's heap, so a child process samples its
-        # resident memory during one gradient of 1500 steps on 160 x 130 cells. A tape of
-        # one field per step would add 250 MB; the record holds 3.6 MB. The production
-        # step's sweep over 200 steps, which Enzyme tapes, shows that the measure sees it.
-        child = joinpath(@__DIR__, "ad_tape_child.jl")
-        output = read(`$(Base.julia_cmd()) --startup-file=no --threads=1,1 --project=$(Base.active_project()) $child`, String)
-        value(name) = parse(Int, last(split(only(filter(startswith(name * " "), split(output, '\n'))))))
-        @test value("blocks") == 1
-        @test value("record") == 3 * 8 * 100 * 1500
-        @test value("rise") < value("record") + 40_000_000
-        @test 5 * value("rise") < value("field per step")
-        @test value("production rise") > value("production field per step")
+        # Enzyme allocates its records of numbers with malloc, outside Julia's heap. A
+        # child process traces these allocations (Windows only), so that the bytes of a
+        # gradient include every record. On 160 x 130 cells, 750 further steps add the explicit
+        # record of the window and less than a hundredth of one field per step beyond
+        # it; Enzyme's sweep of the production step, which records the fields, adds more
+        # than one field per step.
+        if traceable()
+            child = joinpath(@__DIR__, "ad_tape_child.jl")
+            output = read(`$(Base.julia_cmd()) --startup-file=no --threads=1,0 --project=$(Base.active_project()) $child`, String)
+            value(name) = parse(Int, last(split(only(filter(startswith(name * " "), split(output, '\n'))))))
+            @test value("traced calls") > 0
+            @test value("blocks") == 1
+            @test value("record") == 3 * 8 * 100 * 1500
+            @test value("half record") == 3 * 8 * 100 * 750
+            beyond = (value("bytes") - value("record")) - (value("half bytes") - value("half record"))
+            @test 0 <= beyond < 750 * value("field") / 100
+            @test value("production bytes") > 200 * value("field")
+        else
+            @info "Skipping the count of Enzyme's records: the memory trace needs Windows on an x86-64 processor and a C compiler"
+            @test_skip false
+        end
         # Julia's own allocations do not grow with the steps either: twice the steps in
         # blocks of the same length allocate a few bytes more per step.
         nx, ny = 62, 54

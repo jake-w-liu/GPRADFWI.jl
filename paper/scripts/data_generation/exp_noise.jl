@@ -18,11 +18,11 @@ for seed in seeds, snr in levels
     pairs = [noisy(d, snr, rng) for d in ctx.obs_datas_clean]
     obs, noise = first.(pairs), last.(pairs)
     floor = sum(n -> 0.5 * sum(abs2, n), noise)
-    seconds = @elapsed r = run_fwi_multisource(
+    r = run_fwi_multisource(
         ctx.configs, obs, ctx.src_waveforms, host..., ctx.param_mask;
         max_iter=MAX_ITER, param_type=:eps_inf, gradient_backend=:adjoint,
         lambda=1.0, verbose=false)
-    row = noise_result(r, ctx, host, snr, seed, scattered, floor, seconds)
+    row = noise_result(r, ctx, host, snr, seed, scattered, floor)
     write_rows(joinpath(DATA, "noise_runs", "noise_$(snr)dB_seed_$(seed).csv"), [row]; comment=provenance())
     println(row)
 end

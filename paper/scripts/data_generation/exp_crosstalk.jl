@@ -87,12 +87,12 @@ function properties(label, snr)
         end
         return g
     end
-    seconds = @elapsed r = GPRADFWI._projected_lbfgs(terms, gradient, [HOST...], lower, upper;
+    r = GPRADFWI._projected_lbfgs(terms, gradient, [HOST...], lower, upper;
         max_iter=haskey(ENV, "GPR_SMOKE") ? 2 : 80, verbose=false, scale)
     rows = [(; quantity=name, truth=TRUE[k], host=HOST[k], estimate=r.x[k]) for (k, name) in
             enumerate(("eps_inf", "strength", "tau_s", "sigma_Spm"))]
     write_rows(joinpath(DATA, "crosstalk_$(label).csv"), rows;
-               comment=provenance() * "; iterations=$(length(r.loss_history)-1), loss $(first(r.loss_history)) -> $(last(r.loss_history)), noise_snr_db=$(snr), seconds=$(seconds)")
+               comment=provenance() * "; iterations=$(length(r.loss_history)-1), loss $(first(r.loss_history)) -> $(last(r.loss_history)), noise_snr_db=$(snr)")
     write_rows(joinpath(DATA, "crosstalk_$(label)_path.csv"),
                [(; evaluation=k, eps_inf=p[1], strength=p[2], tau_s=p[3], sigma_Spm=p[4])
                 for (k, p) in enumerate(path)]; comment=provenance())

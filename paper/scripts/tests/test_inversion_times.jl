@@ -1,8 +1,7 @@
-# Run the 3D producer on one small CPU shot with a clock that ticks once per callback.
+# Run the 3D producer on one small CPU shot and check the tables that it writes: the provenance line,
+# every iteration up to the cap, and no time, which the tables no longer record.
 using Test, GPRADFWI
 
-const tick = Ref(0.0)
-time() = (tick[] += 10.0)
 function cylinder3d_scene()
     grid = YeeGrid3D(9, 9, 9; spacing=0.01, npml=1)
     eps_host = fill(4.0, size(grid))
@@ -22,13 +21,26 @@ mktempdir() do dir
     withenv("GPR_DATA" => dir) do
         empty!(ARGS)
         append!(ARGS, ["adjoint", "2", "0.0"])
-        # Substitute only the scene. The solver, callbacks and CSV writer run normally.
+        # Substitute only the scene. The solver and the CSV writer run normally.
         scene_include = :(include(joinpath(PKG, "examples", "scenes3d.jl")))
         Base.include(e -> e == scene_include ? nothing : e, Main,
                      joinpath(@__DIR__, "..", "data_generation", "exp_3d.jl"))
-        file = only(filter(endswith("_history.csv"), readdir(dir; join=true)))
-        rows = [split(line, ',') for line in readlines(file)[2:end]]
-        @test parse.(Int, first.(rows)) == [0, 1, 2]
-        @test parse.(Float64, last.(rows)) == [0.0, 20.0, 30.0]
+        function rows(suffix)
+            lines = readlines(only(filter(endswith(suffix), readdir(dir; join=true))))
+            @test startswith(first(lines), "# Julia ") && occursin("(fast-math off)", first(lines))
+            body = filter(!startswith('#'), lines)
+            header = split(first(body), ',')
+            return header, [Dict(zip(header, split(line, ','))) for line in body[2:end]]
+        end
+        @testset "The 3D tables record every iteration and no time" begin
+            columns, history = rows("_history.csv")
+            fields, summary = rows("_summary.csv")
+            @test columns == ["iteration", "total", "data", "reg_eps", "reg_sigma", "gradient_norm"]
+            @test [parse(Int, r["iteration"]) for r in history] == [0, 1, 2]
+            s = only(summary)
+            @test (s["iterations"], s["iteration_cap"]) == ("2", "2")
+            @test !any(f -> occursin("seconds", f), fields)
+            @test (s["data_initial"], s["data_final"]) == (first(history)["data"], last(history)["data"])
+        end
     end
 end

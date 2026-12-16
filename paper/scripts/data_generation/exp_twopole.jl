@@ -14,7 +14,7 @@ case in ("two_pole", "one_pole", "one_pole_loss") || error("choose two_pole, one
 omega = 2pi * first(ctx.configs).source.fc
 second_pole_loss = omega * eps0 .* host.deps[:, :, 2] .* (omega .* host.tau[:, :, 2]) ./ (1 .+ (omega .* host.tau[:, :, 2]) .^ 2)
 sigma_model = case == "one_pole_loss" ? host1[4] .+ second_pole_loss : host1[4]
-seconds = @elapsed result = if case == "two_pole"
+result = if case == "two_pole"
     run_fwi_multipole(ctx.configs, obs, ctx.src_waveforms, host1[1], host, host1[4], ctx.param_mask;
                       lambda=1.0, max_iter=MAX_ITER, verbose=false, gradient_backend=:checkpointed)
 else
@@ -32,7 +32,7 @@ row = (; model=case, iterations=result.n_iter, data_initial=first(result.loss_da
          data_final=last(result.loss_data_history),
          data_reduction_pct=reduction_pct(result.loss_data_history),
          recovery(result.eps_inf_est, ctx.eps_inf_true, host1[1], ctx.param_mask)...,
-         host_only_misfit=host_gap, wall_seconds=seconds)
+         host_only_misfit=host_gap)
 write_rows(joinpath(DATA, "twopole_$(case).csv"), [row];
            comment=provenance() * "; poles $(POLES)")
 write_rows(joinpath(DATA, "twopole_$(case)_history.csv"), history_rows(result); comment=provenance())

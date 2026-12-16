@@ -1,10 +1,9 @@
-# Cost of one gradient of the 2D Maxwell–Debye–CPML time loop for one shot:
-# time and peak memory of the hand-derived adjoint and of the reverse-mode
-# gradient with three forms of the time step and two reverse sweeps.
-#   julia --project=. examples/benchmark_loop_structure.jl primary loops.csv 3
+# Work of one gradient of the 2D Maxwell–Debye–CPML time loop for one shot: the instructions that
+# the hand-derived adjoint and the reverse-mode gradient execute, with three forms of the time step and
+# two reverse sweeps, counted exactly (instruction_count.jl), and the bytes that each allocates.
+#   julia --project=. examples/benchmark_loop_structure.jl primary loops.csv
 # Scales: medium (80 x 64 cells), primary (200 x 170) and fine, the primary
-# model on cells of a quarter of the size (800 x 680), whose arrays no longer
-# fit in the processor cache.
+# model on cells of a quarter of the size (800 x 680).
 # The package advances each field over rectangular regions, so no loop body
 # tests where a cell lies (`regions`). `cell_test_step!` applies the same
 # arithmetic in one loop per field and decides the CPML strip at every cell
@@ -13,32 +12,35 @@
 # `checkpointed_gradient`: Enzyme differentiates the step of `ad_step.jl`,
 # which records three values per cell of the bounding box of the inverted
 # cells and step and stores nothing else. All three steps produce identical
-# fields. The record and restart columns are counts of the method, not
-# measurements: record_bytes is the explicit record of `window` (0 for the
-# other two, whose record Enzyme keeps outside the Julia heap and which only
-# the memory columns show), restart_states the stored block boundaries and
-# replayed_steps the forward steps computed twice. Each row is measured in a fresh process with one
-# computing thread. The process compiles on a small grid, so the rise of its
-# resident memory during the first full gradient is the memory of that
-# gradient (see peak_memory.jl). Every process also times the forward solve of
-# its loop structure and the hand-derived adjoint, in alternation with the
-# measured call, and the two time ratios of a row refer to these. Other work
-# on the machine can only lengthen a call, most of all the reverse-mode
-# gradient, whose record does not fit in the processor cache; the fastest of
-# the repetitions of every call is therefore written next to the median, and
-# every row gives the processors that the rest of the machine kept busy during
-# its timed calls (other_load_processors; GPR_BENCH_MAX_OTHER_LOAD=<x> repeats
-# a timed call with more than x, see peak_memory.jl). With GPR_BENCH_CPUS=<n> the
-# computing thread is bound to logical processor n.
+# fields. The record and restart columns are counts of the method:
+# record_bytes is the explicit record of `window` (0 for the other two, whose
+# record Enzyme keeps itself; exp_enzyme_record.jl measures it),
+# restart_states the stored block boundaries and replayed_steps the forward
+# steps computed twice. Each row is counted in a fresh process with one thread,
+# after a first call of the same work; instructions_over_forward divides by the
+# forward solve of the same loop structure and instructions_over_hand by the
+# hand-derived adjoint. The blocks of a reverse sweep are not stepped through:
+# their count is an affine function of the block length, a + b * B, which the
+# process counts on blocks of 2 and 4 steps first and checks on 3 (calibrate_blocks! in
+# instruction_count.jl). The single sweep of `window` requested as nt is
+# counted in full, which checks this prediction at 1,028 steps; with
+# GPR_COUNT_PREDICT=0 every row is counted in full. A second fresh process measures the memory of the same
+# call (memory_count.jl): allocated_bytes are the bytes allocated in one call,
+# Enzyme's records included, and held_bytes the memory that the call holds.
+# With GPR_COUNT_REPEATS=2 every row is counted twice. GPR_COUNT_JOBS sets how
+# many rows are counted side by side.
 using GPRADFWI, Enzyme, LinearAlgebra, Serialization, Statistics
-include(joinpath(@__DIR__, "peak_memory.jl"))
 include(joinpath(@__DIR__, "provenance.jl"))
+include(joinpath(@__DIR__, "instruction_count.jl"))
+using .InstructionCount
+include(joinpath(@__DIR__, "memory_count.jl"))
+using .MemoryCount
 
 module LoopPrimary
 include("full_domain_problem.jl")
 end
 module LoopMedium
-include("revision_reduced_common.jl")
+include("reduced_problem.jl")
 end
 
 @inline function _strip_h(h, delta, scale, kappa, b, c, memory, i, j)
@@ -171,7 +173,11 @@ function gradient_with(step!, p, block_size)
     return (; reverse.misfit, gradient)
 end
 
-# Time each method and its reference with the native 2D field arithmetic.
+# The forward loop below marks each step for a process that counts executed instructions
+# (GPRADFWI._count_point; examples/instruction_count.jl).
+const POINT_LOOP_FORWARD_2D = 25
+
+# The forward solve of a loop structure with the native 2D field arithmetic.
 function forward_with(step!, p)
     G = GPRADFWI
     eps_inf, sigma = loop_material_maps(p)
@@ -183,13 +189,15 @@ function forward_with(step!, p)
     # this file takes no layout.
     layout = G._native_layout(step!)
     traces = G._field_mode_2d(p.cfg.dt) do
-        # Time a complete shot including the receiver gathers, as in run_forward!.
+        # A complete shot including the receiver gathers, as in run_forward!.
         record = Matrix{Float64}(undef, p.cfg.nt, length(p.cfg.rx_ix))
         @inbounds for n in 1:p.cfg.nt
+            G._count_point(POINT_LOOP_FORWARD_2D, 1, 0)
             step!(state, dc, profiles, p.cfg, p.wave[n], dc, layout...)
             for r in eachindex(p.cfg.rx_ix)
                 record[n,r] = state.Ez[p.cfg.rx_ix[r],p.cfg.rx_iy[r]]
             end
+            G._count_point(POINT_LOOP_FORWARD_2D, 1, 1)
         end
         G._checked_wavefield(record)
     end
@@ -210,22 +218,12 @@ function compile_problem(p)
             t=constant(p.t), s=constant(p.s), mask, x=e[mask])
 end
 
-# Warm the sampler and its callback on the small problem too. Compiling the
-# sampling task during the first full solve adds unrelated resident pages.
-function first_loop_sample(work::F, small, full, sample::S=with_peak_memory) where {F,S}
-    measure(q) = sample(() -> work(q))
-    measure(small)
-    GC.gc()
-    first_call = @timed measure(full)
-    first_call.compile_time < 0.1 ||
-        error("the first full call compiled for $(first_call.compile_time) s, so its memory is not that of the method")
-    return first_call.value
-end
-
 # mode: forward, hand (hand-derived adjoint) or ad (reverse mode with blocks
 # of `block` steps; block = nt is a single reverse sweep).
-function loop_worker(scale, loops, mode, block, reps, path)
-    processor = bind_processor()
+function loop_worker(scale, loops, mode, block, measure, path)
+    measure in ("instructions", "memory") || throw(ArgumentError("measure instructions or memory"))
+    # Enzyme's records of numbers are counted only in the memory process, before any gradient is compiled.
+    measure == "memory" ? count_records!() : load_counter(; hook=GPRADFWI._COUNT_POINT, point=GPRADFWI._count_point)
     p = loop_problem(scale)
     window = loops == "window"
     step! = loops == "cell_tests" ? cell_test_step! : GPRADFWI._wave_step!
@@ -238,42 +236,32 @@ function loop_worker(scale, loops, mode, block, reps, path)
     package(q) = checkpointed_gradient(q.x, q.cfg, q.obs, q.wave, q.e, q.d, q.t, q.s, q.mask; block_size=span(q))
     work(q) = mode == "forward" ? forward(q) : mode == "hand" ? hand(q) :
               window ? package(q) : gradient_with(step!, q, span(q))
-    # Compile on a small grid with the same types, so that the memory it leaves
-    # resident is negligible against the gradient measured next.
-    small = compile_problem(p)
-    work(small)
-    for f in (forward, hand), _ in 1:2
-        f(small)
+    # Compile on a small grid with the same types; the measurement then calls the full work once more first.
+    work(compile_problem(p))
+    if measure == "memory"
+        memory = held_memory(() -> work(p); hook=GPRADFWI._COUNT_POINT,
+                             transient=(GPRADFWI._POINT_AD_BLOCK_2D, GPRADFWI._POINT_NATIVE_BLOCK_2D))
+        serialize(path, (; held=memory.held, allocated=memory.allocated))
+        return
     end
-    first_result, peak_rise = first_loop_sample(work, small, p)
-    forward_seconds, hand_seconds = Float64[], Float64[]
-    # With a load limit, each timed call waits for a quiet machine and repeats if disturbed.
-    # Only the final fields or gradient enter the comparison. Release earlier
-    # results before the next repetition's collection.
-    last_result = Ref{typeof(first_result)}()
-    rows = map(1:reps) do i
-        reference, forward_load = timed_quietly(() -> forward(p))
-        push!(forward_seconds, reference.time)
-        reference, hand_load = timed_quietly(() -> hand(p))
-        push!(hand_seconds, reference.time)
-        trial, load = timed_quietly() do
-            before = Base.gc_num()
-            value = work(p)
-            (; value, counted=Base.GC_Diff(Base.gc_num(), before))
-        end
-        i == reps && (last_result[] = trial.value.value)
-        (; seconds=trial.time, bytes=trial.bytes, collector=trial.gctime,
-           large_arrays=trial.value.counted.bigalloc, other_load=max(forward_load, hand_load, load))
+    calibration = nothing
+    if mode == "ad" && !(window && block == "nt") && get(ENV, "GPR_COUNT_PREDICT", "1") != "0"
+        kind = window ? GPRADFWI._POINT_AD_BLOCK_2D : GPRADFWI._POINT_NATIVE_BLOCK_2D
+        with_blocks(q, L) = window ? checkpointed_gradient(q.x, q.cfg, q.obs, q.wave, q.e, q.d, q.t, q.s, q.mask; block_size=L) :
+                            gradient_with(step!, q, L)
+        calibration = calibrate_blocks!(L -> with_blocks(p, L), kind)
     end
-    # The largest load of the rest of the machine during a timed call of this row.
-    other_load = maximum(r.other_load for r in rows)
-    result = last_result[]
+    repeats = parse(Int, get(ENV, "GPR_COUNT_REPEATS", "1"))
+    repeats in (1, 2) || throw(ArgumentError("GPR_COUNT_REPEATS must be 1 or 2"))
+    count = repeats == 2 ? counted_twice(() -> work(p)) : (; counted(() -> work(p))..., difference=NaN)
+    result = count.value
     schedule = mode != "ad" ? nothing : window ? checkpoint_schedule(p.cfg, p.mask; block_size=span(p)) :
                checkpoint_schedule(p.cfg; block_size=span(p))
     state_bytes = sum(sizeof, first(GPRADFWI._wave_workspace(p.cfg)))
-    serialize(path, (; seconds=[r.seconds for r in rows], forward_seconds, hand_seconds, processor, other_load,
-                     bytes=[r.bytes for r in rows],
-                     collector=[r.collector for r in rows], large_arrays=[r.large_arrays for r in rows],
+    predicted = sum(q -> q.state === :predicted ? q.skipped : 0, count.parts; init=0)
+    serialize(path, (; count.instructions, count.difference, count.parts,
+                     block_intercept=isnothing(calibration) ? NaN : calibration.intercept,
+                     block_slope=isnothing(calibration) ? NaN : calibration.slope, predicted_blocks=predicted,
                      fields=mode == "forward" ? (result.Ez, result.Hx, result.Hy, result.Pz) : nothing,
                      gradient=mode == "forward" ? nothing : result.gradient,
                      misfit=mode == "forward" ? nothing : result.misfit,
@@ -281,67 +269,66 @@ function loop_worker(scale, loops, mode, block, reps, path)
                      block=mode == "ad" ? span(p) : 0,
                      restart_states=mode == "ad" ? schedule.checkpoints : 0, state_bytes,
                      replayed_steps=mode == "ad" ? schedule.replayed_steps : 0,
-                     record_bytes=window && mode == "ad" ? schedule.record_bytes : 0,
-                     peak_rise, rss=Int(Sys.maxrss())))
+                     record_bytes=window && mode == "ad" ? schedule.record_bytes : 0))
 end
 
-# `collector_seconds` is the time in the garbage collector within `median_seconds`, and
-# `large_arrays_per_step` the number of large arrays taken from the Julia heap per time step.
-const LOOP_HEADER = "scale,loops,mode,nx,ny,nt,parameters,repetitions,block_size,restart_states,state_bytes," *
-                    "replayed_steps,record_bytes,median_seconds," *
-                    "minimum_seconds,time_over_own_forward,time_over_hand_adjoint,collector_seconds," *
-                    "julia_allocated_bytes,large_arrays_per_step,peak_memory_rise_bytes,process_high_water_bytes," *
-                    "gradient_relative_l2,own_forward_seconds,hand_adjoint_seconds," *
-                    "own_forward_minimum_seconds,hand_adjoint_minimum_seconds,other_load_processors," *
-                    "paired_over_forward,paired_over_hand"
+const LOOP_HEADER = "scale,loops,mode,nx,ny,nt,parameters,block_size,restart_states,state_bytes,replayed_steps," *
+                    "record_bytes,instructions,instructions_over_forward,instructions_over_hand,repeat_difference," *
+                    "block_intercept,block_slope,predicted_blocks,held_bytes,allocated_bytes,gradient_relative_l2"
 
-"Measure the cases `(loops, mode, block)` in fresh processes and write one row for each."
-function loop_report(scale, path, reps, cases)
+"Processes that count side by side (GPR_COUNT_JOBS, default 4); a count does not depend on the load."
+count_jobs() = something(tryparse(Int, get(ENV, "GPR_COUNT_JOBS", "4")), 0) >= 1 ?
+               parse(Int, get(ENV, "GPR_COUNT_JOBS", "4")) : throw(ArgumentError("GPR_COUNT_JOBS must be a positive integer"))
+
+"Count the cases `(loops, mode, block)` in fresh processes and write one row for each."
+function loop_report(scale, path, cases)
     project = dirname(Base.active_project())
+    jobs = count_jobs()
     mktempdir() do tmp
+        # The instructions and the memory of a row, each from a fresh process.
         function measure(loops, mode, block)
             raw = joinpath(tmp, "$(loops)_$(mode)_$(block)")
-            worker = `$(Base.julia_cmd()) --startup-file=no --project=$project --threads=1,1 $(@__FILE__) --worker $scale $loops $mode $block $reps $raw`
-            # The worker waits before timed calls only with GPR_BENCH_MAX_OTHER_LOAD set.
-            run(setenv(worker, processor_environment()))
-            return deserialize(raw)
+            for kind in ("instructions", "memory")
+                run(`$(Base.julia_cmd()) --startup-file=no --project=$project --threads=1,0 $(@__FILE__) --worker $scale $loops $mode $block $kind $(raw)_$kind`)
+            end
+            return (; deserialize(raw * "_instructions")..., deserialize(raw * "_memory")...)
         end
-        # The forward solve of `window` is that of `regions` (the package step).
-        forward = Dict(loops => measure(loops, "forward", "nt") for loops in unique(first.(cases)) if loops != "window")
+        # Every row, the references included, in `jobs` processes at a time. The forward solve of
+        # `window` is that of `regions` (the package step).
+        forwards = [(loops, "forward", "nt") for loops in unique(c[1] == "window" ? "regions" : c[1] for c in cases)]
+        todo = unique(vcat(forwards, [("regions", "hand", "nt")], cases))
+        done = Dict(zip(todo, asyncmap(c -> measure(c...), todo; ntasks=jobs)))
+        forward = Dict(c[1] => done[c] for c in forwards)
         identical = ""
         if haskey(forward, "cell_tests") && haskey(forward, "regions")
             forward["cell_tests"].fields == forward["regions"].fields || error("the two loop structures produce different fields")
             identical = " The final fields of the two loop structures are bitwise identical."
         end
-        hand = measure("regions", "hand", "nt")
-        bound = isnothing(hand.processor) ? "" : " bound to logical processor $(hand.processor)"
+        hand = done[("regions", "hand", "nt")]
         open(path, "w") do io
-            println(io, "# One shot per row, fresh processes with one computing thread$bound; ",
-                    "$(provenance(threads=false)), $(Sys.KERNEL).", identical)
-            println(io, "# The two time ratios of a row are ratios of medians and refer to the forward solve and the hand-derived adjoint timed in the process of the row; ",
-                    "the minimum columns give the fastest repetition of the row and of these two references. ",
-                    "Every repetition times the forward solve, the hand-derived adjoint and the row in turn; paired_over_forward and ",
-                    "paired_over_hand are the medians over the repetitions of the ratio of the row to each reference of the same repetition. ",
-                    "other_load_processors is the largest number of processors that the rest of the machine kept busy during a timed call of the row.")
+            println(io, "# One shot per row, counted in a fresh process with one thread; $(provenance(threads=false)), $(Sys.KERNEL).", identical)
+            println(io, "# instructions are those of one call (instruction_count.jl); instructions_over_forward divides them by the forward ",
+                    "solve of the same loop structure and instructions_over_hand by the hand-derived adjoint. repeat_difference is the ",
+                    "relative difference of two counts (NaN when counted once). predicted_blocks is the number of blocks whose count ",
+                    "block_intercept + block_slope * B came from blocks of 2 and 4 steps (calibrate_blocks!). held_bytes is the memory ",
+                    "that the call holds and allocated_bytes the bytes that it allocates, Enzyme's records included (memory_count.jl).")
             println(io, LOOP_HEADER)
             function line(loops, mode, out)
-                own, t_hand = median(out.forward_seconds), median(out.hand_seconds)
+                own = forward[loops == "window" ? "regions" : loops].instructions
                 difference = isnothing(out.gradient) ? NaN : norm(out.gradient - hand.gradient) / norm(hand.gradient)
                 # A row without a gradient writes NaN; a gradient must match the hand adjoint
                 # (a NaN in it fails the comparison).
                 isnothing(out.gradient) || difference < 1e-10 || error("gradient of $loops $mode differs from the hand adjoint")
-                println(io, join((scale, loops, mode, out.nx, out.ny, out.nt, out.parameters, length(out.seconds), out.block, out.restart_states,
-                                  out.state_bytes, out.replayed_steps, out.record_bytes, median(out.seconds), minimum(out.seconds), median(out.seconds) / own,
-                                  median(out.seconds) / t_hand, median(out.collector), round(Int,median(out.bytes)),
-                                  median(out.large_arrays) / out.nt, out.peak_rise, out.rss, difference, own, t_hand,
-                                  minimum(out.forward_seconds), minimum(out.hand_seconds), round(out.other_load; digits=2),
-                                  median(out.seconds ./ out.forward_seconds), median(out.seconds ./ out.hand_seconds)), ','))
+                println(io, join((scale, loops, mode, out.nx, out.ny, out.nt, out.parameters, out.block, out.restart_states,
+                                  out.state_bytes, out.replayed_steps, out.record_bytes, out.instructions, out.instructions / own,
+                                  out.instructions / hand.instructions, out.difference, out.block_intercept, out.block_slope,
+                                  out.predicted_blocks, out.held, out.allocated, difference), ','))
                 flush(io)
             end
             foreach(loops -> line(loops, "forward", forward[loops]), sort(collect(keys(forward)); rev=true))
             line("regions", "hand", hand)
             for (loops, mode, block) in cases
-                line(loops, mode, measure(loops, mode, block))
+                line(loops, mode, done[(loops, mode, block)])
             end
         end
     end
@@ -350,12 +337,12 @@ end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     if !isempty(ARGS) && first(ARGS) == "--worker"
-        loop_worker(ARGS[2], ARGS[3], ARGS[4], ARGS[5], parse(Int, ARGS[6]), ARGS[7])
+        loop_worker(ARGS[2], ARGS[3], ARGS[4], ARGS[5], ARGS[6], ARGS[7])
     else
         scale = get(ARGS, 1, "medium")
         # A single sweep and the cell-test loops are too large on the fine grid.
         cases = scale == "fine" ? [("window", "ad", "auto"), ("regions", "ad", "auto")] :
                 [(loops, "ad", block) for loops in ("window", "regions", "cell_tests") for block in ("auto", "nt")]
-        loop_report(scale, get(ARGS, 2, "loop_structure_$scale.csv"), parse(Int, get(ARGS, 3, "3")), cases)
+        loop_report(scale, get(ARGS, 2, "loop_structure_$scale.csv"), cases)
     end
 end

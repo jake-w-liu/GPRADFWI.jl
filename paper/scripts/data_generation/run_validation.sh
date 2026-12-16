@@ -23,9 +23,9 @@ resources() {
 # The processor rows with one and four threads, then the GPU rows, in one table:
 # the driver extends a table only with rows of the same code.
 gprmax() {
-  local out="$work/validation/gprmax3d_performance.csv"
-  jl --threads=1,4 --project="$pkg" "$pkg/examples/benchmark_gprmax3d.jl" "$out" "$GPRMAX_PYTHON" cpu 1,4 5 standard &&
-    jl --threads=1,4 --project="$gpu" "$pkg/examples/benchmark_gprmax3d.jl" "$out" "$GPRMAX_PYTHON" cuda 1 5 standard
+  local out="$work/validation/gprmax3d_agreement.csv"
+  jl --threads=1,4 --project="$pkg" "$pkg/examples/benchmark_gprmax3d.jl" "$out" "$GPRMAX_PYTHON" cpu 1,4 standard &&
+    jl --threads=1,4 --project="$gpu" "$pkg/examples/benchmark_gprmax3d.jl" "$out" "$GPRMAX_PYTHON" cuda 1 standard
 }
 for group in "$@"; do
   new_stage

@@ -10,7 +10,7 @@ mktempdir() do out
 end
 
 subset(t, rows) = map(column -> column[rows], t)
-legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_reason))...)
+without_stop(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_reason))...)
 
 @testset "Complete experiment inputs" begin
     @test isempty(MISSING)
@@ -29,7 +29,7 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
                 @test issetequal(first.(entries), first.(MACROS))
                 values = Dict(entries)
                 for name in ("numLambdaLowPeak", "numNoiseSixtyFloorPct", "numNoiseTenScatteredAbs",
-                             "numThreeDPeak", "numThreeDAdRmse", "numWindowPathDifference")
+                             "numThreeDPeak", "numThreeDAdRmse")
                     @test values[name] == "\\textbf{??}"
                 end
             end
@@ -47,8 +47,8 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
 
     @testset "Primary termination and history" begin
         t = table(joinpath(DATA, "primary_summary.csv"))
-        ad = legacy(row(t, :gradient, "checkpointed_ad"))
-        hand = legacy(row(t, :gradient, "hand_adjoint"))
+        ad = without_stop(row(t, :gradient, "checkpointed_ad"))
+        hand = without_stop(row(t, :gradient, "hand_adjoint"))
         h = table(joinpath(DATA, "primary_history.csv"))
         maps = table(joinpath(DATA, "primary_maps.csv"))
         a = merge(ad, (; iteration_cap=300, stop_reason="line_search"))
@@ -77,9 +77,9 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         pct_change(v) = 100 * (1 - v[2] / v[1])
         first_step = merge(ad, (; iterations=1, loss_final=h.total[2], data_final=h.data[2],
                                  loss_reduction_pct=pct_change(h.total), data_reduction_pct=pct_change(h.data)))
-        @test_throws "require iteration_cap" check_primary(first_step, merge(hand, (; iterations=1)), subset(h, 1:2), maps)
-        @test_throws "require iteration_cap" check_primary(merge(ad, (; iteration_cap=300)), b, h, maps)
-        @test_throws "require iteration_cap" check_primary(merge(ad, (; stop_reason="line_search")), b, h, maps)
+        @test_throws "requires iteration_cap" check_primary(first_step, merge(hand, (; iterations=1)), subset(h, 1:2), maps)
+        @test_throws "requires iteration_cap" check_primary(merge(ad, (; iteration_cap=300)), b, h, maps)
+        @test_throws "requires iteration_cap" check_primary(merge(ad, (; stop_reason="line_search")), b, h, maps)
         for reason in ("projected_gradient", "iteration_limit", "line_search_failed", "")
             @test_throws "AD stop_reason" check_primary(merge(a, (; stop_reason=reason)), b, h, maps)
         end
@@ -107,9 +107,9 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
             values[k] = saved
         end
 
-        @test_throws "require iteration_cap" check_primary(ad, hand, h, maps)
-        @test_throws "require iteration_cap" check_primary(a, hand, h, maps)
-        @test_throws "require iteration_cap" check_primary(ad, b, h, maps)
+        @test_throws "requires iteration_cap" check_primary(ad, hand, h, maps)
+        @test_throws "requires iteration_cap" check_primary(a, hand, h, maps)
+        @test_throws "requires iteration_cap" check_primary(ad, b, h, maps)
     end
 
     @testset "The penalty sweep uses the recorded weight" begin
@@ -141,6 +141,14 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
             stem = "inversion3d_$label"
             summary = joinpath(dir, stem * "_summary.csv")
             cp(joinpath(DATA, stem * "_50_summary.csv"), summary)
+            @test_throws "requires iteration_cap=300" inversion3d(label, dir)
+            # With the cap of the full run, the 50 completed iterations still fail the request.
+            rows = readlines(summary)
+            h = findfirst(!startswith('#'), rows)
+            fields = String.(split(rows[h+1], ','))
+            fields[only(findall(==("iteration_cap"), split(rows[h], ',')))] = "300"
+            rows[h+1] = join(fields, ',')
+            write(summary, join(rows, '\n') * "\n")
             @test_throws "requested mode" inversion3d(label, dir)
             cp(joinpath(DATA, stem * "_summary.csv"), summary; force=true)
             @test_throws "missing supporting table" inversion3d(label, dir)
@@ -157,7 +165,7 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         extra.block_size[end] = 172
         extra.record_bytes[end] = 24 * 2091 * 172
         extra.replayed_steps[end] = 5 * 172
-        extra.peak_memory_rise_bytes[end] = minimum(blocks.peak_memory_rise_bytes) - 1
+        extra.held_bytes[end] = minimum(blocks.held_bytes) - 1
         @test_throws "block lengths" check_block_sweep(extra)
         short = subset(blocks, findall(in((0, 16, 1028)), blocks.block_size))
         @test_throws "block lengths" check_block_sweep(short)
@@ -225,12 +233,27 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         end
     end
 
-    @testset "Each paired cost is consistent with the forward reference" begin
-        for (file, key) in (("split_primary.csv", :part), ("scatter_primary.csv", :form))
+    @testset "Each cost ratio follows from the counts of its table" begin
+        # Split and scatter tables: each count over that of the forward row of the table.
+        for (file, key, name) in (("split_primary.csv", :part, "split"), ("scatter_primary.csv", :form, "scatter"))
             t = table(joinpath(BENCH, file))
-            @test_nowarn check_pass_times(t, key)
-            t.paired_over_forward[end] = 0.0
-            @test_throws "paired time" check_pass_times(t, key)
+            @test_nowarn check_forward_ratios(subset(t, reverse(eachindex(t.instructions))), key, name)
+            for (column, change) in ((:instructions_over_forward, x -> 0.0), (:instructions, x -> x + 1))
+                bad = deepcopy(t)
+                getproperty(bad, column)[end] = change(getproperty(bad, column)[end])
+                @test_throws "$name table disagrees with its counts" check_forward_ratios(bad, key, name)
+            end
+        end
+        # 2D loop and block tables: one forward count per loop structure and the hand adjoint of the table.
+        for file in ("loops_primary.csv", "loops_fine.csv", "blocks_primary.csv")
+            t = table(joinpath(BENCH, file))
+            @test_nowarn check_ratios(subset(t, reverse(eachindex(t.mode))))
+            k = findlast(==("ad"), t.mode)
+            for column in (:instructions_over_forward, :instructions_over_hand)
+                bad = deepcopy(t)
+                getproperty(bad, column)[k] *= 1 + 1e-9
+                @test_throws "disagree with the counts of its table" check_ratios(bad)
+            end
         end
     end
 
@@ -291,23 +314,22 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
             @test_throws "noise summary disagrees" noise_runs(dir)
             # Once the rows agree again, the recorded cap still has to be
             # right. A matching summary is not evidence of a full campaign.
-            function campaign(cap)
+            function campaign(cap; note="# Julia 1.13.5, run A\n")
                 open(summary, "w") do io
                     header = "snr_db,seed,iterations,iteration_cap\n"
                     print(io, header)
                     for db in 10:10:60, seed in 1:10
                         limit = (db, seed) == (10, 1) ? cap : 300
                         line = "$db,$seed,$limit,$limit\n"
-                        write(joinpath(folder, "noise_$(db)dB_seed_$(seed).csv"), header * line)
+                        write(joinpath(folder, "noise_$(db)dB_seed_$(seed).csv"), note * header * line)
                         print(io, line)
                     end
                 end
             end
+            # Every seed file names the code that wrote it, and all name the same code.
+            campaign(300; note="")
+            @test_throws "noise provenance" noise_runs(dir)
             campaign(300)
-            @test length(noise_runs(dir)) == 60
-            for source in readdir(folder; join=true)
-                write(source, "# Julia 1.13.5, run A\n" * read(source, String))
-            end
             @test length(noise_runs(dir)) == 60
             write(path, replace(read(path, String), "run A" => "run B"))
             @test_throws "noise provenance" noise_runs(dir)
@@ -316,45 +338,40 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         end
     end
 
-    @testset "Paired 2D timing bounds apply to the sweep and fine grid" begin
-        for file in ("blocks_primary.csv", "loops_fine.csv")
+    @testset "Count and memory checks apply to the sweep and the fine grid" begin
+        for (file, scale, sweep) in (("blocks_primary.csv", "primary", true), ("loops_fine.csv", "fine", false))
             t = table(joinpath(BENCH, file))
-            r = at(t, first(findall(==("window"), t.loops)))
-            @test_nowarn check_2d_time(r)
-            high = r.median_seconds / r.own_forward_minimum_seconds
-            @test_throws "paired times" check_2d_time(merge(r, (; paired_over_forward=nextfloat(high))))
-            @test_throws "2D minimum" check_2d_time(merge(r, (; minimum_seconds=2r.median_seconds)))
+            k = first(findall(==("window"), t.loops))
+            r = at(t, k)
+            @test isequal(check_count(r), r)
+            # A count is a positive whole number, and a call cannot hold more memory than it allocates.
+            for change in ((; instructions=r.instructions + 0.5), (; instructions=0.0),
+                           (; held_bytes=r.allocated_bytes + 1), (; held_bytes=0.0))
+                @test_throws "invalid count or memory" check_count(merge(r, change))
+            end
+            bad = deepcopy(t)
+            bad.allocated_bytes[k] = r.held_bytes - 1
+            @test_throws "invalid count or memory" check_loop_grid(bad, scale; sweep)
         end
     end
 
-    @testset "Thread cost uses each repetition once and its own forward time" begin
+    @testset "The thread table counts each setting once against its own forward solve" begin
         trials = table(joinpath(BENCH, "threads_primary.csv"))
-        # Repetitions in a process share the same load but are distinct rows.
-        @test all(k -> at(trials, k) in TIMING_LOADS, eachindex(trials.repetition))
-        pair = (; repetition=[1, 2], other_load_processors=[5.0, 5.0])
-        @test quoted_load_bound([pair], [at(pair, 1)]) == "5"
-        @test_throws "quoted timing row" quoted_load_bound([subset(pair, 2:2)], [at(pair, 1)])
-        @test_nowarn check_thread_repetitions(subset(trials, reverse(eachindex(trials.repetition))))
-        @test load_bound([19.95, 19.0]) == "20"
-        @test_throws "processor load" load_bound([20.01, 19.0])
-        @test_throws "processor load" load_bound([NaN, 19.0])
-        ids = findall(==(2), trials.default_threads)
-        duplicate = collect(eachindex(trials.repetition))
-        duplicate[last(ids)] = first(ids)
-        @test_throws "complete set" check_thread_repetitions(subset(trials, duplicate))
-        shifted = deepcopy(trials)
-        shifted.repetition[ids] .+= 1
-        @test_throws "complete set" check_thread_repetitions(shifted)
-        wrong = deepcopy(trials)
-        wrong.forward_seconds[first(ids)] *= 2
-        @test_throws "paired times" check_thread_ratios(wrong)
+        @test sort(collect(zip(trials.default_threads, trials.interactive_threads))) == [(1, 0), (2, 0)]
+        @test all(k -> trials.ad_over_forward[k] == trials.ad_instructions[k] / trials.forward_instructions[k],
+                  eachindex(trials.default_threads))
     end
 
-    @testset "The 3D reference grid and default schedule agree with the headers" begin
-        t = previous3d("cylinder")
-        t.nt[only(findall(==("two_level"), t.method))] = 320
-        @test_throws "wrong 3D grid" check_3d_grid(t, "cylinder"; previous=true)
-        t = table(joinpath(BENCH, "ad3d_cylinder.csv"))
+    @testset "The 3D reference grid and default schedules agree with the headers" begin
+        cylinder() = table(joinpath(BENCH, "ad3d_cylinder.csv"))
+        native(t) = only(findall(==("native_two_level"), t.method))
+        t = cylinder()
+        t.nt[native(t)] = 320
+        @test_throws "wrong 3D grid" check_3d_grid(t, "cylinder")
+        t = cylinder()
+        t.segment_size[native(t)] += t.block_size[native(t)]
+        @test_throws "wrong native 3D schedule" check_3d_grid(t, "cylinder")
+        t = cylinder()
         t.replayed_steps[only(findall(==("two_level"), t.method))] -= 1
         @test_throws "replay" check_3d_grid(t, "cylinder")
     end
@@ -375,20 +392,30 @@ legacy(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :stop_re
         end
     end
 
-    @testset "Benchmark parts and the historical schedule" begin
-        r = row(previous3d("cylinder"), :method, "two_level")
-        @test_nowarn check_3d_time(r)
-        @test_throws "paired cost" check_3d_time(merge(r, (; paired_over_forward=100.0)))
-        e = row(table(joinpath(BENCH, "ad3d_extruded.csv")), :method, "two_level")
-        @test_throws "3D hand reference" check_3d_time(merge(e, (; hand_adjoint_minimum_seconds=e.hand_adjoint_seconds / 2)))
-        sweep = previous3d("cylinder_blocks")
-        @test_throws "3D methods" check_scale(subset(sweep, 1:2), "cylinder_blocks")
-        @test_throws "3D methods" check_scale(subset(sweep, 1:length(sweep.method)-1), "cylinder_blocks")
+    @testset "Benchmark parts and the schedules of the forward step as it stands" begin
+        r = row(table(joinpath(BENCH, "ad3d_cylinder.csv")), :method, "native_two_level")
+        @test isequal(check_3d_count(r), r)
+        for change in ((; instructions=0.0), (; instructions=r.instructions + 0.5), (; held_bytes=r.allocated_bytes + 1))
+            @test_throws "invalid 3D count or memory" check_3d_count(merge(r, change))
+        end
+        # The blocks of a gradient are predicted from short blocks; a forward solve or hand adjoint has none.
+        for change in ((; block_slope=NaN), (; block_slope=0.0), (; predicted_blocks=0.0))
+            @test_throws "not predicted from short blocks" check_3d_count(merge(r, change))
+        end
+        e = row(table(joinpath(BENCH, "ad3d_extruded.csv")), :method, "hand_adjoint")
+        @test isequal(check_3d_count(e), e)
+        for change in ((; block_slope=1.0), (; predicted_blocks=1.0))
+            @test_throws "not predicted from short blocks" check_3d_count(merge(e, change))
+        end
+        sweep = table(joinpath(BENCH, "ad3d_cylinder_native.csv"))
+        @test_nowarn check_scale(sweep, "cylinder_native")
+        @test_throws "3D methods" check_scale(subset(sweep, 1:2), "cylinder_native")
+        @test_throws "3D methods" check_scale(subset(sweep, 1:length(sweep.method)-1), "cylinder_native")
         invalid = deepcopy(sweep)
         invalid.block_size[1] += 1
-        @test_throws "block and segment" check_scale(invalid, "cylinder_blocks")
+        @test_throws "block and segment" check_scale(invalid, "cylinder_native")
         sweep.restart_bytes[1] += 1
-        @test_throws "checkpoint or replay" check_scale(sweep, "cylinder_blocks")
+        @test_throws "checkpoint or replay" check_scale(sweep, "cylinder_native")
         mktempdir() do dir
             for name in readdir(BENCH)
                 startswith(name, "ad3d") && endswith(name, ".csv") || continue

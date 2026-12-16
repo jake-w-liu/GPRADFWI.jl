@@ -9,7 +9,7 @@ using Random
 using Statistics
 
 include("test_constants.jl")
-include("test_peak_memory.jl")
+include("test_instruction_count.jl")
 include("test_benchmark_checkpoint_blocks.jl")
 include("test_benchmark_gradients.jl")
 include("test_benchmark_ad3d.jl")
@@ -26,7 +26,6 @@ include("test_hand_adjoint.jl")
 include("test_dispersive_aggregate.jl")
 include("test_checkpoint.jl")
 include("test_ad_step.jl")
-include("test_benchmark_cache.jl")
 include("test_benchmark_split.jl")
 include("test_compact_adjoint.jl")
 include("test_hand_adjoint_regions.jl")

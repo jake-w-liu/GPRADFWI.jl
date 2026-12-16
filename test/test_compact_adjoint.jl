@@ -43,7 +43,7 @@ using Test, LinearAlgebra, GPRADFWI, Enzyme, Random
             @test hand_adjoint_gradient(x, config, obs, wave, e, d, t, s, Matrix(mask), mode) ≈
                   compact.gradient rtol=1e-14
         end
-        # A malformed background formerly reached unchecked flat-parameter writes.
+        # A malformed background must not reach unchecked flat-parameter writes.
         @test_throws DimensionMismatch hand_adjoint_gradient(e[mask], config, obs, wave,
             e[1:3, 1:3], d, t, s, mask)
         bad_obs = copy(obs)

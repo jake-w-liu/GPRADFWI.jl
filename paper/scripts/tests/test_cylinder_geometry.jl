@@ -7,7 +7,7 @@ include(joinpath(PKG,"examples","scenes3d.jl"))
     antennas = vcat(scene.sources,scene.receivers)
     labels = vcat(fill("source",length(scene.sources)),fill("receiver",length(scene.receivers)))
     function check_table(path)
-        rows, header = readdlm(path,',',Any;header=true)
+        rows, header = readdlm(path,',',Any;header=true,comments=true)
         @test vec(header) == ["item","component","x_m","y_m"]
         @test rows[:,1] == labels
         @test rows[:,2] == [String(p.component) for p in antennas]

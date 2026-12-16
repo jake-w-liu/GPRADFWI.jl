@@ -1,5 +1,8 @@
 using Test, LinearAlgebra, Random, GPRADFWI
 
+# The memory trace of examples/memory_count.jl (as in test_ad_step.jl, which defines it first in the suite).
+@isdefined(traceable) || @eval traceable() = Sys.iswindows() && Sys.ARCH === :x86_64 && !isnothing(Sys.which(get(ENV, "GPR_CC", "gcc")))
+
 # A 3D problem with voxel permittivity, `np` poles and a window of the given kind.
 function _window3_problem(dims, npml, np, kind; nt=40, component=:Ey, rng=Xoshiro(11))
     grid = YeeGrid3D(dims...; spacing=(0.010, 0.012, 0.009), npml)
@@ -84,22 +87,31 @@ end
     end
 
     @testset "The 3D reverse sweep stores no field values" begin
-        # As in 2D (test_ad_step.jl): a child process samples the resident memory during
-        # one gradient of 300 steps on 40 x 36 x 32 cells (16 MB, of which 4.7 MB are the
-        # record), during one on a larger window and during the Enzyme sweep of the native
-        # step over 60 steps, which tapes about 28 field components per step (629 MB).
-        child = joinpath(@__DIR__, "ad_tape3d_child.jl")
-        output = read(`$(Base.julia_cmd()) --startup-file=no --threads=1,1 --project=$(Base.active_project()) $child`, String)
-        value(name) = parse(Int, last(split(only(filter(startswith(name * " "), split(output, '\n'))))))
-        @test value("blocks") == 1
-        @test value("rise") < value("record") + 40_000_000
-        @test value("native rise") > value("native field per step")
-        # Per step, the window sweep holds less than a twentieth of the native sweep.
-        @test 20 * value("rise") / 300 < value("native rise") / 60
-        # On a window of 18 x 18 x 18 voxels the sweep holds little beyond its record of 126 MB.
-        # Enzyme stored the constant coefficients of every window edge and step (another 105 MB)
-        # while `_ad3_e_active!` read each of them twice.
-        @test value("large rise") < value("large record") + 40_000_000
+        # As in 2D (test_ad_step.jl), a child process counts the bytes of gradients of 300
+        # and 150 steps on 40 x 36 x 32 cells, on a small window and on one of 18 x 18 x 18
+        # voxels, and of the Enzyme sweep of the native step over 60 steps. Beyond the record,
+        # the 150 further steps add less than a hundredth of one field per step on both
+        # windows; Enzyme stored the constant coefficients of every window edge and step
+        # (350 kB per step on the larger window) while `_ad3_e_active!` read each of them twice.
+        if !traceable()
+            @info "Skipping the count of Enzyme's 3D records: the memory trace needs Windows on an x86-64 processor and a C compiler"
+            @test_skip false
+        else
+            child = joinpath(@__DIR__, "ad_tape3d_child.jl")
+            output = read(`$(Base.julia_cmd()) --startup-file=no --threads=1,0 --project=$(Base.active_project()) $child`, String)
+            value(name) = parse(Int, last(split(only(filter(startswith(name * " "), split(output, '\n'))))))
+            @test value("traced calls") > 0
+            for name in ("", "large ")
+                @test value(name * "blocks") == 1
+                beyond = (value(name * "bytes") - value(name * "record")) -
+                         (value(name * "half bytes") - value(name * "half record"))
+                @test 0 <= beyond < 150 * value("field") / 100
+            end
+            # The native sweep records more than one field per step, and per step the window
+            # sweep allocates less than a twentieth of it.
+            @test value("native bytes") > 60 * value("field")
+            @test 20 * value("bytes") / 300 < value("native bytes") / 60
+        end
     end
 
     @testset "Allocations per receiver and step" begin

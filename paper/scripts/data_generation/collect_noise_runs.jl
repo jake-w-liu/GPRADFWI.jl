@@ -1,6 +1,6 @@
 # Gather the summaries of the noisy inversions (exp_noise.jl writes one file per noise level
 # and seed to data/noise_runs) into one table, data/noise_summary.csv, which Fig. 5 plots.
-# The rows keep the order of the sorted file names, as the figure read them before.
+# The rows keep the order of the sorted file names.
 #   julia collect_noise_runs.jl
 const DATA_ROOT = normpath(get(ENV, "GPR_DATA", joinpath(@__DIR__, "..", "..", "data")))
 const DATA = haskey(ENV, "GPR_SMOKE") ? joinpath(DATA_ROOT, "smoke") : DATA_ROOT

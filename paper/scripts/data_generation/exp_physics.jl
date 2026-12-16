@@ -21,7 +21,7 @@ end
 eps_model, sigma_model = pole_free(host...)
 eps_target, _ = pole_free(ctx.eps_inf_true, ctx.deps_true, ctx.tau_true, ctx.sigma_true)
 none = zeros(size(eps_model))
-seconds = @elapsed r = run_fwi_multisource(
+r = run_fwi_multisource(
     ctx.configs, ctx.obs_datas_clean, ctx.src_waveforms, eps_model, none, none, sigma_model,
     ctx.param_mask; max_iter=MAX_ITER, param_type=:eps_inf, gradient_backend=:checkpointed,
     lambda=1.0, verbose=false)
@@ -31,7 +31,7 @@ row = (; model=case, iterations=r.n_iter, data_initial=first(r.loss_data_history
          data_final=last(r.loss_data_history), data_reduction_pct=reduction_pct(r.loss_data_history),
          host_sigma_layer1=sigma_model[ctx.pipe_cx, ctx.layer1_top + 5],
          target_start=start, target_goal=goal, target_mean=found,
-         contrast_recovery_pct=100 * (found - start) / (goal - start), wall_seconds=seconds)
+         contrast_recovery_pct=100 * (found - start) / (goal - start))
 write_rows(joinpath(DATA, "physics_$(case).csv"), [row]; comment=provenance() * "; host_sigma_layer1 in S/m")
 write_rows(joinpath(DATA, "physics_$(case)_history.csv"), history_rows(r); comment=provenance())
 write_rows(joinpath(DATA, "physics_$(case)_profile.csv"),
