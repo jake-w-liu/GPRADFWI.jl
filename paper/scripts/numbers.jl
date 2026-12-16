@@ -1038,6 +1038,9 @@ from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreemen
     words = Dict("2" => "two", "3" => "three", "4" => "four", "5" => "five", "6" => "six", "7" => "seven", "8" => "eight", "9" => "nine")
     define("numStepSpeedup", get(words, factor, factor))
     define("numStepHandReference", sig(speedup, 2))
+    # The caption of Table 3 compares the AD step with all the listed AD gradients.
+    over_forward(ad) < min(over_forward(cell_blocks), over_forward(cell_sweep)) ||
+        error("the AD step is not the cheapest AD gradient in Table 3")
     # Section 3.1: tests in the loop body enlarge the record.
     values_per_cell_step(cell_sweep) > values_per_cell_step(region_sweep) ||
         error("the cell-test record is not larger than the region-loop record; revise Section 3.1")

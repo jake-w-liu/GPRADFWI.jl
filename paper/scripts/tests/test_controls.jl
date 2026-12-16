@@ -166,7 +166,15 @@ end
         estimate(i) = split(only(filter(startswith("$i,24,22,"), rows)), ',')[9]
         swap = [(ad_file, ["i" => "$i", "j" => "24", "k" => "22"], "eps_est", estimate(j))
                 for (i,j) in ((28,29), (29,28))]
+        loops = readlines(joinpath(data, "bench", "loops_primary.csv"))
+        header = split(first(filter(l -> !startswith(l, '#'), loops)), ',')
+        fields = split(only(filter(startswith("primary,cell_tests,ad,200,170,1028,2091,7,24,"), loops)), ',')
+        cell = NamedTuple{Tuple(Symbol.(header))}(Tuple(something(tryparse(Float64, s), s) for s in fields))
         cases = (
+            ("cheapest AD gradient", [("bench/loops_primary.csv",
+                ["loops" => "cell_tests", "mode" => "ad", "block_size" => "24"], string(k), getproperty(cell, k)/8)
+                for k in (:median_seconds, :minimum_seconds, :time_over_own_forward,
+                          :time_over_hand_adjoint, :paired_over_forward, :paired_over_hand)]),
             ("the scaling changes the sign", [("joint_runs/joint_unscaled.csv", ["case" => "unscaled"], "est_sigma_contrast", -0.04)]),
             ("differ visibly", [("primary_summary.csv", ["gradient" => "hand_adjoint"], "max_abs_difference_from_ad", 0.5)]),
             ("at 10 dB the RMSE", [(f, ["snr_db" => "10", "seed" => "$s"], "rmse", 3.0)
