@@ -68,10 +68,18 @@ keeps the others busy; their driver does.
 function processor_environment(k=1; together=false)
     environment = copy(ENV)
     together && delete!(environment, "GPR_BENCH_MAX_OTHER_LOAD")
-    listed = split(get(ENV, "GPR_BENCH_CPUS", ""), ','; keepempty=false)
-    isempty(listed) && return environment
-    k <= length(listed) || error("GPR_BENCH_CPUS names $(length(listed)) processors and $k processes run together")
-    environment["GPR_BENCH_CPU"] = listed[k]
+    if !haskey(environment, "GPR_BENCH_CPUS")
+        together && k > 1 && haskey(environment, "GPR_BENCH_CPU") &&
+            throw(ArgumentError("use GPR_BENCH_CPUS to assign distinct processors to $k processes"))
+        return environment
+    end
+    listed = split(environment["GPR_BENCH_CPUS"], ','; keepempty=true)
+    k <= length(listed) || throw(ArgumentError("GPR_BENCH_CPUS names $(length(listed)) processors and $k processes run together"))
+    cpus = [something(tryparse(Int, id), -1) for id in listed]
+    all(>=(0), cpus) || throw(ArgumentError("GPR_BENCH_CPUS must list nonnegative processor numbers"))
+    together && !allunique(@view cpus[1:k]) &&
+        throw(ArgumentError("the first $k processors in GPR_BENCH_CPUS must be distinct"))
+    environment["GPR_BENCH_CPU"] = string(cpus[k])
     return environment
 end
 

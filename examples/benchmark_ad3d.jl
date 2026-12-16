@@ -335,6 +335,11 @@ const AD3D_HEADER = "scale,method,nx,ny,nz,nt,mask_voxels,threads,repeats,block_
 "Position of the column `name` in a row of the table."
 ad3d_column(name) = something(findfirst(==(name),split(AD3D_HEADER,',')))
 
+function ad3d_group(method)
+    together = match(r"^(.*)_x([1-9][0-9]*)$",method)
+    return isnothing(together) ? (method,1) : (together[1],parse(Int,together[2]))
+end
+
 function compare_ad3d(io,scales=keys(AD3D_METHODS))
     bound = haskey(ENV,"GPR_BENCH_CPUS") ? " bound to one of the logical processors $(ENV["GPR_BENCH_CPUS"])" : ""
     println(io,"# One shot per row, fresh processes with one computing thread$bound; Julia $VERSION, Enzyme $(Base.pkgversion(GPRADFWI.Enzyme)), $(Sys.cpu_info()[1].model), $(Sys.KERNEL).")
@@ -344,8 +349,7 @@ function compare_ad3d(io,scales=keys(AD3D_METHODS))
     println(io,AD3D_HEADER)
     project = dirname(Base.active_project())
     for scale in scales, method in AD3D_METHODS[scale]
-        together = match(r"^(.*)_x([1-9][0-9]*)$",method)
-        base,copies = isnothing(together) ? (method,1) : (together[1],parse(Int,together[2]))
+        base,copies = ad3d_group(method)
         worker = `$(Base.julia_cmd()) --startup-file=no --threads=1,1 --project=$project $(@__FILE__) --trial $scale $base`
         if copies == 1
             # The trial's error output goes to a file of its own, so that a crash leaves a trace.
@@ -357,8 +361,9 @@ function compare_ad3d(io,scales=keys(AD3D_METHODS))
             # Each of the processes counts the others as other work.
             load_column = ad3d_column("other_load_processors")
             other_load(rows) = median(parse.(Float64,getindex.(rows,load_column))) - (copies-1)
+            environments = [processor_environment(k;together=true) for k in 1:copies]
             rows = measure_quietly(other_load) do
-                tasks = [Threads.@spawn read(setenv(worker,processor_environment(k;together=true)),String) for k in 1:copies]
+                tasks = [Threads.@spawn read(setenv(worker,env),String) for env in environments]
                 # Wait for every process before reporting a failure, so none is left running.
                 outputs = map(t -> try fetch(t) catch err; err end, tasks)
                 failed = findfirst(o -> o isa Exception, outputs)
@@ -390,6 +395,9 @@ function ad3d_arguments(args)
     scales = isempty(names) ? keys(AD3D_METHODS) : Tuple(Symbol.(names))
     all(scale -> haskey(AD3D_METHODS, scale), scales) ||
         throw(ArgumentError("usage: benchmark_ad3d.jl [output.csv] [$(join(keys(AD3D_METHODS), '|')) ...]"))
+    # Validate the largest group before opening the output or running any trial.
+    copies = maximum(last(ad3d_group(m)) for scale in scales for m in AD3D_METHODS[scale])
+    processor_environment(copies; together=copies > 1)
     return path, scales
 end
 

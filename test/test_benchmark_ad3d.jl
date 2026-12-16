@@ -20,14 +20,45 @@ end
     @test ad3d_lengths(560, 103, nothing) == (103, nothing)
 end
 
+@testset "The 3D benchmark checks processor assignments before opening the CSV" begin
+    withenv("GPR_BENCH_CPU" => nothing, "GPR_BENCH_CPUS" => nothing) do
+        args = ["out.csv", "cylinder_together"]
+        expected = ("out.csv", (:cylinder_together,))
+        @test ad3d_arguments(args) == expected
+        @test !haskey(processor_environment(5; together=true), "GPR_BENCH_CPU")
+        withenv("GPR_BENCH_CPUS" => "19,18,9,8,7", "GPR_BENCH_MAX_OTHER_LOAD" => "0.5") do
+            @test ad3d_arguments(args) == expected
+            workers = [processor_environment(i; together=true) for i in 1:5]
+            @test [w["GPR_BENCH_CPU"] for w in workers] == ["19","18","9","8","7"]
+            @test all(w -> !haskey(w, "GPR_BENCH_MAX_OTHER_LOAD"), workers)
+        end
+        withenv("GPR_BENCH_CPUS" => "19") do
+            @test ad3d_arguments(["cylinder"]) == (nothing, (:cylinder,))
+            @test_throws ArgumentError ad3d_arguments(args)
+            @test_throws ArgumentError ad3d_arguments(["out.csv"])
+        end
+        withenv("GPR_BENCH_CPU" => "19") do
+            @test_throws ArgumentError ad3d_arguments(args)
+        end
+        for ids in ("19,18,9,8,19","19,18,9,8,019",",,,,","1,,2,3,4,5","1,2,3,4,-1","1,2,3,4,X")
+            withenv("GPR_BENCH_CPUS" => ids) do
+                @test_throws ArgumentError ad3d_arguments(args)
+                @test_throws ArgumentError processor_environment(5; together=true)
+            end
+        end
+    end
+end
+
 @testset "3D scale names cannot overwrite a file" begin
-    @test ad3d_arguments(String[]) == (nothing, keys(AD3D_METHODS))
-    @test ad3d_arguments(["cylinder"]) == (nothing, (:cylinder,))
-    @test ad3d_arguments(["small", "extruded"]) == (nothing, (:small, :extruded))
-    @test ad3d_arguments(["out.csv", "cylinder"]) == ("out.csv", (:cylinder,))
-    @test ad3d_arguments(["out.csv"]) == ("out.csv", keys(AD3D_METHODS))
-    @test_throws ArgumentError ad3d_arguments(["out.csv", "unknown"])
-    @test_throws ArgumentError ad3d_arguments(["cylinder", "unknown"])
+    withenv("GPR_BENCH_CPU" => nothing, "GPR_BENCH_CPUS" => nothing) do
+        @test ad3d_arguments(String[]) == (nothing, keys(AD3D_METHODS))
+        @test ad3d_arguments(["cylinder"]) == (nothing, (:cylinder,))
+        @test ad3d_arguments(["small", "extruded"]) == (nothing, (:small, :extruded))
+        @test ad3d_arguments(["out.csv", "cylinder"]) == ("out.csv", (:cylinder,))
+        @test ad3d_arguments(["out.csv"]) == ("out.csv", keys(AD3D_METHODS))
+        @test_throws ArgumentError ad3d_arguments(["out.csv", "unknown"])
+        @test_throws ArgumentError ad3d_arguments(["cylinder", "unknown"])
+    end
 end
 
 end
