@@ -74,12 +74,32 @@ if [[ ${refuse_join:-} && ${!#} == "$GPR_DATA/bench/ad3d.csv" ]]; then
     touch "$GPR_DATA/refused"
     exit 71
 fi
-exec "$real_mv" "$@"
+"$real_mv" "$@" || exit $?
+if [[ -n ${interrupt_after:-} && ${!#} == "$GPR_DATA/$interrupt_after" && ! -f "$GPR_DATA/interrupted" ]]; then
+    # Only signal this test's launcher, and only once, so rollback can run.
+    [[ $PPID == "$test_launcher" ]] || exit 72
+    touch "$GPR_DATA/interrupted"
+    kill -TERM "$test_launcher"
+fi
 SH
             chmod +x "$root/bin/mv"
             if refuse_join=1 outcome=fresh bash "$here/run_benchmarks.sh" extruded ad3d; then exit 1; fi
             [[ -e $root/refused && $(<"$root/bench/ad3d.csv") == retained ]]
             cmp "$fixture" "$root/bench/ad3d_extruded.csv"
+            # Bash dispatches a pending signal between mv and the next command.
+            # Interrupt the first and last tables, then the success marker.
+            for target in bench/ad3d_extruded.csv bench/ad3d.csv logs/bench_ad3d.exit; do
+                rm -f "$root/interrupted"
+                status=0
+                interrupt_after=$target outcome=fresh bash -c '
+                    export test_launcher=$$
+                    exec bash "$1" extruded ad3d
+                ' _ "$here/run_benchmarks.sh" || status=$?
+                [[ $status == 143 && -e $root/interrupted && ! -e $root/logs/bench_ad3d.exit ]]
+                [[ $(<"$root/bench/ad3d.csv") == retained ]]
+                cmp "$fixture" "$root/bench/ad3d_extruded.csv"
+                [[ -z $(find "$root" -name '.gpr-*' -print -quit) ]]
+            done
             outcome=fresh bash "$here/run_benchmarks.sh" ad3d extruded
             [[ $(grep -c '^extruded,.*,3,4096$' "$root/bench/ad3d.csv") == 3 ]]
             [[ $(<"$root/logs/bench_ad3d.exit") == 0 ]]

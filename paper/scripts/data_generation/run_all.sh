@@ -19,12 +19,21 @@ smoke=${GPR_SMOKE+/smoke}
 data="${GPR_DATA:-$here/../../data}$smoke"
 
 dirs=() locks=() replaced=()
+pending_success=
 declare -A inputs=()
 rollback() {
   local i old
+  # A signal can arrive after mv installs the success record but before
+  # the shell commits the tables. Invalidate that record before restoring.
+  if [[ -n $pending_success ]]; then
+    rm -f -- "$pending_success" || return 1
+    pending_success=
+  fi
   for i in "${!replaced[@]}"; do
     old="$work/.old-$i"
-    if [[ -e $old ]]; then mv -f -- "$old" "${replaced[i]}" || return 1
+    if [[ -e $old ]]; then
+      # Before a failed rename the backup can still link to the target.
+      [[ $old -ef ${replaced[i]} ]] || mv -f -- "$old" "${replaced[i]}" || return 1
     else rm -f -- "${replaced[i]}" || return 1; fi
     unset 'replaced[i]'
   done
@@ -99,8 +108,9 @@ publish_tables() {
       old="$work/.old-${#replaced[@]}"
       ln -- "$target" "$old" 2>/dev/null || cp -p -- "$target" "$old" || return 1
     fi
-    mv -f -- "$file" "$target" || return 1
+    # Bash dispatches pending signals immediately after the external mv.
     replaced+=("$target")
+    mv -f -- "$file" "$target" || return 1
   done
 }
 run_logged() {
@@ -111,12 +121,13 @@ run_logged() {
   if (( status == 0 )) && [[ $publish == yes || $publish == worker ]]; then
     publish_tables "$publish" >>"$log.log" 2>&1 || status=1
   fi
-  if (( status != 0 )); then rollback || exit 1; fi
+  if (( status != 0 )); then rollback || exit 1
+  else pending_success="$log.exit"; fi
   if ! { printf '%s\n' "$status" >"$log.exit.part" && mv -f -- "$log.exit.part" "$log.exit"; }; then
     rollback || exit 1
     return 1
   fi
-  replaced=()
+  replaced=() pending_success=
   (( status == 0 ))
 }
 
