@@ -57,13 +57,20 @@ const AD3D_METHODS = (small=("forward","forward_cell_tests","hand_adjoint","one_
 # the record of one step is measured. The other scales use the random voxel
 # model below.
 const AD3D_SHORT_STEPS = 24
+# The record on which the blocks of a scale are calibrated: its first 12 steps, which blocks of 2, 3 and
+# 4 steps divide. A block executes the same instructions for every record length on the same grid,
+# whereas a long record with blocks of a few steps would store hundreds of states (about 0.5 GB each
+# on the extruded grid).
+const AD3D_CALIBRATION_STEPS = 12
 
-function ad3d_problem(scale)
+# The problem of a scale, or its first `steps` steps (the data are computed for those steps).
+function ad3d_problem(scale; steps=nothing)
     if scale in (:cylinder,:cylinder_blocks,:cylinder_native,:extruded,:extruded_short)
         cylinder = scale in (:cylinder,:cylinder_blocks,:cylinder_native)
         s = cylinder ? cylinder3d_scene() : extruded3d_scene()
         src = s.sources[cld(length(s.sources),2) + (cylinder ? 2 : 0)]
         w = scale == :extruded_short ? s.wave[1:AD3D_SHORT_STEPS] : s.wave
+        isnothing(steps) || (w = w[1:steps])
         data = forward3d(s.grid,s.truth,src,s.receivers,w)
         return (; g=s.grid,m=iterate_like(s.host,s.window),src,rx=s.receivers,mask=s.window,w,data)
     end
@@ -81,7 +88,7 @@ function ad3d_problem(scale)
     mask[(c[1]-5):(c[1]+6),(c[2]-3):(c[2]+4),c[3]:(c[3]+5)] .= true
     truth = copy(base)
     truth[mask] .+= .8
-    t = (1:nt) .- 18
+    t = (1:something(steps,nt)) .- 18
     w = 1e-6 .* exp.(-(t ./ 6).^2) .* cos.(.2 .* t)
     data = forward3d(g,medium(truth),src,rx,w)
     return (; g,m=medium(base),src,rx,mask,w,data)
@@ -224,10 +231,27 @@ calibration_kind(native) = native ? POINT_NATIVE_BLOCK_3D : GPRADFWI._POINT_AD_B
 calibration_group(scale,method) = (scale,startswith(method,"native_"),endswith(method,"_poles"))
 predicting() = get(ENV,"GPR_COUNT_PREDICT","1") != "0"
 
-# `measure` is `instructions` (the row's count), `memory` (its bytes) or `calibrate` (the count of the first
-# block of `L` steps of the row's kind, printed for compare_ad3d).
-function ad3d_trial(scale,method,measure,L=0)
-    measure in ("instructions","memory","calibrate") || throw(ArgumentError("measure instructions, memory or calibrate"))
+# The count of the first block of `L` steps of the kind of a row's gradient, on the first
+# AD3D_CALIBRATION_STEPS steps of the row's problem (printed for compare_ad3d).
+function ad3d_calibrate(scale,method,L)
+    calibrates(method) || throw(ArgumentError("$method predicts no blocks"))
+    load_counter(; hook=GPRADFWI._COUNT_POINT, point=GPRADFWI._count_point)
+    native,poles = startswith(method,"native_"),endswith(method,"_poles")
+    p = ad3d_problem(scale; steps=AD3D_CALIBRATION_STEPS)
+    gradient(q,B) = native ? native_ad_gradient3d(q.g,q.m,q.src,q.rx,q.w,q.data;q.mask,block_size=B,segment_size=nothing,
+                                                  pole_gradients=poles) :
+                    ad_gradient3d(q.g,q.m,q.src,q.rx,q.w,q.data;q.mask,block_size=B,segment_size=nothing,pole_gradients=poles)
+    small = compile_problem(p)
+    coefficient_storage(small) == coefficient_storage(p) ||
+        error("the compile problem has another coefficient storage than the counted problem")
+    gradient(small,min(L,3)); gradient(small,min(L,3))
+    GPRADFWI.KA.zeros(GPRADFWI.KA.CPU(),Float64,2^17+1)
+    println(block_count(B -> gradient(p,B),calibration_kind(native),L))
+end
+
+# `measure` is `instructions` (the row's count) or `memory` (its bytes).
+function ad3d_trial(scale,method,measure)
+    measure in ("instructions","memory") || throw(ArgumentError("measure instructions or memory"))
     # Enzyme's records of numbers are counted only in the memory process, before any gradient is compiled.
     measure == "memory" ? count_records!() : load_counter(; hook=GPRADFWI._COUNT_POINT, point=GPRADFWI._count_point)
     p = ad3d_problem(scale)
@@ -258,11 +282,6 @@ function ad3d_trial(scale,method,measure,L=0)
     # The CPU backend of KernelAbstractions fills a workspace above 1 MiB with zeros through a kernel,
     # which it compiles at the first such workspace; the grid of a few cells has none.
     GPRADFWI.KA.zeros(GPRADFWI.KA.CPU(),Float64,2^17+1)
-    if measure == "calibrate"
-        calibrates(method) || throw(ArgumentError("$method predicts no blocks"))
-        println(block_count(B -> evaluate(p,B,nothing),calibration_kind(native),L))
-        return
-    end
     if measure == "memory"
         memory = held_memory(() -> evaluate(p,block); hook=GPRADFWI._COUNT_POINT,
                              transient=(GPRADFWI._POINT_AD_BLOCK_3D,POINT_NATIVE_BLOCK_3D))
@@ -274,8 +293,13 @@ function ad3d_trial(scale,method,measure,L=0)
         kind = calibration_kind(native)
         # compare_ad3d passes the calibration of the row's group; a trial run alone calibrates itself.
         given = tryparse.(Int,(get(ENV,"GPR_COUNT_INTERCEPT",""),get(ENV,"GPR_COUNT_SLOPE","")))
-        calibration = any(isnothing,given) ? calibrate_blocks!(B -> evaluate(p,B,nothing),kind) :
-                      (InstructionCount.predict!(kind,given...); (intercept=given[1],slope=given[2]))
+        if any(isnothing,given)
+            short = ad3d_problem(scale; steps=AD3D_CALIBRATION_STEPS)
+            calibration = calibrate_blocks!(B -> evaluate(short,B,nothing),kind)
+        else
+            InstructionCount.predict!(kind,given...)
+            calibration = (intercept=given[1],slope=given[2])
+        end
     end
     tally = counted(() -> evaluate(p,block))
     result = tally.value
@@ -324,8 +348,8 @@ ad3d_column(name) = something(findfirst(==(name),split(AD3D_HEADER,',')))
 function compare_ad3d(io,scales=keys(AD3D_METHODS))
     println(io,"# One shot per row, counted in a fresh process with one thread; $(provenance(threads=false)), $(Sys.KERNEL).")
     println(io,"# instructions are those of one call (instruction_count.jl); predicted_blocks blocks were counted as block_intercept + block_slope * B ",
-            "from single-level blocks of 2 and 4 steps, checked on 3, each counted in a process of its own once for the rows ",
-            "of the same step and unknowns. held_bytes is the memory that the call holds and allocated_bytes ",
+            "from single-level blocks of 2 and 4 steps, checked on 3, on the first 12 steps of the record, each counted in a ",
+            "process of its own once for the rows of the same step and unknowns. held_bytes is the memory that the call holds and allocated_bytes ",
             "the bytes that it allocates, Enzyme's records included, measured in a second fresh process (memory_count.jl).")
     println(io,"# state_bytes is one field state, restart_bytes the stored states, hand_history_bytes the forward history kept by the hand adjoint and record_bytes the record of one reverse-mode block.")
     println(io,"# The gradient columns give the relative difference from the hand-derived adjoint.")
@@ -393,7 +417,7 @@ if abspath(PROGRAM_FILE)==@__FILE__
     elseif length(ARGS)==4 && ARGS[1]=="--calibrate"
         scale = Symbol(ARGS[2])
         haskey(AD3D_METHODS,scale) && ARGS[3] in AD3D_METHODS[scale] || error("unknown scale or method")
-        ad3d_trial(scale,ARGS[3],"calibrate",parse(Int,ARGS[4]))
+        ad3d_calibrate(scale,ARGS[3],parse(Int,ARGS[4]))
     else
         path, scales = ad3d_arguments(ARGS)
         if isnothing(path)
