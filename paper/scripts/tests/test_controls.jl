@@ -171,6 +171,7 @@ end
         fields = split(only(filter(startswith("primary,cell_tests,ad,200,170,1028,2091,7,24,"), loops)), ',')
         cell = NamedTuple{Tuple(Symbol.(header))}(Tuple(something(tryparse(Float64, s), s) for s in fields))
         cases = (
+            ("write more values per cell", [("bench/scatter_primary.csv", ["form" => "scatter"], "stores_per_cell", 2)]),
             ("four unused transmitter positions", [("dispersive_joint/primary_four_material_metrics.csv",
                 ["case" => "four_material"], "heldout_sources", 2)]),
             ("over 99% of the data energy", [("noise_band.csv", ["snr_db" => "30"], "data_share_in_band", 0.99)]),

@@ -1248,6 +1248,8 @@ from("numScatterStores", "numGatherStores", "numScatterOverForward", "numGatherO
     t = table(joinpath(BENCH, "scatter_primary.csv"))
     form(name) = timed(row(t, :form, name))
     scatter, gather = form("scatter"), form("gather")
+    scatter.stores_per_cell > gather.stores_per_cell ||
+        error("the scattering reverse does not write more values per cell; revise the Discussion")
     define("numScatterStores", count_text(scatter.stores_per_cell)); define("numGatherStores", count_text(gather.stores_per_cell))
     define("numScatterOverForward", sig(scatter.paired_over_forward, 2)); define("numGatherOverForward", sig(gather.paired_over_forward, 2))
     ratio = scatter.paired_over_forward / gather.paired_over_forward
