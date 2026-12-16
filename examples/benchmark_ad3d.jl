@@ -3,7 +3,7 @@
 # record with the block length, and the effect of the loop structure.
 #   julia +1.13.5 --threads=1,1 --project=. examples/benchmark_ad3d.jl results.csv cylinder
 # Omit the path for standard output. Omit scales to run all of AD3D_METHODS.
-# Each row is measured in a fresh process with one computing thread. The model
+# Each worker uses a fresh process with one computing thread. The model
 # differs from voxel to voxel, as an inversion iterate does (inside the window
 # on the two scenes of the manuscript), so every method reads full coefficient
 # arrays. A process compiles on a grid of a few cells with the same types and
@@ -12,9 +12,9 @@
 # variable GPR_BENCH_REPEATS sets the number of timed calls (default 3). On
 # the extruded grids (extruded, extruded_short) that first full call is the
 # only one and is also timed.
-# Every process also times the forward solve and the hand-derived adjoint of
-# its problem (own_forward_seconds, hand_adjoint_seconds), so that the ratios
-# of a row do not compare two processes. These are medians; the fastest
+# Every gradient process also times the forward solve and, for AD, the
+# hand-derived adjoint (own_forward_seconds, hand_adjoint_seconds), so that
+# ratios compare calls in one process. These are medians. The fastest
 # repetition of the row and of the two references is written as well, because
 # other work on the machine can only lengthen a call. Every row also gives the
 # processors that the rest of the machine kept busy during its timed calls
@@ -342,10 +342,10 @@ end
 
 function compare_ad3d(io,scales=keys(AD3D_METHODS))
     bound = haskey(ENV,"GPR_BENCH_CPUS") ? " bound to one of the logical processors $(ENV["GPR_BENCH_CPUS"])" : ""
-    println(io,"# One shot per row, fresh processes with one computing thread$bound; Julia $VERSION, Enzyme $(Base.pkgversion(GPRADFWI.Enzyme)), $(Sys.cpu_info()[1].model), $(Sys.KERNEL).")
-    println(io,"# own_forward_seconds and hand_adjoint_seconds are the forward solve and the hand-derived adjoint timed in the process of the row (medians); the minimum columns give the fastest repetition. Every repetition times the method and then these references; paired_over_forward and paired_over_hand are the medians over the repetitions of the ratio of each pair.")
-    println(io,"# other_load_processors is the largest number of processors that the rest of the machine kept busy during a timed call of the row.")
-    println(io,"# peak_memory_rise_bytes is the rise of the resident memory during the first full call; hand_history_bytes is the forward history kept by the hand-derived adjoint; record_bytes is the record of one block of the reverse-mode gradient.")
+    println(io,"# One shot per worker, fresh processes with one computing thread$bound; Julia $VERSION, Enzyme $(Base.pkgversion(GPRADFWI.Enzyme)), $(Sys.cpu_info()[1].model), $(Sys.KERNEL).")
+    println(io,"# own_forward_seconds and hand_adjoint_seconds are median reference times in the same process. The minimum columns give the fastest repetition. paired_over_forward and paired_over_hand are medians of within-repetition ratios. Unavailable values are NaN. For _xK rows all references and paired ratios are NaN.")
+    println(io,"# other_load_processors is the maximum load from other processes during a worker's timed calls. For _xK rows the estimated outside load is the median of the K worker maxima minus (K - 1).")
+    println(io,"# peak_memory_rise_bytes measures the first full call, hand_history_bytes the forward history kept by the hand adjoint, and record_bytes one reverse-mode block. For _xK rows, times, allocated bytes, peak rises and high-water marks are medians across K simultaneous workers. Gradient differences are from the first worker.")
     println(io,AD3D_HEADER)
     project = dirname(Base.active_project())
     for scale in scales, method in AD3D_METHODS[scale]

@@ -20,6 +20,19 @@ end
     @test ad3d_lengths(560, 103, nothing) == (103, nothing)
 end
 
+@testset "The 3D CSV defines the simultaneous-worker statistics" begin
+    # An empty set of scales emits just the comments and column names.
+    io = IOBuffer()
+    compare_ad3d(io, ())
+    lines = split(chomp(String(take!(io))), '\n')
+    @test length(lines) == 5
+    @test lines[5] == AD3D_HEADER
+    @test occursin(r"one shot per worker"i, lines[1])
+    @test occursin(r"_xK.*references.*ratios.*NaN", lines[2])
+    @test occursin(r"_xK.*median.*worker maxima.*minus \(K - 1\)", lines[3])
+    @test occursin(r"_xK.*medians.*first worker", lines[4])
+end
+
 @testset "The 3D benchmark checks processor assignments before opening the CSV" begin
     withenv("GPR_BENCH_CPU" => nothing, "GPR_BENCH_CPUS" => nothing) do
         args = ["out.csv", "cylinder_together"]
