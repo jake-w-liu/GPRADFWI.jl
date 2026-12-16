@@ -1584,7 +1584,11 @@ from("numThreeDAdOverForward", "numThreeDHandOverForward", "numThreeDAdOverHand"
     # and with four properties (the extruded grid is checked below).
     over_forward(ad) / over_forward(hand) < 2 && over_forward(poles) / over_forward(hand_poles) < 2 ||
         error("the 3D AD gradient does not cost less than twice the hand adjoint; revise the caption of Table 5")
-    define("numThreeDAgreement", power(max(ad.eps_gradient_relative_l2, ad.sigma_gradient_relative_l2, 1e-16)))
+    # The four-property gradient also includes permittivity and conductivity.
+    bulk = (ad.eps_gradient_relative_l2, ad.sigma_gradient_relative_l2,
+            poles.eps_gradient_relative_l2, poles.sigma_gradient_relative_l2)
+    all(x -> 0 <= x < Inf, bulk) || error("invalid 3D permittivity or conductivity gradient error")
+    define("numThreeDAgreement", power(max(maximum(bulk), 1e-16)))
     # Section 4.1 and the response: the gradient with respect to all four properties costs within about
     # a tenth of that with respect to two (both numbers are given; 0.97 and 1.10 in two runs).
     abs(over_forward(poles) / over_forward(ad) - 1) < 0.15 ||

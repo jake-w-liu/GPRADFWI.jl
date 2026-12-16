@@ -217,6 +217,17 @@ end
                 write(joinpath(data, f), bytes)
             end
         end
+        # The four-property run also contributes to the quoted bound on the first two.
+        parts = [joinpath(data, "bench", f) for f in ("ad3d.csv", "ad3d_cylinder.csv")]
+        originals = read.(parts)
+        for f in parts
+            change_row(f, ["scale" => "cylinder", "method" => "two_level_poles"],
+                       "sigma_gradient_relative_l2", 1e-10)
+        end
+        @test generate_controls(data)["numThreeDAgreement"] == raw"$10^{-10}$"
+        for (f, original) in zip(parts, originals)
+            write(f, original)
+        end
         # With every table restored, the generator builds again.
         history = filter(l -> !startswith(l, '#'), readlines(joinpath(data, "primary_history.csv")))
         @test generate_controls(data)["numPrimaryIterations"] == first(split(last(history), ','))
