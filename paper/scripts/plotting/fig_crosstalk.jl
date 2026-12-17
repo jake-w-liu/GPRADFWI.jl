@@ -36,7 +36,8 @@ figure = styled() do
     # Between the two estimates near zero and the true contrast, where no curve runs.
     # Between the curves near zero and the true contrast at -4 mS/m: centred at a third of the
     # height, the box clears the run with the true pole, which rises to +0.5 mS/m.
-    boxed_legend!(sf; row=1, col=2, position=(0.97, 0.33))
+    # Fit the legend between the near-zero estimates and the true contrast.
+    boxed_legend!(sf; row=1, col=2, position=(0.97, 0.29))
     set_legend!(sf; row=1, col=2, xanchor="right", yanchor="middle")
     tags!(sf, 'a':'b')
     sf

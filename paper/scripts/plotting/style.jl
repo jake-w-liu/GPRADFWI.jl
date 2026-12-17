@@ -41,6 +41,9 @@ math(body) = raw"$" * body * raw"$"
 "Typeset the tick labels of every axis and colorbar with MathJax."
 function math_ticks!(fig)
     plot = fig isa SubplotFigure ? fig.fig : fig
+    # Chromium also prints the interactive toolbar when it is visible.
+    # Disable it before layout so export is independent of pointer position.
+    plot.config.displayModeBar = false
     updates = Dict{Symbol,Any}()
     for key in keys(plot.layout.fields)
         name = String(key)
