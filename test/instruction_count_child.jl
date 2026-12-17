@@ -16,9 +16,12 @@ println("point cost ", InstructionCount.POINT_COST[])
     end
     return s
 end
-counts = map(n -> counted(() -> loop(1.5, n)).instructions, (1000, 2000, 3000))
+# Use one compiled call for all four counts. Passing 2000 as a literal
+# in a different closure changed the count by one on Linux.
+@noinline count_loop(n::Int) = counted(() -> loop(1.5, n)).instructions
+counts = map(count_loop, (1000, 2000, 3000, 2000))
 println("loop 1000 ", counts[1]); println("loop 2000 ", counts[2]); println("loop 3000 ", counts[3])
-println("loop repeat ", counted(() -> loop(1.5, 2000)).instructions)
+println("loop repeat ", counts[4])
 
 # Parts marked by points, counted with the points switched off (as in every process but a counting one),
 # with every instance counted, and with the repeated instances skipped: the three counts are equal.
