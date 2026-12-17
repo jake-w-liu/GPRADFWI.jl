@@ -116,7 +116,9 @@ end
 # Field values ahead of a wavefront decay through the subnormal range, and
 # subnormal arithmetic is many times slower on x86 processors (3D forward in
 # Float32: 2.35x). The 3D processor kernels therefore flush subnormal
-# results and inputs unless a coefficient is itself subnormal. Each thread restores its previous mode after the call.
+# results and inputs unless a coefficient is subnormal or the Float32
+# transpose has to reduce its normalized seed. Each thread restores its
+# previous mode after the call.
 # A flushed region must not wait for other tasks:
 # the thread could then run unrelated code in that mode, or the task could
 # resume on another thread and restore the wrong one. Threaded steps therefore

@@ -617,6 +617,34 @@ end
     @test bytes(6)-bytes(1) < 2sizeof(single.gradient)
 end
 
+@testset "A later magnetic residual cannot erase an earlier 3D source derivative" begin
+    grid = YeeGrid3D(5,5,5;spacing=1.,dt=4eps0)
+    model = DebyeModel3D(4.,0.)
+    p = YeePoint3D(3,3,3,:Ey)
+    q = YeePoint3D(2,2,2,:Hx)
+    mask = falses(size(grid))
+    mask[3,3,3] = true
+    # No field reaches q in two steps. E1 = -4a/(eps_inf + 2sigma).
+    # Its residual rounds to -1/a. The large second pulse is fitted.
+    mode = get_zero_subnormals()
+    for (a,b) in ((0x1p-120,0x1p125),(0x1p-126,0x1p127))
+        wave = [a,b]
+        @test forward3d(grid,model,p,[p,q],wave;precision=Float32) == [-a 0.; -b 0.]
+        for remote in (0.,1.)
+            data = [inv(a) 0.; -b remote]
+            shot = gradient3d(grid,model,p,[p,q],wave,data;mask,precision=Float32)
+            @test only(shot.gradient.eps_inf) == -.25
+            @test only(shot.gradient.sigma) == -.5
+            for budget in (0,1<<20)
+                fit = run_fwi3d(grid,model,[p],[p,q],[wave],[data],mask;param_type=:material,
+                              max_iter=0,precision=Float32,keep_forward_bytes=budget,verbose=false)
+                @test fit.gradient == [-.25,-.5]
+            end
+            @test get_zero_subnormals() == mode
+        end
+    end
+end
+
 @testset "Native hand sweeps share the electric CPML strips" begin
     for width in ((0,0,0),(0,2,1),(4,3,5)), T in (Float32,Float64)
         g = YeeGrid3D(9,7,11;spacing=(.01,.013,.018),npml=width)

@@ -888,8 +888,14 @@ function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,rev
         span=_float32_seed_span(recorded,residual,plan.density.values,g.dtmu,maximum(g.invh),
                                 g.epsdt,prepared.max_cb,tape,qtape)
         next_peak=_float32_seed_band!(recorded,residual,extra,span)
-        _float32_scale_history!(tape,span)
-        isempty(qtape) || _float32_scale_history!(qtape,span)
+        if native && span.tape_shift < 0
+            # A weak sample can cross floatmin when a strong one is halved.
+            _field_mode_3d(_float32_scale_history!,false,tape,span)
+            isempty(qtape) || _field_mode_3d(_float32_scale_history!,false,qtape,span)
+        else
+            _float32_scale_history!(tape,span)
+            isempty(qtape) || _float32_scale_history!(qtape,span)
+        end
         shift+=extra+span.boost+span.tape_shift
         all(isfinite,recorded) || throw(DomainError(extrema(residual),"receiver residual exceeds the adjoint precision"))
     end
@@ -929,6 +935,12 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
             buffers.seed[]=(shift,misfit,residual_norm,next_peak,span)
             return (;misfit,residual_norm)
         end
+    end
+    # A large field can force the seed down even for a different, weak
+    # arrival. Keep its subnormal products until rescaling in Float64.
+    # Apply this to both stored and recomputed shots and every seed band.
+    if T === Float32 && native && span.boost < 0
+        prepared = merge(prepared,(;flush=false))
     end
     gradient = _r3_transpose_gradient!(prepared,plan,domain,sens,buffers,rec,T,fresh,
                                        gradient_view,weight,shift)
@@ -989,7 +1001,17 @@ function _r3_transpose_gradient!(prepared,plan,domain,sens,buffers,rec,::Type{T}
         end
     end
     _yee3_synchronize(bk)
-    gradient = if isnothing(gradient_view)
+    # Widen native products before restoring a caller's flush-to-zero mode.
+    gradient = if T === Float32 && native && !prepared.flush
+        _field_mode_3d(_r3_host_gradient!,false,grad,gradient_view,sens,np_grad,T)
+    else
+        _r3_host_gradient!(grad,gradient_view,sens,np_grad,T)
+    end
+    return _r3_rescale_gradient!(gradient,weight,shift)
+end
+
+function _r3_host_gradient!(grad,gradient_view,sens,np_grad,::Type{T}) where T
+    if isnothing(gradient_view)
         (;eps_inf=Float64.(_r3_host(grad.e)),sigma=Float64.(_r3_host(grad.s)),
           strengths=_r3_pole_gradient(grad.de,sens.strength_shift,np_grad),
           relaxation_times=_r3_pole_gradient(grad.tau,sens.time_shift,np_grad))
@@ -1011,7 +1033,6 @@ function _r3_transpose_gradient!(prepared,plan,domain,sens,buffers,rec,::Type{T}
         end
         result
     end
-    return _r3_rescale_gradient!(gradient,weight,shift)
 end
 
 """
@@ -1032,7 +1053,9 @@ backend, the forward and reverse sweeps run as native loops over the interior
 and the CPML strips, on several threads when Julia has them. They perform the
 operations of the kernels in the same order. Native sweeps flush subnormal
 inputs and results to zero unless the model, grid or CPML coefficients include
-a subnormal value. Different arithmetic modes can affect intermediate results
+a subnormal value. A native Float32 reverse sweep also preserves subnormals
+when large fields or coefficients require reducing the normalized seed.
+Different arithmetic modes can affect intermediate results
 as well as recorded fields. Differences observed in tests were at the level
 of rounding errors for fields of ordinary size (the field ahead of a
 wavefront decays through the subnormal range, in Float32 already on a grid of
