@@ -57,12 +57,11 @@ function split_thunks(a, q)
     return forward, reverse, args
 end
 
-# The reverse pass consumes the tape of the forward pass, so its forward pass runs, uncounted,
-# just before it; every other part runs once, uncounted, before it is counted.
-function counted_split_part(f, k)
-    k === :ad_reverse || return counted(getproperty(f, k))
-    f.ad_forward()
-    return counted(f.ad_reverse; warm=false)
+# The complete sequence has already run once. A second forward pass would
+# overwrite the split tape before its reverse can release it. Measure each
+# part once, in order, so the counted reverse uses the counted forward tape.
+function split_counts(f, order, counter=counted)
+    return Dict(k => counter(getproperty(f, k); warm=false).instructions for k in order)
 end
 
 # Match the per-step record layout of _ad_block_loss! without evaluating
@@ -132,7 +131,7 @@ function split_worker(scale, path)
     pairing = loop_material_gradient(p, f.a.dmaterial) ./ f.a.seed_scale
     difference = norm(pairing - combined.gradient) / norm(combined.gradient)
     difference < 1e-12 || error("the split sweep differs from checkpointed_gradient by $difference")
-    instructions = Dict(k => counted_split_part(f, k).instructions for k in order)
+    instructions = split_counts(f, order)
     serialize(path, (; instructions, order, nx=p.cfg.nx, ny=p.cfg.ny, nt=p.cfg.nt,
                      parameters=length(p.x), difference))
 end

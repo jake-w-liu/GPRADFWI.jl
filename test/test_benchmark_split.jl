@@ -3,6 +3,28 @@ module TestBenchmarkSplit
 using Test
 include(joinpath(@__DIR__, "..", "examples", "benchmark_split.jl"))
 
+@testset "The split benchmark consumes each forward tape exactly once" begin
+    # The worker prewarms the full sequence. Model the default warm call of
+    # counted so an extra allocation or an unpaired reverse fails this test.
+    live = Ref(false)
+    function acquire()
+        @test !live[]
+        live[] = true
+    end
+    function consume()
+        @test live[]
+        live[] = false
+    end
+    function measure(f; warm=true)
+        warm && f()
+        f()
+        return (; instructions=live[] ? 42 : 57)
+    end
+    parts = (; ad_forward=acquire, ad_reverse=consume)
+    @test split_counts(parts, keys(parts), measure) == Dict(:ad_forward=>42, :ad_reverse=>57)
+    @test !live[]
+end
+
 @testset "Direct AD controls use the same active maps as the window sweep" begin
     cfg = create_config(nx=80,ny=64,nt=4,npml=3,dx=.01,fc=500e6,
                         src_ix=8,src_iy=7,rx_ix_list=[8],rx_iy=7)
