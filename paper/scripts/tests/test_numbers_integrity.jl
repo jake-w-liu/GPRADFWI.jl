@@ -15,6 +15,24 @@ without_stop(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :s
 @testset "Complete experiment inputs" begin
     @test isempty(MISSING)
 
+    @testset "Only lossless cavities may omit a decay error" begin
+        t = table(joinpath(VALIDATION, "physics3d_cavity.csv"))
+        phase, decay = cavity_errors(t)
+        @test 0 < phase <= 0.0009
+        @test 0 < decay <= 0.0007
+        fast = only(findall((t.material .== "fast_pole") .& (t.refinement .== 4)))
+        @test_throws ErrorException cavity_errors(subset(t, setdiff(eachindex(t.material), fast:fast)))
+        for v in (NaN, Inf, 0., t.decay_rel_error[fast] / 2)
+            damaged = copy(t.decay_rel_error)
+            damaged[fast] = v
+            @test_throws ErrorException cavity_errors((;t..., decay_rel_error=damaged))
+        end
+        # A different measured rate invalidates even a plausible quoted error.
+        changed = copy(t.decay_per_s)
+        changed[fast] *= 1.01
+        @test_throws ErrorException cavity_errors((;t..., decay_per_s=changed))
+    end
+
     @testset "A revision identifier is never a floating-point number" begin
         mktempdir() do dir
             csv = joinpath(dir, "gradients.csv")

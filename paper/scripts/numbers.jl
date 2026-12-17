@@ -1716,21 +1716,47 @@ from("numRatioLow", "numRatioHigh", "numAdForwardLow", "numAdForwardHigh"; parti
 end
 
 # ---------------------------------------------------------------- 3D solver and inversion
-from("numCavityPhase", "numCavityDecay") do
-    t = table(joinpath(VALIDATION, "physics3d_cavity.csv"))
-    # Verify refinement and second-order behavior on the single Debye pole
-    # used for the convergence claim. Separate maxima cover all materials.
-    ids = findall(==("one_pole"), t.material)
-    sort!(ids; by=k -> t.refinement[k])
-    t.refinement[ids] == [1, 2, 4] || error("missing cavity refinement")
-    for errors in (t.phase_rel_error[ids], t.decay_rel_error[ids])
-        orders = log2.(errors[1:2] ./ errors[2:3])
-        all(p -> 1.9 <= p <= 2.1, orders) || error("cavity errors do not fall at second order")
+function cavity_errors(t)
+    # Only a lossless cavity has no relative decay error. Never drop a
+    # missing or nonfinite measurement when taking a maximum.
+    materials = ("lossless", "ohmic", "one_pole", "fast_pole", "two_pole")
+    length(t.material) == 3 * length(materials) || error("incomplete cavity study")
+    for material in materials
+        ids = sort!(findall(==(material), t.material); by=k -> t.refinement[k])
+        t.refinement[ids] == [1, 2, 4] || error("missing cavity refinement for $material")
+        if material in ("one_pole", "fast_pole", "two_pole")
+            for errors in (t.phase_rel_error[ids], t.decay_rel_error[ids])
+                all(x -> isfinite(x) && x > 0, errors) || error("invalid cavity error for $material")
+                ratios = errors[1:2] ./ errors[2:3]
+                if material == "one_pole"
+                    all(x -> 1.9 <= log2(x) <= 2.1, ratios) || error("cavity errors do not fall at second order")
+                end
+                # Each measured ratio in Section 3.6 rounds to four or five.
+                all(x -> 3.5 <= x < 5.5, ratios) || error("unexpected cavity refinement ratio for $material")
+            end
+        end
+        for i in ids
+            r = at(t, i)
+            # The CSV values round-trip as Float64. Use the same operation
+            # order as the cavity solver to check both derived columns exactly.
+            isfinite(r.phase_rel_error) && r.phase_rel_error == abs(r.omega_rad_s / r.omega_exact_rad_s - 1) ||
+                error("inconsistent cavity frequency error for $material")
+            if material == "lossless"
+                iszero(r.decay_exact_per_s) && isnan(r.decay_rel_error) || error("invalid lossless cavity decay")
+            else
+                isfinite(r.decay_rel_error) && r.decay_rel_error == abs(r.decay_per_s / r.decay_exact_per_s - 1) ||
+                    error("inconsistent cavity decay error for $material")
+            end
+        end
     end
-    finest = t.refinement .== maximum(t.refinement)
-    decay = [something(tryparse(Float64, string(x)), NaN) for x in t.decay_rel_error[finest]]
-    define("numCavityPhase", sig_up(100 * maximum(t.phase_rel_error[finest]), 1))
-    define("numCavityDecay", sig_up(100 * maximum(filter(!isnan, decay)), 1))
+    finest = t.refinement .== 4
+    return maximum(t.phase_rel_error[finest]), maximum(t.decay_rel_error[finest .& (t.material .!= "lossless")])
+end
+
+from("numCavityPhase", "numCavityDecay") do
+    phase, decay = cavity_errors(table(joinpath(VALIDATION, "physics3d_cavity.csv")))
+    define("numCavityPhase", sig_up(100 * phase, 1))
+    define("numCavityDecay", sig_up(100 * decay, 1))
 end
 from("numGprmaxOhmic", "numGprmaxDebye") do
     t = table(joinpath(VALIDATION, "gprmax3d_agreement.csv"))
