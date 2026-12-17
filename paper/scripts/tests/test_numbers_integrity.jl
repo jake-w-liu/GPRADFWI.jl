@@ -417,6 +417,24 @@ without_stop(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :s
         end
     end
 
+    @testset "The call includes the recorded data and every predicted block" begin
+        b = table(joinpath(BENCH, "blocks_primary.csv"))
+        k = only(findall(==(128), b.block_size))
+        # Eight field states and one block of three Float64 values per window cell.
+        b.held_bytes[k] = 8 * 1_206_400 + 128 * 3 * 8 * 2091 - 1
+        @test_throws "2D memory is smaller" check_loop_grid(b, "primary"; sweep=true)
+        c = table(joinpath(BENCH, "ad3d_extruded.csv"))
+        j = only(findall(==("two_level"), c.method))
+        r = at(c, j)
+        predicted = 5 * r.block_intercept + 1312 * r.block_slope
+        @test_throws "not predicted from short blocks" check_3d_count(merge(r, (; instructions=predicted - 1)))
+        c.held_bytes[j] = 4 * 478_176_000 + 319 * 9 * 8 * 85731 - 1
+        @test_throws "3D memory is smaller" check_3d_grid(c, "extruded")
+        c = table(joinpath(BENCH, "ad3d_cylinder.csv"))
+        c.hand_history_bytes[only(findall(==("hand_adjoint_poles"), c.method))] ÷= 2
+        @test_throws "3D hand history" check_3d_grid(c, "cylinder")
+    end
+
     @testset "The thread table counts each setting once against its own forward solve" begin
         trials = table(joinpath(BENCH, "threads_primary.csv"))
         @test sort(collect(zip(trials.default_threads, trials.interactive_threads))) == [(1, 0), (2, 0)]
@@ -476,6 +494,10 @@ without_stop(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :s
         for name in ("native_block_13", "native_two_level_13_91")
             tail = row(sweep, :method, name)
             @test tail.predicted_blocks == 43
+            # 43 blocks of 13 predicted steps and an independently counted tail.
+            predicted = 43 * (tail.block_intercept + 13 * tail.block_slope)
+            @test valid_prediction(merge(tail, (; instructions=predicted + 1)), false)
+            @test !valid_prediction(merge(tail, (; instructions=predicted - 1)), false)
             @test_throws "not predicted from short blocks" check_3d_count(merge(tail, (; predicted_blocks=44)))
         end
         @test_throws "3D methods" check_scale(subset(sweep, 1:2), "cylinder_native")

@@ -1007,6 +1007,10 @@ values_per_cell_step(r) = r.held_bytes / (8 * r.nt * r.nx * r.ny)
 function check_count(r)
     isinteger(r.instructions) && r.instructions > 0 && isinteger(r.held_bytes) && isinteger(r.allocated_bytes) &&
         0 < r.held_bytes <= r.allocated_bytes || error("invalid count or memory in a 2D row")
+    # Each reverse block can reuse the preceding block's storage. Its record
+    # and the restart states still have to fit at the same time.
+    payload = r.mode == "hand" ? 8 * r.parameters * (r.nt + 1) : r.restart_states * r.state_bytes + r.record_bytes
+    r.held_bytes >= max(r.state_bytes, payload) || error("2D memory is smaller than the stored data")
     return r
 end
 """
@@ -1029,8 +1033,13 @@ function valid_prediction(r, direct)
     direct && return r.predicted_blocks == 0 && isnan(r.block_intercept) && isnan(r.block_slope)
     isinteger(r.block_size) && 2 <= r.block_size <= r.nt && isinteger(r.nt) || return false
     n, b = Int(r.nt), Int(r.block_size)
-    return isinteger(r.block_intercept) && isinteger(r.block_slope) && r.block_slope > 0 &&
-           r.predicted_blocks == n ÷ b + (n % b >= 2)
+    # Only a one-step tail is counted directly. The fitted contributions
+    # of all other blocks must fit inside the total for the whole gradient.
+    a, slope = r.block_intercept, r.block_slope
+    steps = n - (n % b == 1)
+    return isinteger(a) && isinteger(slope) && slope > 0 && a + 2slope > 0 &&
+           r.predicted_blocks == n ÷ b + (n % b >= 2) &&
+           a * r.predicted_blocks + slope * steps <= r.instructions
 end
 
 relative_spread(a, b) = abs(a - b) / min(a, b)
@@ -1453,6 +1462,12 @@ function check_3d_grid(t, scale)
             error("wrong 3D grid for $scale")
         m = t.method[k]
         m in getproperty(REQUIRED_3D, Symbol(scale)) || continue
+        # The hand adjoint keeps three electric components at nt + 1 times
+        # and the three polarization components too for pole gradients.
+        history = startswith(m, "hand") ? 3 * 8 * cells * (nt + 1) * (endswith(m, "_poles") ? 2 : 1) : 0
+        t.hand_history_bytes[k] == history || error("wrong 3D hand history size for $m")
+        payload = history + t.restart_bytes[k] + t.record_bytes[k]
+        t.held_bytes[k] >= max(state, payload) || error("3D memory is smaller than the stored data for $m")
         (startswith(m, "forward") || startswith(m, "hand")) && continue
         b, s = t.block_size[k], t.segment_size[k]
         isinteger(b) && 0 < b <= nt && isinteger(s) && s >= 0 && s % b == 0 ||

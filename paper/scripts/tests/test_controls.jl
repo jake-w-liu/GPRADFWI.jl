@@ -64,7 +64,13 @@ function scaled_count(path, selector, factor; which=nothing)
     forward = round(old / table_value(path, selector, "instructions_over_forward"; which))
     hand = table_value(path, ["loops" => "regions", "mode" => "hand"], "instructions")
     count = round(Int, factor * old)
-    return [("instructions", count), ("instructions_over_forward", count / forward), ("instructions_over_hand", count / hand)]
+    changes = [("instructions", count), ("instructions_over_forward", count / forward), ("instructions_over_hand", count / hand)]
+    # The fitted blocks are part of the total. Scale their contribution too.
+    if table_value(path, selector, "predicted_blocks"; which) > 0
+        slope = table_value(path, selector, "block_slope"; which)
+        push!(changes, ("block_slope", round(Int, factor * slope)))
+    end
+    return changes
 end
 function scale_count(path, selector, factor; which=nothing)
     for (column, value) in scaled_count(path, selector, factor; which)
@@ -156,7 +162,9 @@ end
         originals = (read(cylinder), read(ad3d))
         cheaper = floor(Int, 0.9 * table_value(cylinder, ["scale" => "cylinder", "method" => "two_level"], "instructions"))
         for file in (cylinder, ad3d)
-            change_row(file, ["scale" => "cylinder", "method" => "native_two_level"], "instructions", cheaper)
+            native = ["scale" => "cylinder", "method" => "native_two_level"]
+            change_row(file, native, "instructions", cheaper)
+            change_row(file, native, "block_slope", cheaper ÷ (2 * 560))
         end
         @test_throws "no longer lowers the cost of the forward step" generate_controls(data)
         write(cylinder, originals[1]); write(ad3d, originals[2])
@@ -174,14 +182,22 @@ end
         # Make 192 the measured minimum. The last block has 68 steps.
         block_rows = filter(line -> !startswith(line, '#'), readlines(blocks))
         held = only(findall(==("held_bytes"), split(first(block_rows), ',')))
-        low = minimum(parse(Int, split(line, ',')[held]) for line in block_rows if occursin(",ad,", line)) ÷ 2
+        low = minimum(parse(Int, split(line, ',')[held]) for line in block_rows if occursin(",ad,", line)) - 1
         change_row(blocks, ["mode" => "ad", "block_size" => "192"], "held_bytes", low)
         measured = generate_controls(data)
         @test measured["numBlockBest"] == "192"
         @test measured["numBlockReplay"] == "960"
         write(blocks, raw_blocks)
         # A single sweep as the minimum lies far from the block length of least memory of the model.
-        change_row(blocks, ["mode" => "ad", "block_size" => "1028"], "held_bytes", low)
+        # Lift the blocked rows above the sweep without shrinking its explicit record.
+        full = table_value(blocks, ["mode" => "ad", "block_size" => "1028"], "held_bytes")
+        for which in 1:count(occursin(",ad,", line) for line in block_rows)
+            selector = ["mode" => "ad"]
+            table_value(blocks, selector, "block_size"; which) == 1028 && continue
+            for name in ("held_bytes", "allocated_bytes")
+                change_row(blocks, selector, name, x -> x + full; which)
+            end
+        end
         @test_throws "lies far from the model" generate_controls(data)
         write(blocks, raw_blocks)
         loops = joinpath(data,"bench","loops_primary.csv")
@@ -338,7 +354,9 @@ end
         for (factor, name, bound) in ((0.9, "numAdForwardLow", min), (1.1, "numAdForwardHigh", max))
             poles = round(Int, factor * instructions("two_level"))
             for f in parts
+                speed = poles / table_value(f, pole_run, "instructions")
                 change_row(f, pole_run, "instructions", poles)
+                change_row(f, pole_run, "block_slope", x -> round(Int, speed * x))
             end
             @test parse(Float64, generate_controls(data)[name]) ==
                   bound(parse(Float64, base[name]), round(poles / instructions("forward"); sigdigits=2))
