@@ -15,6 +15,22 @@ without_stop(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :s
 @testset "Complete experiment inputs" begin
     @test isempty(MISSING)
 
+    @testset "A revision identifier is never a floating-point number" begin
+        mktempdir() do dir
+            csv = joinpath(dir, "gradients.csv")
+            header = "julia,enzyme,package_commit,cpu,steps\n"
+            row(rev) = "1.13.5,0.13.221,$rev,CPU,40\n"
+            # Both a leading zero and an exponent-like substring are valid Git prefixes.
+            for rev in ("0828828", "8824279", "24116e3", "88e5221")
+                write(csv, header * row(rev))
+                @test toolchain(csv).commit == rev
+                @test only(table(csv).steps) === 40.0
+            end
+            write(csv, header * row("0828828") * row("828828e0"))
+            @test_throws "several toolchains" toolchain(csv)
+        end
+    end
+
     @testset "Object tables require the correct scene and toolchain" begin
         mktempdir() do dir
             root = mkpath(joinpath(dir, "dispersive_joint"))

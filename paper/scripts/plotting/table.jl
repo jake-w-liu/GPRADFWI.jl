@@ -1,5 +1,5 @@
 """Read unquoted experiment tables. Empty numeric entries are NaNs.
-Keep every original token for columns with labels or no filled values."""
+Keep tokens unchanged for commit identifiers, labels and entirely empty columns."""
 function read_experiment_table(path)
     lines = readlines(path)
     filter!(line -> !startswith(line, '#') && !isempty(strip(line)), lines)
@@ -16,7 +16,9 @@ function read_experiment_table(path)
         end
         width == length(names) || error("wrong column count (missing field) in data row $k of $path")
     end
-    function column(tokens)
+    function column(name, tokens)
+        # Abbreviated Git IDs can contain only digits or look like 24116e3.
+        name === :package_commit && return String.(tokens)
         values = Vector{Float64}(undef, n)
         filled = false
         for (k, token) in enumerate(tokens)
@@ -31,5 +33,5 @@ function read_experiment_table(path)
         end
         return filled ? values : String.(tokens)
     end
-    return NamedTuple{Tuple(names)}(Tuple(column(tokens) for tokens in cells))
+    return NamedTuple{Tuple(names)}(Tuple(map(column, names, cells)))
 end
