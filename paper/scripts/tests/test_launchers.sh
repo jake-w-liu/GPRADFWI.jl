@@ -2,7 +2,7 @@
 # Exercise the manuscript launchers without running any simulation.
 set -euo pipefail
 if (( $# == 0 )); then
-    for mode in dispatch join bench; do bash "$0" "$mode"; done
+    for mode in dispatch join bench overlap; do bash "$0" "$mode"; done
     exit 0
 fi
 here="$(cd "$(dirname "$0")/../data_generation" && pwd)"
@@ -21,7 +21,7 @@ case "${1:-}" in
             echo "reported success without dispatching a job" >&2; exit 1
         fi
         ;;
-    join|bench)
+    join|bench|overlap)
         for part in cylinder cylinder_blocks cylinder_native extruded; do
             case "$part" in
                 cylinder) methods='forward hand_adjoint checkpointed two_level hand_adjoint_poles two_level_poles native_two_level' ;;
@@ -33,6 +33,69 @@ case "${1:-}" in
               for method in $methods; do printf '%s,%s,2000000,4096\n' "$part" "$method"; done
             } >"$root/bench/ad3d_$part.csv"
         done
+        if [[ $1 == overlap ]]; then
+            # Two distinct groups may finish in either order. Pause one after it
+            # has read its inputs until the other tries to publish or finishes.
+            mkdir "$root/bin" "$root/gpu"
+            touch "$root/gpu/Project.toml"
+            export real_mv="$(command -v mv)" real_mkdir="$(command -v mkdir)"
+            export GPR_GPU_PROJECT="$root/gpu" fixture="$root" PATH="$root/bin:$PATH"
+            cat >"$root/bin/julia" <<'SH'
+#!/bin/bash
+set -euo pipefail
+if [[ $5 == */benchmark_ad3d.jl ]]; then
+    sed 's/,2000000,/,3000000,/' "$fixture/bench/ad3d_$7.csv" >"$6"
+else
+    [[ $5 == */exp_3d.jl ]]
+    echo "$6" >"$GPR_DATA/inversion3d_geometry.csv"
+    echo "$6" >"$GPR_DATA/${6}_summary.csv"
+fi
+SH
+            cat >"$root/bin/mkdir" <<'SH'
+#!/bin/bash
+"$real_mkdir" "$@" && exit 0
+if [[ ${writer:-} == second && ${!#} == */.gpr-publish-*.lock ]]; then
+    touch "$fixture/release"
+fi
+exit 1
+SH
+            cat >"$root/bin/mv" <<'SH'
+#!/bin/bash
+if [[ ${writer:-} == first && ${!#} == "$fixture/$pause_at" ]]; then
+    touch "$fixture/paused"
+    for i in {1..150}; do [[ ! -f $fixture/release ]] || break; sleep 0.1; done
+    [[ -f $fixture/release ]] || exit 75
+    # Force a rollback after the first worker has installed the geometry.
+    [[ $pause_at != ad_summary.csv ]] || exit 47
+fi
+exec "$real_mv" "$@"
+SH
+            chmod +x "$root/bin/"*
+            [[ $(command -v julia) == "$root/bin/julia" ]]
+            overlap() {
+                local program=$1 first=$2 second=$3 expected=$4 pid status=0
+                export pause_at=$5
+                rm -f "$root/paused" "$root/release"
+                writer=first GPR_BENCH_LOCK=first GPR_3D_LOCK=first bash "$here/$program" "$first" &
+                pid=$!
+                for i in {1..150}; do [[ ! -f $root/paused ]] || break; sleep 0.1; done
+                [[ -f $root/paused ]]
+                writer=second GPR_BENCH_LOCK=second GPR_3D_LOCK=second bash "$here/$program" "$second"
+                touch "$root/release"
+                wait "$pid" || status=$?
+                [[ $status == "$expected" && -z $(find "$root" -name '.gpr-*' -print -quit) ]]
+            }
+            bash "$here/run_benchmarks.sh" ad3d
+            overlap run_benchmarks.sh extruded cylinder 0 bench/ad3d_extruded.csv
+            for part in extruded cylinder; do
+                diff -u <(grep "^$part," "$root/bench/ad3d_$part.csv") <(grep "^$part," "$root/bench/ad3d.csv")
+                grep -q ',3000000,' "$root/bench/ad3d_$part.csv"
+            done
+            echo old >"$root/inversion3d_geometry.csv"
+            overlap run_3d.sh ad cuda 1 ad_summary.csv
+            [[ $(<"$root/inversion3d_geometry.csv") == cuda && ! -f $root/ad_summary.csv ]]
+            exit 0
+        fi
         if [[ $1 == bench ]]; then
             mkdir "$root/bin"
             export PATH="$root/bin:$PATH" fixture="$root/fixture.csv"

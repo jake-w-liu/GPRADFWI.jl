@@ -23,6 +23,8 @@ include(joinpath(PKG,"examples","scenes3d.jl"))
     mktempdir() do dir
         path = joinpath(dir,"geometry.csv")
         write_cylinder_geometry(path,scene)
+        @test readline(path) == "# " * provenance(threads=false)
+        @test !occursin("threads=", readline(path))
         check_table(path)
     end
 end

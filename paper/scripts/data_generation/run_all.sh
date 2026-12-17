@@ -20,7 +20,30 @@ data="${GPR_DATA:-$here/../../data}$smoke"
 
 dirs=() locks=() replaced=()
 pending_success=
+publication_lock=
 declare -A inputs=()
+# Independent groups can share one result (a geometry or a joined table).
+# Reserve it during the short read/replace/rollback transaction only. Never
+# remove a lock we did not create, even after an interrupted launch.
+lock_publication() {
+  local path="$data/logs/.gpr-publish-$1.lock" attempt
+  [[ -z $publication_lock ]] || { echo "nested publication lock" >&2; return 1; }
+  for ((attempt=0; attempt<200; attempt++)); do
+    if mkdir -- "$path" 2>/dev/null; then
+      publication_lock=$path
+      return 0
+    fi
+    # The holder can release the lock between mkdir and the next attempt.
+    sleep 0.1 || return 1
+  done
+  echo "cannot reserve $path, check for an active or interrupted launch" >&2
+  return 1
+}
+unlock_publication() {
+  [[ -n $publication_lock ]] || return 0
+  rmdir -- "$publication_lock" || return 1
+  publication_lock=
+}
 rollback() {
   local i old
   # A signal can arrive after mv installs the success record but before
@@ -41,6 +64,7 @@ rollback() {
 cleanup() {
   local dir
   rollback || { echo "restore failed, retained $work" >&2; return 1; }
+  unlock_publication || return 1
   for dir in "${dirs[@]}"; do
     [[ $dir == */.gpr-?????? ]] && rm -rf -- "$dir"
   done
@@ -79,6 +103,9 @@ stage_inputs() {
 # Keep old versions until all tables and the exit record have been renamed.
 publish_tables() {
   local file target old relative lock tables=() summaries=()
+  if [[ -f "$work/inversion3d_geometry.csv" ]]; then
+    lock_publication geometry || return 1
+  fi
   for file in "$work"/*.csv "$work"/*/*.csv; do
     [[ -z ${inputs["$file"]:-} ]] || continue
     case $file in
@@ -125,9 +152,11 @@ run_logged() {
   else pending_success="$log.exit"; fi
   if ! { printf '%s\n' "$status" >"$log.exit.part" && mv -f -- "$log.exit.part" "$log.exit"; }; then
     rollback || exit 1
+    unlock_publication || exit 1
     return 1
   fi
   replaced=() pending_success=
+  unlock_publication || exit 1
   (( status == 0 ))
 }
 

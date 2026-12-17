@@ -92,7 +92,12 @@ run_stage() {
                local part="$out/ad3d_$stage.csv"
                rm -f -- "$part" || return 1
                julia_run "$scripts/benchmark_ad3d.jl" "$part" "$stage" || return $?
-               [[ -s $part ]] && read_ad3d "$part" >/dev/null ;;
+               [[ -s $part ]] && read_ad3d "$part" >/dev/null || return 1
+      if [[ $join == no ]]; then
+        # A concurrent first join could have finished while this part was counting.
+        lock_publication ad3d || return 1
+        if [[ -f "$data/bench/ad3d.csv" ]]; then join_ad3d || return 1; fi
+      fi ;;
     *)         echo "unknown stage $stage"; return 1 ;;
   esac
 }
@@ -110,7 +115,6 @@ for stage in "$@"; do
   esac
 done
 if [[ $join == yes ]]; then
-  rm -f -- "$data/logs/bench_ad3d.exit"
   new_stage
   joined=$work
   mkdir "$joined/bench"
@@ -137,6 +141,8 @@ done
 if [[ $join == yes ]]; then
   work=$joined
   out="$work/bench"
+  # Read the other parts only after preceding replacements have committed.
+  lock_publication ad3d
   run_logged bench_ad3d yes join_ad3d || ((failed+=1))
 fi
 echo "finished; failed stages: $failed"

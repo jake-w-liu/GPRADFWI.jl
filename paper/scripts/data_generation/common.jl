@@ -195,5 +195,7 @@ function write_cylinder_geometry(path, scene)
     end
     rows = [antenna(p, "source") for p in scene.sources]
     append!(rows, (antenna(p, "receiver") for p in scene.receivers))
-    return write_rows(path, rows; comment=provenance())
+    # AD and CUDA share these fixed coordinates. Pool sizes belong to each
+    # run's summary, history and model, independent of which one finishes last.
+    return write_rows(path, rows; comment=provenance(threads=false))
 end
