@@ -129,6 +129,11 @@ comparison, `GPRMAX_PYTHON` names a Python interpreter with gprMax 4.0.2 and
 PyCUDA, and the CUDA compiler with its host compiler must be on the PATH. The
 article quotes the agreement columns of the comparison.
 
+In `resources_3d.csv`, a segment length equal to `nt` denotes one level of
+checkpointing. Omit `segment_size` or pass `nothing` for these rows. An
+explicit segment length requests two levels and must be a multiple of
+`block_size`.
+
 The `joint` group in `run_3d.sh` uses the GPU for the field solves and one default Julia thread for the Enzyme derivatives of the Debye properties at the boundary. It supplies the primary clean, noisy and fixed-pole results, including the fitted model and the history of the free fit. The numerical macros require those files. After regenerating a scene, rerun its CPU check before combining scores. Each replay records the identity of its inputs. The `width` column of the object histories measures the transition width in x cells. The history records the training loss at each stage. The profiles also report losses recomputed on the CPU. The asymmetric scene and the `properties` and `properties_noisy` jobs of `exp_crosstalk.jl` provide additional checks.
 
 For the two scenes produced by the `joint` stage, run the following from

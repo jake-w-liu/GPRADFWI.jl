@@ -63,6 +63,18 @@ without_stop(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :s
             end
             write(receipt, "$note\nscene,selection\nprimary,all\n")
             @test toolchain(data).commit == CODE_COMMIT[]
+            for (case, group) in (("four_material", "clean"), ("four_material_noise", "noise"),
+                                  ("common_support_fixed_poles", "support"))
+                metrics = joinpath(root, "primary_$(case)_metrics.csv")
+                write(metrics, "metric\n1\n")
+                @test toolchain(metrics).commit == CODE_COMMIT[]
+                partial = joinpath(root, "primary_$(group)_provenance.csv")
+                stale = replace(note, CODE_COMMIT[] => CODE_COMMIT[] * "-dirty")
+                write(partial, "$stale\nscene,selection\nprimary,$group\n")
+                @test_throws "several toolchains" toolchain(metrics)
+                write(partial, "$note\nscene,selection\nprimary,$group\n")
+                @test toolchain(metrics).commit == CODE_COMMIT[]
+            end
             open(io -> println(io, replace(note, "fast-math off" => "fast-math on")), receipt, "a")
             @test_throws "invalid toolchain" toolchain(data)
             # A rejected receipt must not be locked until the next GC.
@@ -327,6 +339,10 @@ without_stop(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :s
         h = object("four_material_history")
         @test check_object_map(m, model) == (model.estimated_support .== "true")
         @test_nowarn check_object_map(m, subset(model, reverse(eachindex(model.x))))
+        for case in ("four_material_noise", "common_support_fixed_poles")
+            stats, image = only_row(object(case * "_metrics")), object(case * "_model")
+            @test_nowarn check_object_map(stats, subset(image, reverse(eachindex(image.x))))
+        end
         @test_throws "metrics and model" check_object_map(m, object("common_support_fixed_poles_model"))
         @test_throws "metrics and model" check_object_map(m, object("four_material_noise_model"))
         @test_throws "metrics and model" check_object_map(m, merge(model, (; tau_s=model.tau_s .* 1e9)))

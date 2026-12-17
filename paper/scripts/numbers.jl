@@ -298,14 +298,26 @@ end
 function toolchain(path)
     found = provenance_lines(path)
     if isempty(found) && basename(dirname(path)) == "dispersive_joint"
-        scene = match(r"^(primary_aperture|primary|asymmetric)_", basename(path))
-        isnothing(scene) && error("unknown dispersive scene for $path")
-        receipt = joinpath(dirname(path), first(scene.captures) * "_all_provenance.csv")
-        isfile(receipt) || error("missing run provenance for $path")
-        record = only_row(table(receipt))
-        (record.scene, record.selection) == (first(scene.captures), "all") ||
-            error("wrong scene or selection in $receipt")
-        union!(found, provenance_lines(receipt))
+        item = match(r"^(primary_aperture|primary|asymmetric)_(.+)$", basename(path))
+        isnothing(item) && error("unknown dispersive scene for $path")
+        scene, artifact = item.captures
+        # A partial rerun writes the same model and metric filenames as
+        # the full campaign. Check its receipt too when one is present.
+        group = startswith(artifact, "four_material_noise_") ? "noise" :
+                startswith(artifact, "four_material_") ? "clean" :
+                startswith(artifact, "common_support_fixed_poles_") ? "support" : nothing
+        for selection in ("all", group)
+            isnothing(selection) && continue
+            receipt = joinpath(dirname(path), "$(scene)_$(selection)_provenance.csv")
+            selection != "all" && !isfile(receipt) && continue
+            isfile(receipt) || error("missing run provenance for $path")
+            record = only_row(table(receipt))
+            (record.scene, record.selection) == (scene, selection) ||
+                error("wrong scene or selection in $receipt")
+            provenance = provenance_lines(receipt)
+            length(provenance) == 1 || error("missing or mixed run provenance in $receipt")
+            union!(found, provenance)
+        end
     elseif isempty(found)
         t = table(path)
         if hasproperty(t, :package_commit)
@@ -940,11 +952,15 @@ from("numObjectSigmaContrast", "numObjectEps", "numObjectStrength", "numObjectTa
     value(key) = (v = unique(getproperty(model, key)[fitted]); length(v) == 1 ? only(v) : error("the fitted object is not uniform in $key"))
     define("numObjectEps", fixed(value(:eps), 1)); define("numObjectStrength", fixed(value(:deps), 1))
     define("numObjectTau", fixed(1e9 * value(:tau_s), 2))
-    # The held-out error of each band: the lowest and the highest of the three.
+    # The all-band score gives equal weight to the squared relative
+    # residual of each band. Check the three values before quoting the maximum.
     bands = (m.heldout_low_relative, m.heldout_nominal_relative, m.heldout_high_relative)
+    all(x -> isfinite(x) && x >= 0, bands) && agrees(sqrt(mean(abs2, bands)), m.heldout_clean_relative) ||
+        error("the held-out band errors and the pooled score disagree")
     define("numObjectHeldoutHigh", sig_up(100 * maximum(bands), 1))
     define("numObjectSigmaContrastNoise", "\$" * fixed(1e3 * noisy.est_sigma_contrast_Spm, 2) * "\$")
     noisy.est_sigma_contrast_Spm * m.true_sigma_contrast_Spm > 0 || error("noise reverses the fitted conductivity contrast; revise Section 3.5")
+    check_object_map(noisy, required_table(joinpath(DATA, "dispersive_joint", "primary_four_material_noise_model.csv")))
 end
 # The same fit with the pole of the target fixed at that of the host, and the last stage of the free fit,
 # which moves outline cells ranked by the AD gradient with respect to the four properties.
@@ -957,6 +973,8 @@ from("numObjectFixedPoleContrast", "numObjectLastStepFactor") do
     define("numObjectFixedPoleContrast", signed(1e3 * control.est_sigma_contrast_Spm, 2))
     control.est_sigma_contrast_Spm * free.true_sigma_contrast_Spm < 0 < free.est_sigma_contrast_Spm * free.true_sigma_contrast_Spm ||
         error("freeing the pole no longer changes the sign of the conductivity contrast; revise the Discussion")
+    control.scene == "primary" && control.case == "common_support_fixed_poles" || error("mislabeled fixed-pole control")
+    check_object_map(control, required_table(joinpath(DATA, "dispersive_joint", "primary_common_support_fixed_poles_model.csv")))
     h = required_table(joinpath(DATA, "dispersive_joint", "primary_four_material_history.csv"))
     profile = only_row(required_table(joinpath(DATA, "dispersive_joint", "primary_four_material_profile.csv")))
     check_object_history(free, h, profile)
