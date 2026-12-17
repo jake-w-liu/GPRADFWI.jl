@@ -5,9 +5,15 @@ This folder holds the scripts and the data tables behind the article
 in dispersive media: measured cost and synthetic tests in 2D and 3D*
 (Computers & Geosciences, second revision).
 
+The archived experiments used [solver revision 4668d44](https://github.com/jake-w-liu/GPRADFWI.jl/commit/4668d44a6208c7104946b89fde1aafaa588548ca).
+Use the checkout containing the archive for the numerical summaries. Its
+reporting script checks the accepted step counts of the damping experiments
+against the optimization histories. Both runs stopped before the common
+limit of 300 iterations.
+
 | Path | Content |
 |---|---|
-| `scripts/data_generation/` | `run_all.sh` launches the 2D experiments and gradient checks. `run_3d.sh` runs the 3D inversions and GPU fits. `run_validation.sh` runs the 3D checks of the solver and the comparison with gprMax 4.0.2. `run_benchmarks.sh` counts the instructions and the bytes of every cost and memory in the article. |
+| `scripts/data_generation/` | `run_all.sh` launches the 2D experiments and gradient checks. `run_3d.sh` runs the 3D inversions and GPU fits. `run_validation.sh` runs the 3D checks of the solver and the comparison with gprMax 4.0.2. `run_benchmarks.sh` estimates instruction counts and storage for the article. |
 | `scripts/plotting/` | The figure scripts (Julia with PlotlySupply, with their own environment). |
 | `scripts/numbers.jl` | Every number quoted in the article, written as LaTeX macros. It reads only tables that name one clean commit of this package. |
 | `data.zip` | The tables that the experiments, checks and benchmarks wrote for the article (without the run logs). |
@@ -36,9 +42,7 @@ bash scripts/data_generation/run_benchmarks.sh
 julia +1.13.5 --threads=1,4 --project=.. scripts/numbers.jl
 ```
 
-The tables identify the solver revision used for the experiments. A later
-commit can add the archive and tests while preserving that solver. Run every stage with a single clean
-checkout. The numerical summaries check for a common Julia version, Enzyme
+Run every stage with a single clean checkout. The numerical summaries check for a common Julia version, Enzyme
 version, processor and package revision. In a Git checkout they also compare
 the solver, examples, environment and experiment sources with that revision.
 Keep the Git history when reproducing the archived results.

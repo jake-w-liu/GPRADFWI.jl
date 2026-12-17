@@ -31,6 +31,9 @@ without_stop(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :s
             @test toolchain(data).commit == CODE_COMMIT[]
             open(io -> println(io, replace(note, "fast-math off" => "fast-math on")), receipt, "a")
             @test_throws "invalid toolchain" toolchain(data)
+            # A rejected receipt must not be locked until the next GC.
+            rm(receipt)
+            @test !isfile(receipt)
         end
     end
 
@@ -201,7 +204,13 @@ without_stop(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :s
         t.state_bytes[only(findall(==(1028), t.block_size))] *= 2
         @test_throws "state size" check_loop_grid(t, "primary"; sweep=true)
         t = table(joinpath(BENCH, "loops_fine.csv"))
-        t.block_size[only(findall(==("window"), t.loops))] = 8
+        k = only(findall(==("window"), t.loops))
+        t.block_size[k] = 8
+        @test_throws "incorrect predicted block count" check_loop_grid(t, "fine")
+        # Even an internally consistent count for blocks of eight is
+        # incompatible with the fine grid's declared restart schedule.
+        @test t.nt[k] == 4112
+        t.predicted_blocks[k] = 514
         @test_throws "loop schedule" check_loop_grid(t, "fine")
     end
 

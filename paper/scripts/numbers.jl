@@ -281,12 +281,16 @@ define("numSecondPoleEps", sig(1.0 / (1 + (2π * FC * 2e-9)^2), 1))
 const PROVENANCE_LINE = r"Julia ([\d.]+), Enzyme ([\d.]+) \(fast-math off\), GPRADFWI ([\d.]+) \(([^)]*)\), (.+?)(?:, (?:threads|[A-Za-z]+\.)|$)"
 function provenance_lines(path)
     found = Set{NamedTuple{(:julia, :enzyme, :commit, :cpu), NTuple{4, String}}}()
-    for line in eachline(path)
-        startswith(line, '#') || continue
-        m = match(PROVENANCE_LINE, line)
-        isnothing(m) && occursin(r"Julia [\d.]+, Enzyme ", line) &&
-            error("invalid toolchain or fast-math setting in $path")
-        isnothing(m) || push!(found, (julia=String(m[1]), enzyme=String(m[2]), commit=String(m[4]), cpu=String(m[5])))
+    # A malformed header can throw before iteration reaches EOF. Close the
+    # stream immediately so callers can replace the file on Windows as well.
+    open(path) do io
+        for line in eachline(io)
+            startswith(line, '#') || continue
+            m = match(PROVENANCE_LINE, line)
+            isnothing(m) && occursin(r"Julia [\d.]+, Enzyme ", line) &&
+                error("invalid toolchain or fast-math setting in $path")
+            isnothing(m) || push!(found, (julia=String(m[1]), enzyme=String(m[2]), commit=String(m[4]), cpu=String(m[5])))
+        end
     end
     return found
 end
@@ -769,23 +773,39 @@ from("numJointContrastLong", "numJointUnscaled", "numJointScaledMatched", "numJo
     all(>(0), scaled) || error("the conductivity contrast is not positive for every penalty weight: $scaled")
 end
 # Compare damping toward the host with no penalty on conductivity.
-from("numDampLow", "numDampHigh") do
+# A common cap does not imply the same number of accepted steps. Read the
+# iteration counts from the summaries and verify each against the full trace.
+from("numDampLow", "numDampHigh", "numDampLowSteps", "numDampHighSteps") do
+    initial_data = nothing
     for (case, weight, macro_name) in (("scaled_lambda0", 0, nothing), ("scaled_damp1e4", 1e4, "numDampLow"),
                                         ("scaled_damp1e6", 1e6, "numDampHigh"))
         stem = joinpath(DATA, "joint_runs", "joint_$case")
         r = only_row(table(stem * ".csv"))
-        r.case == case && r.assumed_poles == "host" && r.iterations == 300 &&
+        r.case == case && r.assumed_poles == "host" && isinteger(r.iterations) &&
+            (iszero(weight) ? r.iterations == 300 : 1 <= r.iterations <= 300) &&
             r.sigma_scale == host.sigma / 4 && r.lambda_sigma == 0 && r.lambda_damp_sigma == weight ||
             error("unmatched damping control for $case")
+        h = required_table(stem * "_trace.csv")
+        isnothing(initial_data) && (initial_data = first(h.data))
+        h.iteration == 0:Int(r.iterations) && first(h.data) == initial_data > 0 &&
+            first(h.sigma_contrast) == first(h.eps_contrast) == 0 &&
+            all(v -> isfinite(v) && v >= 0, h.data) &&
+            all(isfinite, h.eps_contrast) && all(isfinite, h.sigma_contrast) &&
+            last(h.sigma_contrast) == r.est_sigma_contrast && last(h.eps_contrast) == r.est_eps_contrast &&
+            agrees(r.data_reduction_pct, 100 * (1 - last(h.data) / initial_data)) ||
+            error("damping trace disagrees with the control for $case")
         m = required_table(stem * "_maps.csv")
         inside = m.sigma_true .!= host.sigma
         length(inside) == 51 * 41 && allunique(zip(m.i, m.j)) && all(in(75:125), m.i) && all(in(85:125), m.j) &&
-            all(==(target.sigma), m.sigma_true[inside]) && inside == (m.eps_true .!= 4) &&
+            all(==(target.sigma), m.sigma_true[inside]) && inside == (m.eps_true .!= host.eps) &&
+            all(==(target.eps), m.eps_true[inside]) &&
+            agrees(mean(m.eps_est[inside]) - mean(m.eps_est[.!inside]), r.est_eps_contrast) &&
             agrees(mean(m.sigma_est[inside]) - mean(m.sigma_est[.!inside]), r.est_sigma_contrast) &&
             agrees(weight * sum(abs2, m.sigma_est .- host.sigma), r.final_sigma_penalty) ||
             error("damping penalty or contrast disagrees with the map for $case")
         if !isnothing(macro_name)
             define(macro_name, signed(1e3 * r.est_sigma_contrast))
+            define(macro_name * "Steps", count_text(r.iterations))
         end
     end
 end
