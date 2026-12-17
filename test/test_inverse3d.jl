@@ -127,6 +127,7 @@ end
 end
 
 function test_collocated3d(backend,precision,gradient_backend=:adjoint)
+    precision === Float32 && test_float32_seed_range3d(backend)
     @testset "Collocated receiver sums $backend, $precision, $gradient_backend" begin
         g=YeeGrid3D(5,5,5;spacing=1.,dt=4eps0)
         p=YeePoint3D(3,3,3,:Ey)
@@ -170,6 +171,54 @@ function test_collocated3d(backend,precision,gradient_backend=:adjoint)
                            param_type=:material,max_iter=0,verbose=false)
             @test only(fit.loss_history) ≈ 5*0x1p100 rtol=4eps()
             @test fit.gradient==5 .* [0x1p-12,0x1p-11]
+        end
+    end
+end
+
+function test_float32_seed_range3d(backend)
+    @testset "Weak and strong 3D channels in a Float32 shot on $backend" begin
+        g=YeeGrid3D(5,5,5;spacing=1.,dt=4eps0)
+        p=YeePoint3D(3,3,3,:Ey)
+        q=YeePoint3D(3,3,3,:Hz)
+        m=DebyeModel3D(4.,0.)
+        mask=falses(size(g))
+        mask[3,3,3]=true
+        # H is independent of the first impressed current. E=-a gives
+        # two normal gradients, even with a much larger magnetic residual.
+        a=0x1p-50
+        # The normalized permittivity product crosses floatmin just
+        # above 2^24. At 2^75 it rounds to zero before rescaling.
+        for peak in (0x1p24,0x1p25,0x1p75,0x1p120)
+            shot=gradient3d(g,m,p,[p,q],[a],[0. peak];mask,backend,precision=Float32)
+            @test shot.misfit == peak^2/2
+            @test only(shot.gradient.eps_inf) == -a^2/4
+            @test only(shot.gradient.sigma) == -a^2/2
+        end
+        # The first sample in the same trace precedes the weak arrival.
+        later=gradient3d(g,m,p,[p],[0.,a],reshape([0x1p75,0.],2,1);mask,backend,precision=Float32)
+        @test only(later.gradient.eps_inf) == -a^2/4
+        @test only(later.gradient.sigma) == -a^2/2
+        # A later, exactly matched unit drive carries no cotangent.
+        matched=Float64.(forward3d(g,m,p,[p,q],[a,1.];backend,precision=Float32))
+        matched[1,:] .= (0.,0x1p70)
+        early=gradient3d(g,m,p,[p,q],[a,1.],matched;mask,backend,precision=Float32)
+        @test only(early.gradient.eps_inf) == -a^2/4
+        @test only(early.gradient.sigma) == -a^2/2
+
+        # A fixed tangential edge and the first H sample contribute zero
+        # to the gradient. The pole history must survive both transposes.
+        model=DebyeModel3D(4.,0.;strengths=1.,relaxation_times=2g.dt)
+        rx=[p,q,YeePoint3D(1,3,3,:Ey)]
+        wave=[1.,0.,0.,0.]
+        data=zeros(4,3)
+        fit(bytes) = run_fwi3d(g,model,[p],rx,[wave],[data],mask;param_type=:material,
+                              keep_forward_bytes=bytes,max_iter=0,verbose=false,
+                              shot_weights=[4.],backend,precision=Float32)
+        reference=fit(0).gradient
+        @test all(!iszero,reference)
+        data[1,2:3] .= (0x1p300,0x1p140)
+        for bytes in (0,10000)
+            @test fit(bytes).gradient == reference
         end
     end
 end

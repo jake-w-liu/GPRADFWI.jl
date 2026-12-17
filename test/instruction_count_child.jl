@@ -5,6 +5,8 @@ using GPRADFWI
 include(joinpath(@__DIR__, "..", "examples", "instruction_count.jl"))
 using .InstructionCount
 
+# Exercise the default first, independent of the caller's benchmark setting.
+delete!(ENV, "GPR_COUNT_PREDICT")
 load_counter(; hook=GPRADFWI._COUNT_POINT, point=GPRADFWI._count_point)
 println("point cost ", InstructionCount.POINT_COST[])
 
@@ -47,6 +49,16 @@ println("parts skipping ", skipping.instructions)
 println("parts full ", full.instructions)
 println("parts skipped ", only(skipping.parts).skipped)
 println("parts values equal ", Int(off.value == skipping.value == full.value == parts(0.5, 40, false)))
+
+# A bare reload must detach the old point. Reinstalling the same counter
+# must also leave room for the Windows allocator entries.
+load_counter()
+bare = counted(() -> parts(0.5, 40, true))
+println("bare parts ", length(bare.parts))
+println("bare count ", bare.instructions)
+for _ in 1:2
+    load_counter(; hook=GPRADFWI._COUNT_POINT, point=GPRADFWI._count_point)
+end
 
 # A part whose first instance does more work, as a first step that initializes something: it is counted on
 # until three consecutive instances agree, and the later instances add that count.
@@ -91,8 +103,33 @@ predicted = counted(() -> sweep(0.25, 7, 5))
 end
 @noinline mixed(x) = sweep(x, 7, 5) + tail(x)
 with_tail = counted(() -> mixed(0.25))
+# A later block does more work despite having the same step count. The
+# first six equal counts cannot stand in for those later blocks. Include
+# a kind with an installed prediction as well as an ordinary repeated part.
+@noinline function variable_work()
+    s = 0.0
+    for k in 1:12
+        GPRADFWI._count_point(95, 7, 0)
+        s += loop(k + 0.5, k > 6 ? 300 : 8)
+        GPRADFWI._count_point(95, 7, 1)
+    end
+    return s + mixed(0.25)
+end
+forced = withenv("GPR_COUNT_PREDICT" => "0") do
+    counted(variable_work)
+end
+resumed = counted(variable_work)
+println("full mode skipped ", sum(p -> p.skipped, forced.parts))
+println("full mode count ", forced.instructions)
+println("resumed prediction ", only(p.skipped for p in resumed.parts if p.kind == 97 && p.length == 7))
+println("resumed repeats ", only(p.skipped for p in resumed.parts if p.kind == 95))
 InstructionCount.clear_predictions!()
 InstructionCount.allow_skip(false)
+println("full mode reference ", counted(variable_work).instructions)
+withenv("GPR_COUNT_PREDICT" => "0") do
+    counted(variable_work)
+end
+println("still disabled ", sum(p -> p.skipped, counted(variable_work).parts))
 complete = counted(() -> sweep(0.25, 7, 5))
 println("sweep predicted ", predicted.instructions)
 println("sweep complete ", complete.instructions)

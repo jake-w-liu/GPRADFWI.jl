@@ -790,7 +790,7 @@ end
 # when `polarization` is `nothing` (kind :poles). An `nt x nreceiver` matrix `traces`
 # receives the receiver traces of the forward parts; every step lies in one block.
 function _ad_sweep(state, material, polarization, profiles, config, waveform, obs, mask,
-                   schedule, scratch=nothing; kind=Val(:single), step=_wave_step!, traces=nothing, high_seed=false)
+                   schedule, scratch=nothing; kind=Val(:single), step=_wave_step!, traces=nothing, seed_mode=:auto)
     window = _ad_window(config, mask)
     cells = _ad_window_cells(window)
     # Evaluate these scales in the same arithmetic as the native step.
@@ -817,7 +817,9 @@ function _ad_sweep(state, material, polarization, profiles, config, waveform, ob
     # A first arrival can have a subnormal coefficient derivative and a
     # normal relaxation-time derivative. Use the larger seed throughout
     # the range that already admits it without a scale probe.
-    shift, replayed_steps = if high_seed || peak <= 0x1p256
+    shift, replayed_steps = if seed_mode === :unit
+        (0, 0)
+    elseif seed_mode === :high || peak <= 0x1p256
         (128, 0)
     elseif peak > 0x1p450 || any(x -> 0 < abs(x) < 0x1p-450, waveform)
         choice = _field_mode_2d(config.dt) do
@@ -951,20 +953,30 @@ end
 # arrays for a second sweep. Combine only the final material gradients,
 # since the material pullback itself can overflow with the larger seed.
 function _scaled_ad_gradient(evaluate::F, waveform, schedule) where F
-    gradient, blocks = evaluate(false)
+    gradient, blocks = evaluate(:auto)
     stats = blocks.stats
+    components = _ad_components(gradient)
+    # A high seed can overflow the coefficient pullback even when its
+    # physical gradient fits. Preserve every finite high-seed component.
+    if blocks.shift > 0 && all(g -> all(isfinite, g), components)
+        return (; blocks.misfit, gradient, schedule, stats)
+    end
     # The unit seed can also lose a small coefficient derivative before
     # the material pullback amplifies it. Include zeros in both checks.
     # The 2^-450 drive margin squared is
     # 2^-900 in the seeded gradient, or 2^-772 after undoing the 2^-128 seed.
-    if blocks.shift <= 0 && any(g -> any(x -> abs(x) < 0x1p-772, g), _ad_components(gradient))
-        sensitive, extra = evaluate(true)
-        for (dst, src) in zip(_ad_components(gradient), _ad_components(sensitive))
-            @. dst = ifelse(isfinite(src), src, dst)
+    if blocks.shift > 0 || any(g -> any(x -> abs(x) < 0x1p-772, g), components)
+        second, extra = evaluate(blocks.shift > 0 ? :unit : :high)
+        for (dst, src) in zip(components, _ad_components(second))
+            if blocks.shift > 0
+                @. dst = ifelse(isfinite(dst), dst, src)
+            else
+                @. dst = ifelse(isfinite(src), src, dst)
+            end
         end
         repeated = stats.replayed_steps + length(waveform) + extra.stats.replayed_steps
         stats = (; stats..., replayed_steps=repeated)
     end
-    foreach(_checked_material_gradient, _ad_components(gradient))
+    foreach(_checked_material_gradient, components)
     return (; blocks.misfit, gradient, schedule, stats)
 end

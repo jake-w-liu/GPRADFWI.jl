@@ -34,5 +34,13 @@ end
         write(path, header * "1,75,,0.002\n")
         t = table(path)
         @test isnan(last(t.eps_contrast)) && last(t.sigma_contrast) == 0.002
+        write(path, "# comment\r\n\r\ni,x,label,empty\r\n1,-0.0,03,\r\n2,,AD,\r\n")
+        t = table(path)
+        @test t.i == [1., 2.]
+        @test isequal(t.x, [-0., NaN])
+        @test t.label == ["03", "AD"]
+        @test t.empty == ["", ""]
+        write(path, "# no header\n \n")
+        @test_throws "no header" table(path)
     end
 end

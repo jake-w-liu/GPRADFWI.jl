@@ -496,6 +496,131 @@ end
     @test isequal(traces,run_forward!(c,e,d,t,s,w))
 end
 
+@testset "A subnormal step has the same forward field and adjoint on every native path" begin
+    previous = get_zero_subnormals()
+    # In the native field loop the magnetic step is zero. The neighboring
+    # receiver stays at rest. The source still sees the nonzero electric
+    # coefficient computed before the change of floating-point mode.
+    c = FDTDConfig(5,5,1e-60,1e-60,1e-308,2,CPMLParams(npml=2),SourceConfig(6e8,2,3,0.),[3],[3])
+    e = fill(1e-140,5,5)
+    z = zero(e)
+    medium = MultiPoleDebyeMedium(zeros(5,5,2),zeros(5,5,2))
+    mask = falses(size(e))
+    mask[3,3] = true
+    w = [1e250,0.]
+    obs = zeros(c.nt,1)
+    for (forward,physics) in ((run_forward!,(z,z)),(run_forward_multipole!,(medium,)))
+        objective(x) = forward_misfit(x,c,obs,w,e,physics...,z,mask,:eps_inf)
+        @test forward(c,e,physics...,z,w) == obs
+        @test objective(e[mask]) == 0.
+        @test ad_gradient(objective,e[mask]) == [0.]
+        cp = checkpointed_gradient(e[mask],c,obs,w,e,physics...,z,mask;block_size=1)
+        @test cp.misfit == 0. && cp.gradient == [0.]
+        @test get_zero_subnormals() == previous
+    end
+    for diagnostics in (false,true)
+        h = hand_adjoint_gradient(c,obs,w,e,z,z,z,mask;diagnostics,return_value=true)
+        @test h.misfit == 0. && h.gradient == [0.]
+        @test get_zero_subnormals() == previous
+    end
+    # For a source receiver the second curl contribution is zero or
+    # too small to affect the field. The derivative of E^2 is -2E^2/eps_inf.
+    mask[3,3] = false
+    mask[2,3] = true
+    for (dt,amplitude) in ((nextfloat(0.),1e17),(1e-308,1e17),(1e-308,1e25),(1e-307,1e25))
+        source = FDTDConfig(c.nx,c.ny,c.dx,c.dy,dt,c.nt,c.cpml,c.source,[2],[3])
+        drive = [amplitude,0.]
+        field = big(dt)*amplitude/(big(eps0)*e[2,3]*big(c.dx)*c.dy)
+        expected = Float64(-2field^2/e[2,3])
+        # Allow rounding of the coefficient, source and two products per sample.
+        for diagnostics in (false,true)
+            h = hand_adjoint_gradient(source,obs,drive,e,z,z,z,mask;diagnostics,return_value=true)
+            @test h.misfit ≈ Float64(field^2) rtol=16eps()
+            @test only(h.gradient) ≈ expected rtol=16eps()
+            @test get_zero_subnormals() == previous
+        end
+        for physics in ((z,z),(medium,))
+            loss(x) = forward_misfit(x,source,obs,drive,e,physics...,z,mask,:eps_inf)
+            @test loss(e[mask]) ≈ Float64(field^2) rtol=16eps()
+            @test only(ad_gradient(loss,e[mask])) ≈ expected rtol=16eps()
+            for block_size in (1,2)
+                cp = checkpointed_gradient(e[mask],source,obs,drive,e,physics...,z,mask;block_size)
+                @test cp.misfit ≈ Float64(field^2) rtol=16eps()
+                @test only(cp.gradient) ≈ expected rtol=16eps()
+                # Reassociation can avoid an intermediate overflow at
+                # 1e25. The smaller drive never needs another sweep.
+                replay = cp.schedule.replayed_steps
+                @test cp.stats.replayed_steps == replay ||
+                      (amplitude == 1e25 && cp.stats.replayed_steps == c.nt+2replay)
+            end
+            @test get_zero_subnormals() == previous
+        end
+    end
+    # A large source can have a finite conductivity derivative even
+    # when the permittivity derivative would exceed Float64 range.
+    source = FDTDConfig(c.nx,c.ny,c.dx,c.dy,c.dt,c.nt,c.cpml,c.source,[2],[3])
+    cb = big(c.dt)/(big(eps0)*e[2,3])
+    field = cb * 1e150 / (big(c.dx)*c.dy)
+    sigma = hand_adjoint_gradient(source,obs,[1e150,0.],e,z,z,z,mask,:sigma)
+    @test only(sigma) ≈ Float64(-2cb*field^2) rtol=16eps()
+    # Here the high-seed coefficient derivative itself exceeds Float64
+    # range, independently of reassociation. A second sweep is necessary.
+    e .= 4.
+    source = FDTDConfig(c.nx,c.ny,1e-150,1e-150,c.dt,c.nt,CPMLParams(npml=0),c.source,[2],[3])
+    drive = [1e-7,0.]
+    density = big(drive[1]) / big(source.dx)^2
+    field = big(c.dt)*density / (big(eps0)*e[2,3])
+    @test 2field*density < floatmax(Float64) < 2field*density*0x1p128
+    scratch = Any[]
+    for physics in ((z,z),(medium,)), block_size in (1,2)
+        cp = checkpointed_gradient(e[mask],source,obs,drive,e,physics...,z,mask;block_size,scratch)
+        @test only(cp.gradient) ≈ Float64(-2field^2/e[2,3]) rtol=16eps()
+        @test cp.stats.replayed_steps == c.nt+2cp.schedule.replayed_steps
+        @test get_zero_subnormals() == previous
+    end
+    # With ordinary permittivity, cb*residual can underflow before the
+    # permittivity pullback cancels the time step. A second receiver has
+    # an unrelated residual of one at the first sample.
+    data = [0. 1.; 0. 0.]
+    for dt in (1e-308,1e-307), amplitude in (1e150,1e281,1e291)
+        source = FDTDConfig(c.nx,c.ny,.01,.01,dt,c.nt,CPMLParams(npml=0),c.source,[2,3],[3,3])
+        drive = [amplitude,0.]
+        cb = big(dt)/(big(eps0)*e[2,3])
+        field = cb * amplitude / big(source.dx)^2
+        # The first and second conductivity derivatives are -cb*E/2
+        # and -3cb*E/2, from differentiating cb and ca*cb.
+        expected = Float64.([-2field^2/e[2,3], -2cb*field^2])
+        for diagnostics in (false,true)
+            h = hand_adjoint_gradient(source,data,drive,e,z,z,z,mask,:both;diagnostics,return_value=true)
+            @test all(isapprox.(h.gradient,expected;rtol=16eps()))
+            @test get_zero_subnormals() == previous
+        end
+    end
+end
+
+@testset "The default single-shot bounds honor the caller's floating-point mode" begin
+    c = create_config(nx=7,ny=6,dx=.01,fc=500e6,npml=1,nt=1,
+                      src_ix=3,src_iy=3,rx_ix_list=[3],rx_iy=3)
+    e = fill(4.,7,6)
+    z = zero(e)
+    mask = falses(size(e))
+    mask[3,3] = true
+    w = [1e-4]
+    obs = run_forward!(c,fill(5.,size(e)),z,z,z,w)
+    previous = get_zero_subnormals()
+    for mode in (false,true)
+        try
+            set_zero_subnormals(mode)
+            fit = run_fwi(c,obs,w,e,z,z,z,mask;gradient_backend=:adjoint,max_iter=1,verbose=false)
+            @test get_zero_subnormals() == mode
+            # E=K/eps at the first sample gives a first displacement 4*(1-4/5)/2.
+            @test only(fit.eps_inf_est[mask]) ≈ 4.4 rtol=16eps()
+        finally
+            set_zero_subnormals(previous)
+        end
+    end
+end
+
 @testset "AD gradients with the first trials" begin
     nx,ny,nt = 40,36,260
     shots = [create_config(;nx,ny,dx=0.01,fc=600e6,npml=5,nt,src_ix=12+6k,src_iy=9,rx_iy=9,

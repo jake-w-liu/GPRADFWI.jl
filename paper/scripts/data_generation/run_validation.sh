@@ -23,6 +23,14 @@ resources() {
 # The processor rows with one and four threads, then the GPU rows, in one table:
 # the driver extends a table only with rows of the same code.
 gprmax() {
+  if [[ -z ${GPRMAX_PYTHON:-} ]]; then
+    echo "set GPRMAX_PYTHON to a Python interpreter with gprMax 4.0.2 and PyCUDA" >&2
+    return 1
+  fi
+  if [[ ! -f "$gpu/Project.toml" ]]; then
+    echo "missing GPU project at $gpu; set GPR_GPU_PROJECT to its environment" >&2
+    return 1
+  fi
   local out="$work/validation/gprmax3d_agreement.csv"
   jl --threads=1,4 --project="$pkg" "$pkg/examples/benchmark_gprmax3d.jl" "$out" "$GPRMAX_PYTHON" cpu 1,4 standard &&
     jl --threads=1,4 --project="$gpu" "$pkg/examples/benchmark_gprmax3d.jl" "$out" "$GPRMAX_PYTHON" cuda 1 standard
@@ -37,15 +45,7 @@ for group in "$@"; do
     resources)
       run_logged validation_resources yes resources || ((failed+=1)) ;;
     gprmax)
-      if [[ -z ${GPRMAX_PYTHON:-} ]]; then
-        echo "set GPRMAX_PYTHON to a Python interpreter with gprMax 4.0.2 and PyCUDA" >&2
-        failed=$((failed + 1))
-      elif [ ! -f "$gpu/Project.toml" ]; then
-        echo "missing GPU project at $gpu; set GPR_GPU_PROJECT to its environment" >&2
-        failed=$((failed + 1))
-      else
-        run_logged validation_gprmax yes gprmax || ((failed+=1))
-      fi ;;
+      run_logged validation_gprmax yes gprmax || ((failed+=1)) ;;
     *) echo "unknown stage $group" >&2; failed=$((failed + 1)) ;;
   esac
 done

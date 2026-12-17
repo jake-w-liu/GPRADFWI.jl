@@ -228,7 +228,6 @@ end
 calibrates(method) = !(startswith(method,"hand_adjoint") || startswith(method,"forward") || method=="one_block_cell_tests")
 calibration_kind(native) = native ? POINT_NATIVE_BLOCK_3D : GPRADFWI._POINT_AD_BLOCK_3D
 calibration_group(scale,method) = (scale,startswith(method,"native_"),endswith(method,"_poles"))
-predicting() = get(ENV,"GPR_COUNT_PREDICT","1") != "0"
 
 # The count of the first block of `L` steps of the kind of a row's gradient, on the first
 # AD3D_CALIBRATION_STEPS steps of the row's problem (printed for compare_ad3d); with L == 0, the counts

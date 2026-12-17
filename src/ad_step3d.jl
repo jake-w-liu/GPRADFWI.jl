@@ -483,7 +483,8 @@ function _ad3_window_block!(state, amp, pol, rows, fixed, profiles, g, source, r
             r = isnothing(groups) ? k : groups.representatives[k]
             sample = _ad3_sample(S.E, S.H, _ldci(offsets..., r - 1), _ldci(components..., r - 1))
             if !isnothing(seeds)
-                ordinary += sample * seeds[n, r]
+                # The unscaled product can overflow for a small shot weight.
+                ordinary += sample * (seeds[n, r] * seed_scale)
                 continue
             end
             if !isnothing(groups) && groups.starts[k+1] > groups.starts[k]+1
@@ -505,5 +506,5 @@ function _ad3_window_block!(state, amp, pol, rows, fixed, profiles, g, source, r
     end
     loss_parts[1], loss_parts[2] = ordinary, tiny
     # Only the reverse seed is scaled. The reported loss uses loss_parts.
-    return (ordinary + raw_tiny)*seed_scale
+    return isnothing(seeds) ? (ordinary + raw_tiny)*seed_scale : ordinary
 end

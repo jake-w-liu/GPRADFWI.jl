@@ -64,8 +64,8 @@ function init_cpml(config::FDTDConfig)
 
     # Peak conductivity of the graded layers, sigma_fac*(order+1)/(2*eta0*spacing).
     # A ten-cell layer with the defaults returns less than 0.1% of a pulse (test_cpml.jl).
-    sigma_opt_x = sigma_fac * (order + 1.0) / (2.0 * eta0 * dx)
-    sigma_opt_y = sigma_fac * (order + 1.0) / (2.0 * eta0 * dy)
+    sigma_opt_x = _pml_peak(sigma_fac,order,2eta0,dx)
+    sigma_opt_y = _pml_peak(sigma_fac,order,2eta0,dy)
 
     # Pre-allocate coefficient vectors (full grid length)
     be_x  = zeros(nx); ce_x  = zeros(nx); kappa_ex = ones(nx)
@@ -148,6 +148,28 @@ function _pml_distance_h(i::Int, n::Int, npml::Int)
     end
 end
 
+# A very large spacing or conductivity factor can overflow one product
+# even when their ratio is finite. Keep the ordinary order of operations.
+function _pml_peak(factor,order,scale,spacing)
+    numerator = factor*(order+1.0)
+    denominator = scale*spacing
+    if isfinite(numerator) && floatmin(Float64) <= denominator < Inf
+        return numerator/denominator
+    end
+    return _scaled_product_ratio(factor,order+1.0,scale,spacing)
+end
+
+# Avoid rounding the product with dt in the subnormal range before
+# division by the vacuum permittivity restores its magnitude.
+function _pml_exponent(s,k,alpha,dt)
+    rate = s/k + alpha
+    product = -rate*dt
+    if abs(product) < floatmin(Float64) && !iszero(rate)
+        return _scaled_product_ratio(-rate,dt,eps0,1.0)
+    end
+    return product/eps0
+end
+
 """
 PML profile at normalized depth d ∈ [0,1]: σ and κ - 1 graded as d^order, α as 1 - d.
 """
@@ -178,7 +200,7 @@ end
 
 function _pml2_coefficients(d,npml,order,peak,kmax,amax,dt)
     s,k,alpha = _pml_profile(d,npml,order,peak,kmax,amax)
-    exponent = -(s/k+alpha)*dt/eps0
+    exponent = _pml_exponent(s,k,alpha,dt)
     b = exp(exponent)
     iszero(s) && return b,0.0,k
     # Subtraction can lose over half the significand before b rounds to one.

@@ -428,10 +428,12 @@ function run_fwi(config::FDTDConfig,
                  verbose::Bool = true,
                  callback::Union{Nothing,Function} = nothing,
                  kwargs...)
+    # The default must remain strictly positive in the caller's arithmetic.
+    minimum_eps = get_zero_subnormals() ? floatmin(Float64) : nextfloat(0.0)
     return run_fwi_multisource([config], [obs_data], [src_waveform],
         eps_inf_init, deps_map, tau_map, sigma_init, param_mask;
         max_iter, param_type, use_ad, verbose, callback,
-        lower_bound=nextfloat(0.0), upper_bound=floatmax(Float64),
+        lower_bound=minimum_eps, upper_bound=floatmax(Float64),
         upper_bound_sigma=floatmax(Float64), kwargs...)
 end
 

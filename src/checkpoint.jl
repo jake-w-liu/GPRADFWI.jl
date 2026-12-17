@@ -154,7 +154,8 @@ A source above `2^450`, or one with nonzero
 magnitudes below `2^-450` and above `2^256`, can incur up to one extra
 sweep to choose the reverse seed scale. If a unit or reduced seed risks
 losing a weak derivative, the solver evaluates the gradient again with a larger seed.
-The repeated steps include this second evaluation and its block replays.
+If the larger initial seed overflows, a unit seed recovers affected components
+when possible. The repeated steps include a second evaluation and its block replays.
 
 Only the coefficients of the window, the bounding box of the selected cells, are
 differentiated. Enzyme differentiates a version of the time step whose fields
@@ -190,10 +191,10 @@ function checkpointed_gradient(params_flat::Vector{Float64}, config::FDTDConfig,
         dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
         material = (; dc.ca, dc.cb, dc.cp)
         polarization = (; dc.c1, dc.c2)
-        return _scaled_ad_gradient(waveform, schedule) do high_seed
+        return _scaled_ad_gradient(waveform, schedule) do seed_mode
             state, profiles = _ad_workspace(config, scratch)
             blocks = _ad_sweep(state, material, polarization, profiles, config, waveform, obs,
-                               mask, schedule, scratch; traces, high_seed)
+                               mask, schedule, scratch; traces, seed_mode)
             (e,d,t,s),active,bars = _pullback_inputs(mask,(eps_bg,deps,tau,sigma_bg),blocks.dmaterial)
             gradient = zeros(length(params_flat))
             Enzyme.autodiff(Enzyme.Reverse, _material_pairing, Enzyme.Active,

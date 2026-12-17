@@ -323,23 +323,11 @@ function run_forward_multipole!(config::FDTDConfig,
                                 medium::MultiPoleDebyeMedium,
                                 sigma::AbstractMatrix{<:Real},
                                 src_waveform::AbstractVector{<:Real})
-    # As in `run_forward!`, build coefficients before entering the time loop.
-    nx, ny, npoles = config.nx, config.ny, size(medium.deps, 3)
-    _validate_forward_inputs(config, eps_inf, @view(medium.deps[:, :, 1]), @view(medium.tau[:, :, 1]),
-                             sigma, src_waveform)
-    dc = init_multipole_coeffs(eps_inf, medium, sigma, config.dt, nx, ny)
-    _validate_material_cfl(config, minimum(@view eps_inf[2:nx-1, 2:ny-1]))
-    state, profiles = _wave_workspace(config, (nx, ny, npoles))
-    # Select the concrete loop before differentiation.
-    if npoles == 2
-        return _field_mode_2d(_multipole_traces, config.dt, config, src_waveform, state, profiles, dc, Val(2))
-    end
-    return _field_mode_2d(_multipole_traces, config.dt, config, src_waveform, state, profiles, dc, npoles)
+    return _run_forward_multipole!(config, eps_inf, medium, sigma, src_waveform)
 end
 
-# The time loop of `run_forward_multipole!` without the switch of the subnormal
-# mode: the multipole `forward_misfit` calls it. Enzyme differentiates its
-# column blocks; a call outside Enzyme steps by rows.
+# The forward solve and its objective use the same floating-point mode.
+# Enzyme differentiates the column blocks and ordinary calls step by rows.
 function _run_forward_multipole!(config::FDTDConfig, eps_inf, medium::MultiPoleDebyeMedium,
                                  sigma, src_waveform)
     nx = config.nx
@@ -357,9 +345,9 @@ function _run_forward_multipole!(config::FDTDConfig, eps_inf, medium::MultiPoleD
     state, profiles = _wave_workspace(config, (nx, ny, npoles))
     # Select the concrete loop specialization before entering the taped loop.
     if npoles == 2
-        return _multipole_traces(config, src_waveform, state, profiles, dc, Val(2), _trace_layout())
+        return _field_mode_2d(_multipole_traces, config.dt, config, src_waveform, state, profiles, dc, Val(2), _trace_layout())
     end
-    return _multipole_traces(config, src_waveform, state, profiles, dc, npoles, _trace_layout())
+    return _field_mode_2d(_multipole_traces, config.dt, config, src_waveform, state, profiles, dc, npoles, _trace_layout())
 end
 
 function _multipole_traces(config, src_waveform, state, profiles, dc, pole_count, layout=_trace_layout())

@@ -123,7 +123,7 @@ end
         end
     end
 
-    @testset "The interior speed ratio is bounded by the entire reverse-sweep factor" begin
+    @testset "Isolated interior costs are independent of the full reverse-pass ratio" begin
         mktempdir() do data
             bench = joinpath(data, "bench")
             mkdir(bench)
@@ -144,8 +144,12 @@ end
             end
             forms(600_000_000)
             @test generate(data)["numScatterOverGather"] == "2.0"
+            # The kernel excludes CPML and polarization. Its ratio can exceed
+            # that of the entire reverse pass, which is 3 in this fixture.
             forms(930_000_000)
-            @test_throws "is not most of the factor" generate(data)
+            @test generate(data)["numScatterOverGather"] == "3.1"
+            forms(300_000_000)
+            @test_throws "isolated scatter" generate(data)
             # Each cost in forward solves must follow from the counts of its table.
             forms(600_000_000)
             write(path, replace(read(path, String), ",2.4\n" => ",2.5\n"))

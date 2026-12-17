@@ -373,17 +373,16 @@ end
 
 # The pole derivatives need the polarization adjoints of the selected voxels
 # as they are before the electric sweep of step n overwrites them. Step n reads
-# history level n of the polarization, and no step reads level n+1 after step
-# n+1. The storage of level n+1 therefore holds them, and the history of a
-# shot is not valid after its reverse sweep.
-function _r3n_hold_poles!(qtape,Q,runs,columns,n,nvoxels)
+# history level n of the polarization. No step reads the terminal level,
+# so use it as scratch and preserve all inputs for any further sweeps.
+function _r3n_hold_poles!(qtape,Q,runs,columns,nvoxels)
     @inbounds for r in columns
         row,cell,last = runs[1,r],runs[2,r],runs[3,r]-1
         for p in axes(qtape,3), u in 1:3
             Qu = Q[u]
             first_pole = cell+(p-1)*nvoxels
             @_primal_simd for s in 0:last
-                qtape[row+s,u,p,n+1] = Qu[first_pole+s]
+                qtape[row+s,u,p,end] = Qu[first_pole+s]
             end
         end
     end
@@ -411,7 +410,7 @@ function _r3n_accumulate!(grad,W,tape,qtape,sens,runs,columns,epsdt,n)
                     k = row+s
                     e0,e1 = tape[k,u,n],tape[k,u,n+1]
                     # Both the ADE and the implicit Ampere solve depend on the same weights.
-                    weight_bar = qtape[k,u,p,n+1] - epsdt*Wu[cell+s]
+                    weight_bar = qtape[k,u,p,end] - epsdt*Wu[cell+s]
                     gd[k,p] += weight_bar*(sens.old[k,p]*e0 + sens.new[k,p]*e1)
                     gt[k,p] += weight_bar*(sens.a_t[k,p]*qtape[k,u,p,n] + sens.old_t[k,p]*e0 + sens.new_t[k,p]*e1)
                 end
@@ -481,7 +480,7 @@ function _r3n_reverse!(ctx,d,transpose,plan,runs,sens,tape,qtape,rec,nt)
         _count_point(_POINT_HAND_REVERSE_3D,1,0)
         _r3n_inject!(d,plan,rec,n,true)
         isempty(axes(qtape,3)) ||
-            _r3n_runs(columns -> _r3n_hold_poles!(qtape,d.Q,runs,columns,n,nvoxels),tasks,nruns,size(tape,1))
+            _r3n_runs(columns -> _r3n_hold_poles!(qtape,d.Q,runs,columns,nvoxels),tasks,nruns,size(tape,1))
         if tasks==1
             _field_mode_3d(ctx.flush) do
                 _r3n_ephases!(d,te,w,dc,profiles,g,1:nz)
@@ -582,7 +581,7 @@ function _r3_plan(grid,source,rx,waveform,observed,backend,T;borrow=false)
     components,groups=_r3_receiver_layout(specs)
     upload(x)=_yee3_upload(backend,x)
     order=isnothing(groups) ? nothing : upload(groups.representatives)
-    density=_yee3_density(waveform,prod(grid.spacing),T)
+    density=_yee3_density(waveform,_yee3_volume(grid.spacing),T)
     # Only a standalone gradient finishes reading the data before any user callback.
     data=_r3_observations(observed,borrow)
     return (;src,density,points=specs,observed=data,nodes=upload(nodes),
@@ -737,7 +736,8 @@ function _r3_shot_buffers(shared,backend,T,nc,np_grad,nt,trace_length)
     trace = _yee3_allocate(backend,T,(trace_length,))
     host_trace = _yee3_host_storage(backend) ? trace : Vector{T}(undef,trace_length)
     residual = T===Float64 ? host_trace : Vector{Float64}(undef,trace_length)
-    return (;shared.state,tape,qtape,shared.transpose,trace,host_trace,residual,seed=Ref((0,0.0,0.0)))
+    seed = Ref((0,0.0,0.0,0.0,0))
+    return (;shared.state,tape,qtape,shared.transpose,trace,host_trace,residual,seed)
 end
 
 function _r3_shot_buffer_bytes(backend,T,nc,np_grad,nt,trace_length)
@@ -804,6 +804,22 @@ function _r3_seed_shift(ctx,density::_Yee3Current{T}) where T
     return maximum(abs,ctx.dc.cb) < 0x1p480 ? 128 : 0
 end
 
+# The loss splits a shot weight between two residuals. Its derivative
+# multiplies just one of them by a field, which can be much smaller or
+# larger than the scaled residual. Move the remaining binary weight into
+# the seed, leaving 32 bits around unit peak for intermediate products.
+# Retain the separate boost needed for a weak current density.
+function _r3_weighted_seed_shift(extra,weight,residual)
+    power = cld(exponent(weight),2)
+    iszero(power) && return extra
+    peak = maximum(abs,residual)
+    iszero(peak) && return extra
+    target = -exponent(peak)
+    power > 0 && target > 0 && return max(extra,min(power,target+32))
+    power < 0 && target < 0 && iszero(extra) && return max(power,target-32)
+    return extra
+end
+
 # The forward solve of `_r3_shot` with its receiver residual and loss; for a
 # reversed shot also the tape and the seed of the transpose, scaled for T.
 function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,reverse,native,nc,
@@ -857,27 +873,25 @@ function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,rev
         _r3_combine_seeds!(residual,plan.groups)
     end
     isnothing(saved_seed) || copyto!(saved_seed,residual)
-    reverse || return (;shift,misfit,residual_norm)
+    next_peak,span = 0.,0
+    reverse || return (;shift,misfit,residual_norm,next_peak,span)
     if T===Float64
-        extra=_r3_seed_shift(prepared,plan.density)
+        extra=_r3_weighted_seed_shift(_r3_seed_shift(prepared,plan.density),weight,residual)
         extra!=0 && (recorded .= ldexp.(residual,extra))
         shift+=extra
     else
-        # The transpose runs in T. A seed whose peak lies in [1,2) keeps the adjoint
-        # and its products with the stored fields inside the range of T at any data
-        # amplitude and shot weight that leave the forward fields a few binary orders
-        # below floatmax(T). The power of two is exact and is undone in Float64 by
-        # _r3_rescale_gradient!, so in the normal range the gradient is bit-identical
-        # to that of the unscaled seed. `_r3_pole_sens` scales the weights of the pole
-        # gradients in the same way.
+        # Normalize each seed range to a peak in [1,2) and undo the exact
+        # power of two in Float64 after its transpose. The pole sensitivities
+        # use the same kind of scaling.
         peak=maximum(abs,residual)
         extra=peak>0 ? -exponent(peak) : 0
-        recorded .= ldexp.(residual,extra)
+        span=_float32_seed_span(recorded,residual)
+        next_peak=_float32_seed_band!(recorded,residual,extra,span)
         shift+=extra
         all(isfinite,recorded) || throw(DomainError(extrema(residual),"receiver residual exceeds the adjoint precision"))
     end
     buffers.host_trace === buffers.trace || copyto!(buffers.trace,1,buffers.host_trace,1,samples)
-    return (;shift,misfit,residual_norm)
+    return (;shift,misfit,residual_norm,next_peak,span)
 end
 
 function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspace=nothing,
@@ -901,19 +915,47 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
     else
         workspace
     end
-    (;state,tape,qtape)=buffers
     rec=reshape(view(buffers.trace,1:samples),nt,nr)
     if stage===:transpose
-        shift,misfit,residual_norm=buffers.seed[]
+        shift,misfit,residual_norm,next_peak,span=buffers.seed[]
     else
-        (;shift,misfit,residual_norm)=_r3_forward_stage!(prepared,plan,domain,buffers,rec,T,fresh,
-                                                         reverse,native,nc,weight,saved_seed)
+        (;shift,misfit,residual_norm,next_peak,span)=_r3_forward_stage!(
+            prepared,plan,domain,buffers,rec,T,fresh,reverse,native,nc,weight,saved_seed)
         reverse || return (;misfit,residual_norm)
         if stage===:forward
-            buffers.seed[]=(shift,misfit,residual_norm)
+            buffers.seed[]=(shift,misfit,residual_norm,next_peak,span)
             return (;misfit,residual_norm)
         end
     end
+    gradient = _r3_transpose_gradient!(prepared,plan,domain,sens,buffers,rec,T,fresh,
+                                       gradient_view,weight,shift)
+    while T===Float32 && next_peak>0
+        recorded=reshape(view(buffers.host_trace,1:samples),nt,nr)
+        residual=reshape(view(buffers.residual,1:samples),nt,nr)
+        extra=-exponent(next_peak)
+        shift=fld(exponent(weight),2)+extra
+        next_peak=_float32_seed_band!(recorded,residual,extra,span)
+        buffers.host_trace === buffers.trace || copyto!(buffers.trace,1,buffers.host_trace,1,samples)
+        part = _r3_transpose_gradient!(prepared,plan,domain,sens,buffers,rec,T,false,
+                                       nothing,weight,shift)
+        for (dst,src) in zip(_r3_channels(values(gradient)...),_r3_channels(values(part)...))
+            dst .+= src
+        end
+    end
+    all(a -> all(isfinite,a),(gradient.eps_inf,gradient.sigma,gradient.strengths...,gradient.relaxation_times...)) ||
+        throw(DomainError(misfit,"nonfinite 3D material gradient"))
+    stats=(;masked_voxels=nc,time_steps=nt,field_precision=T,
+            electric_tape_bytes=sizeof(T)*3nc*(nt+1),polarization_tape_bytes=sizeof(T)*3nc*(nt+1)*np_grad)
+    return (;misfit,gradient,stats,residual_norm)
+end
+
+function _r3_transpose_gradient!(prepared,plan,domain,sens,buffers,rec,::Type{T},fresh,
+                                 gradient_view,weight,shift) where T
+    bk,g,dc=prepared.backend,prepared.g,prepared.dc
+    native=prepared.native===Val(true)
+    nt,nr=size(rec)
+    (;state,tape,qtape)=buffers
+    np_grad=size(qtape,3)
     # Reuse primal field and CPML storage for the identically zero terminal adjoint.
     _yee3_initialize!(state,g,nothing,true)
     grad=buffers.transpose.grad
@@ -961,12 +1003,7 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
         end
         gradient_view
     end
-    _r3_rescale_gradient!(gradient,weight,shift)
-    all(a -> all(isfinite,a),(gradient.eps_inf,gradient.sigma,gradient.strengths...,gradient.relaxation_times...)) ||
-        throw(DomainError(misfit,"nonfinite 3D material gradient"))
-    stats=(;masked_voxels=nc,time_steps=nt,field_precision=T,
-            electric_tape_bytes=sizeof(T)*3nc*(nt+1),polarization_tape_bytes=sizeof(T)*3nc*(nt+1)*np_grad)
-    return (;misfit,gradient,stats,residual_norm)
+    return _r3_rescale_gradient!(gradient,weight,shift)
 end
 
 """
@@ -1020,8 +1057,7 @@ function _r3_cfl_bounds!(lower,initial,grid,cells,stride)
     indices = CartesianIndices(dims)
     for (k,cell) in enumerate(cells)
         i,j,l = Tuple(indices[cell])
-        (_yee3_eactive(Val(1),i,j,l,dims) || _yee3_eactive(Val(2),i,j,l,dims) ||
-         _yee3_eactive(Val(3),i,j,l,dims)) || continue
+        _yee3_active_anchor(i,j,l,dims) || continue
         floor = required
         site = _yee3_site_properties(initial,cell)
         for p in eachindex(site.strengths)

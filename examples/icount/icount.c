@@ -85,6 +85,8 @@ static LONG CALLBACK on_step(PEXCEPTION_POINTERS ep) {
 }
 /* The entries of an allocator function (malloc, realloc, free, ...) whose calls count as one instruction. */
 EXPORT int icount_allocator(void *entry) {
+    /* Forwarded exports and repeated loads can register the same address. */
+    for (int k = 0; k < nentries; k++) if (entries[k] == (ULONG_PTR)entry) return 1;
     if (nentries == MAX_ENTRIES) return 0;
     entries[nentries++] = (ULONG_PTR)entry;
     return 1;
@@ -205,7 +207,7 @@ EXPORT void icount_point(long long kind, long long length, long long phase) {
             part_t *q = &parts[open_part];
             q->instances++;
             /* A one-step remainder lies outside the calibration domain. Count it directly. */
-            if (length >= 2 && kind >= 0 && kind < MAX_KINDS && predicted[kind]) { skipping = 2; resume = 0; }
+            if (allow_skip && length >= 2 && kind >= 0 && kind < MAX_KINDS && predicted[kind]) { skipping = 2; resume = 0; }
             else if (allow_skip && q->state == 2) { skipping = 1; resume = 0; }
             else part_start = steps;
         }
@@ -234,8 +236,12 @@ EXPORT void icount_point(long long kind, long long length, long long phase) {
 }
 /* Calls of icount_point in the last region. */
 EXPORT unsigned long long icount_calls(void) { return calls; }
-/* With skipping off, every instance of every part is counted (used to check the skipping). */
-EXPORT void icount_allow_skip(int on) { allow_skip = on; }
+/* Full counting suspends both reuse and prediction. Return the caller's setting for restoration. */
+EXPORT int icount_allow_skip(int on) {
+    int previous = allow_skip;
+    allow_skip = on;
+    return previous;
+}
 /* Instructions of the skipped and predicted instances, to be added to the count of the region. */
 EXPORT long long icount_added(void) { return added; }
 /* Predict instances of length >= 2 as a + b * length (b > 0), or clear every prediction (kind < 0). */

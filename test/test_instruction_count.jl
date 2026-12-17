@@ -22,6 +22,8 @@ using Test
         @test value("parts skipping") == value("parts full") == value("parts off")
         @test value("parts skipped") == 38
         @test value("parts values equal") == 1
+        @test value("bare parts") == 0
+        @test value("bare count") == value("parts off")
         # A heavier first instance: verified after three equal instances, with the exact total.
         @test value("recovered") == value("recovered complete")
         @test value("recovered skipped") == 26
@@ -33,6 +35,11 @@ using Test
         @test value("tail predicted") == value("tail complete")
         @test value("tail skipped") == 0
         @test value("long blocks skipped") == 5
+        @test value("full mode skipped") == 0
+        @test value("full mode count") == value("full mode reference")
+        @test value("resumed prediction") == 5
+        @test value("resumed repeats") > 0
+        @test value("still disabled") == 0
         @test value("restored disabled") == 1
         if Sys.iswindows()
             @test value("allocating repeat") == value("allocating")

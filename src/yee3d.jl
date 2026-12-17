@@ -130,6 +130,9 @@ end
            (C==3 ? k<n[3] : 1<k<n[3])
 end
 
+@inline _yee3_active_anchor(i,j,k,n) =
+    _yee3_eactive(Val(1),i,j,k,n) || _yee3_eactive(Val(2),i,j,k,n) || _yee3_eactive(Val(3),i,j,k,n)
+
 @inline function _yee3_hactive(::Val{C},i,j,k,n) where C
     return (C==1 || i<n[1]) && (C==2 || j<n[2]) && (C==3 || k<n[3])
 end
@@ -239,6 +242,18 @@ function _yee3_scaled_drive!(samples,volume,density::Vector{T}) where T
     return _Yee3Current(density,factors)
 end
 
+# The area of the xy face can overflow or lose precision in the subnormal
+# range even when the full voxel volume is normal, depending on axis order.
+function _yee3_volume(spacing)
+    x,y,z = spacing
+    area = x*y
+    floatmin(Float64) <= area < Inf && return area*z
+    a,ea = frexp(x)
+    b,eb = frexp(y)
+    c,ec = frexp(z)
+    return ldexp(a*b*c,ea+eb+ec)
+end
+
 function _yee3_density(wave,volume,::Type{T}) where T
     wave isa AbstractVector{<:Real} && !isempty(wave) ||
         throw(ArgumentError("supply a nonempty real source waveform"))
@@ -284,8 +299,7 @@ function _yee3_validate_model(grid,model)
     if !uniform
         for (l,I) in enumerate(CartesianIndices(dims))
             i,j,k = Tuple(I)
-            (_yee3_eactive(Val(1),i,j,k,dims) || _yee3_eactive(Val(2),i,j,k,dims) ||
-             _yee3_eactive(Val(3),i,j,k,dims)) || continue
+            _yee3_active_anchor(i,j,k,dims) || continue
             min_eps = min(_yee3_instant_eps(model,l),min_eps)
         end
     end
@@ -403,17 +417,26 @@ function _yee3_axis_profile(grid,axis,magnetic,::Type{T}) where T
     n,p = size(grid)[axis],grid.npml[axis]
     b,c,ik = zeros(T,n),zeros(T,n),ones(T,n)
     iszero(p) && return (; b,c,ik)
-    sigma_max = -(grid.order+1.0)*log(grid.reflection)/(2eta0*p*grid.spacing[axis])
+    sigma_max = _pml_peak(-log(grid.reflection),grid.order,2eta0*p,grid.spacing[axis])
     for i in 1:n
         d = magnetic ? _pml_distance_h(i,n,p) : _pml_distance_e(i,n,p)
         d <= 0 && continue
         s,k,alpha = _pml_profile(d,p,grid.order,sigma_max,grid.kappa_max,grid.alpha_max)
-        exponent = -(s/k+alpha)*grid.dt/eps0
+        exponent = _pml_exponent(s,k,alpha,grid.dt)
         b[i] = exp(exponent)
         if !iszero(s)
             change = expm1(exponent)
             denominator = k*(s+k*alpha)
-            c[i] = isfinite(denominator) ? s*change/denominator : _pml_scaled_gain(s,k,alpha,change)
+            # A small conductivity can cancel in the ratio even when its
+            # product with the exponential change has already underflowed.
+            numerator = s*change
+            c[i] = if !isfinite(denominator) || denominator < floatmin(Float64)
+                _pml_scaled_gain(s,k,alpha,change)
+            elseif abs(numerator) < floatmin(Float64)
+                (s/denominator)*change
+            else
+                numerator/denominator
+            end
         end
         ik[i] = inv(k)
     end
@@ -485,6 +508,31 @@ function _yee3_material_table(grid,model,T)
     return (;table,id)
 end
 
+# No field update reads a coefficient at an anchor with no active edge.
+# A table entry can also belong to an active anchor, so establish ownership
+# before replacing unused entries. Only exceptional coefficients need this scan.
+function _yee3_clear_unused!(dc,dims,tabulated)
+    count = length(dc.cb)
+    count == 1 && return nothing
+    used = falses(count)
+    ids = isnothing(tabulated) ? nothing : tabulated.id
+    for (l,I) in enumerate(CartesianIndices(dims))
+        _yee3_active_anchor(Tuple(I)...,dims) || continue
+        used[isnothing(ids) ? l : Int(ids[l])] = true
+    end
+    for i in eachindex(used)
+        used[i] && continue
+        dc.ca[i],dc.cb[i] = 0,1
+        for p in axes(dc.cp,4)
+            k = i+(p-1)*count
+            dc.cp[k],dc.c1[k],dc.c0[k],dc.c2[k] = 0,0,0,0
+        end
+    end
+    return nothing
+end
+
+_yee3_valid_coefficients(dc) = all(a->all(isfinite,a),dc) && all(>(0),dc.cb)
+
 function _yee3_prepare(grid,model,backend,::Type{T}; compact=false) where T
     T in (Float32,Float64) || throw(ArgumentError("3D field precision must be Float32 or Float64"))
     native = isnothing(backend)
@@ -502,8 +550,11 @@ function _yee3_prepare(grid,model,backend,::Type{T}; compact=false) where T
     material = isnothing(tabulated) ? model : tabulated.table
     dims = homogeneous ? (1,1,1) : (isnothing(tabulated) ? size(grid) : (length(material.eps_inf),1,1))
     host_coeffs = _yee3_coefficients(grid,material,T;dims)
-    all(a->all(isfinite,a),host_coeffs) && all(>(0),host_coeffs.cb) ||
-        throw(ArgumentError("material coefficients exceed the requested field precision"))
+    if !_yee3_valid_coefficients(host_coeffs)
+        _yee3_clear_unused!(host_coeffs,size(grid),tabulated)
+        _yee3_valid_coefficients(host_coeffs) ||
+            throw(ArgumentError("material coefficients exceed the requested field precision"))
+    end
     if homogeneous || (!isnothing(tabulated) && length(material.eps_inf)==1)
         dc = map(a -> ndims(a)==3 ? only(a) : Tuple(vec(a)),host_coeffs)
     elseif !isnothing(tabulated)
@@ -1202,7 +1253,7 @@ function forward3d_survey(grid::YeeGrid3D,model::DebyeModel3D,sources,receiver_l
     ctx = _yee3_prepare(grid,model,backend,precision;compact=true)
     state = _yee3_state(ctx.backend,ctx.g,length(model.strengths),precision)
     out = Vector{Matrix{precision}}(undef,nshots)
-    volume = prod(grid.spacing)
+    volume = _yee3_volume(grid.spacing)
     for (shot,(point,receivers,wave)) in enumerate(zip(sources,receiver_lists,waveforms))
         source = _yee3_point(grid,point;source=true)
         density = _yee3_density(wave,volume,precision)

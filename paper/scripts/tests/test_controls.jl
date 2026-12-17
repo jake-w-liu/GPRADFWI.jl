@@ -190,6 +190,18 @@ end
         scale_count(loops, ["loops" => "window", "mode" => "ad"], 1.01; which=2)
         @test_throws "two counts of the same gradient differ" generate_controls(data)
         write(loops, original)
+        # Scaling every ratio in one group leaves implied denominators mutually
+        # consistent, but makes even the forward row disagree with its raw count.
+        for k in 1:3
+            change_row(loops, ["loops" => "cell_tests"], "instructions_over_forward", x -> 2x; which=k)
+        end
+        @test_throws "disagree with the counts of its table" generate_controls(data)
+        write(loops, original)
+        for k in 1:2
+            change_row(loops, ["loops" => "window"], "predicted_blocks", k - 1; which=k)
+            @test_throws "one predicted and one directly counted sweep" generate_controls(data)
+            write(loops, original)
+        end
         # A cost that no longer follows from the counts of its row.
         sweep = ["loops" => "regions", "mode" => "ad", "block_size" => "1028"]
         for (column, value) in (("instructions_over_forward", 8.9), ("instructions_over_hand", 100.0))
@@ -214,12 +226,12 @@ end
         swap = [(ad_file, ["i" => "$i", "j" => "24", "k" => "22"], "eps_est", estimate(j))
                 for (i,j) in ((28,29), (29,28))]
         loops = joinpath(data, "bench", "loops_primary.csv")
-        # The cell-branch gradient with blocks at 0.9 times the forward solves of the AD step, with the costs
-        # that follow from its count.
+        # The loop structures have different forward costs. Give cell tests 90%
+        # of the window gradient's raw count and recompute both ratios.
         cell = ["loops" => "cell_tests", "mode" => "ad", "block_size" => "24"]
-        step_cost = table_value(loops, ["loops" => "window", "mode" => "ad"], "instructions_over_forward"; which=1)
+        step_cost = table_value(loops, ["loops" => "window", "mode" => "ad"], "instructions"; which=1)
         cheap_cells = [("bench/loops_primary.csv", cell, column, value) for (column, value) in
-                       scaled_count(loops, cell, 0.9 * step_cost / table_value(loops, cell, "instructions_over_forward"))]
+                       scaled_count(loops, cell, 0.9 * step_cost / table_value(loops, cell, "instructions"))]
         # The process with two default threads with the counts of the process with one.
         threads = joinpath(data, "bench", "threads_primary.csv")
         one_thread, two_threads = (["default_threads" => "$n", "interactive_threads" => "0"] for n in 1:2)
@@ -239,6 +251,14 @@ end
             ("inconsistent counts in the window table", [("bench/window_cost_primary.csv", ["window" => "inversion_window"],
                 "forward_instructions", 0)]),
             ("cheapest AD gradient", cheap_cells),
+            ("cavity errors do not fall at second order", [("validation/physics3d_cavity.csv",
+                ["material" => "one_pole", "refinement" => "2"], "phase_rel_error", x -> 2x)]),
+            ("incomplete double-precision gprMax comparison", [("validation/gprmax3d_agreement.csv",
+                ["case" => "ohmic_pec", "solver" => "GPRADFWI", "backend" => "cuda", "precision_bits" => "64"],
+                "resolved_channels", 0)]),
+            ("incorrect predicted block count", [("bench/blocks_primary.csv", ["block_size" => "2"], "predicted_blocks", 513)]),
+            ("unmatched damping control", [("joint_runs/joint_scaled_damp1e4.csv", ["case" => "scaled_damp1e4"], "lambda_sigma", 1)]),
+            ("damping penalty or contrast", [("joint_runs/joint_scaled_damp1e6.csv", ["case" => "scaled_damp1e6"], "final_sigma_penalty", 0)]),
             ("the scaling changes the sign", [("joint_runs/joint_unscaled.csv", ["case" => "unscaled"], "est_sigma_contrast", -0.04)]),
             ("differ visibly", [("primary_summary.csv", ["gradient" => "hand_adjoint"], "max_abs_difference_from_ad", 0.5)]),
             ("at 10 dB the RMSE", [(f, ["snr_db" => "10", "seed" => "$s"], "rmse", 3.0)
@@ -279,23 +299,31 @@ end
         originals = read.(parts)
         for f in parts
             change_row(f, ["scale" => "cylinder", "method" => "two_level_poles"],
-                       "sigma_gradient_relative_l2", 1e-10)
+                       "sigma_gradient_relative_l2", 1e-11)
         end
-        @test generate_controls(data)["numThreeDAgreement"] == raw"$10^{-10}$"
+        @test generate_controls(data)["numThreeDAgreement"] == raw"$10^{-11}$"
+        for f in parts
+            change_row(f, ["scale" => "cylinder", "method" => "two_level_poles"],
+                       "sigma_gradient_relative_l2", 5e-11)
+        end
+        @test_throws "invalid 3D gradient error" generate_controls(data)
         for (f, original) in zip(parts, originals)
             write(f, original)
         end
-        # The same rounded factor must describe both the cheaper schedule in the Results and the block
-        # schedule in the Conclusions. The single sweep becomes the cheaper schedule, at a factor that
-        # rounds to the next lower digit, and its costs follow from its count.
+        # Make the sweep 1.2 times the window cost. Its ratio must change without
+        # affecting the distinct cost ratio for the blocked schedule.
         primary = joinpath(data, "bench", "loops_primary.csv")
         saved = read(primary)
         cost(selector; which=nothing) = table_value(primary, selector, "instructions_over_forward"; which)
         ad_cost = cost(["loops" => "window", "mode" => "ad"]; which=1)
         sweep = ["loops" => "regions", "mode" => "ad", "block_size" => "1028"]
-        digit = round(cost(["loops" => "regions", "mode" => "ad", "block_size" => "24"]) / ad_cost; sigdigits=1)
-        scale_count(primary, sweep, (digit - 0.75) * ad_cost / cost(sweep))
-        @test_throws "block schedule gives a different factor" generate_controls(data)
+        baseline = generate_controls(data)
+        scale_count(primary, sweep, 1.2 * ad_cost / cost(sweep))
+        changed = generate_controls(data)
+        @test changed["numStepRatio"] == "1.2"
+        @test changed["numBlockRatio"] == baseline["numBlockRatio"]
+        scale_count(primary, sweep, 0.8 * ad_cost / cost(sweep))
+        @test_throws "does not cost less than the forward step" generate_controls(data)
         write(primary, saved)
         # The four-property cylinder gradient uses the same inversion window, so that its cost enters the
         # range of the Discussion. Its count moves to 0.9 and to 1.1 times that of the two-property gradient,

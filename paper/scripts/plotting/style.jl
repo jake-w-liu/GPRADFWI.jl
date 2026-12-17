@@ -72,24 +72,8 @@ function field(i, j, values)
     return U
 end
 
-"Columns of a CSV file with `#` comment lines, as a NamedTuple of vectors."
-function table(path)
-    lines = filter(l -> !startswith(l, '#') && !isempty(strip(l)), readlines(path))
-    names = Symbol.(split(first(lines), ','))
-    cells = [split(l, ','; keepempty=true) for l in lines[2:end]]
-    for (k, row) in enumerate(cells)
-        length(row) == length(names) ||
-            error("wrong column count in data row $k of $path: expected $(length(names)), got $(length(row))")
-    end
-    # A column is numeric when its filled cells are numbers; an empty cell is then NaN.
-    function column(k)
-        v = [c[k] for c in cells]
-        filled = filter(!isempty, v)
-        numeric = !isempty(filled) && all(x -> tryparse(Float64, x) !== nothing, filled)
-        return numeric ? [isempty(x) ? NaN : parse(Float64, x) for x in v] : String.(v)
-    end
-    return NamedTuple{Tuple(names)}(Tuple(column(k) for k in eachindex(names)))
-end
+include("table.jl")
+table(path) = read_experiment_table(path)
 
 "Decade ticks written as powers of ten on a logarithmic axis."
 decades(lo, hi) = (10.0 .^ (lo:hi), [math("10^{$k}") for k in lo:hi])

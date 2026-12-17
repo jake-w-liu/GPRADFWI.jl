@@ -25,7 +25,7 @@
 module InstructionCount
 
 using Base.Libc.Libdl
-export load_counter, counted, counted_twice, calibrate_blocks!, block_count, affine_blocks, BLOCK_LENGTHS
+export load_counter, counted, counted_twice, predicting, calibrate_blocks!, block_count, affine_blocks, BLOCK_LENGTHS
 
 const LIBRARY = Ref("")
 const POINT_COST = Ref(-1)
@@ -48,7 +48,8 @@ start() = ccall(START[], Cvoid, ())
 stop() = ccall(STOP[], UInt64, ())
 added() = ccall(ENTRY[:icount_added], Int64, ())
 calls() = ccall(ENTRY[:icount_calls], UInt64, ())
-allow_skip(on::Bool) = ccall(ENTRY[:icount_allow_skip], Cvoid, (Cint,), on)
+predicting() = get(ENV, "GPR_COUNT_PREDICT", "1") != "0"
+allow_skip(on::Bool) = ccall(ENTRY[:icount_allow_skip], Cint, (Cint,), on) != 0
 trust_first(on::Bool) = ccall(ENTRY[:icount_trust_first], Cvoid, (Cint,), on)
 "Predict parts of `kind` with at least two steps as `a + b * length` instructions, without stepping through them."
 predict!(kind, a, b) = ccall(ENTRY[:icount_predict], Cint, (Int64, Int64, Int64), kind, a, b) == 1 ||
@@ -114,9 +115,10 @@ end
 Load the counter library and install its trap handler. `hook` is the pointer reference of a program's
 points (`GPRADFWI._COUNT_POINT`) and `point` its point function (`GPRADFWI._count_point`); the counter
 then recognizes the parts of a region, and the cost of a point is measured here. Every entry point is
-resolved here, outside any region.
+resolved here, outside any region. Reloading detaches the previous counter hook.
 """
 function load_counter(; path=build_counter(), hook=nothing, point=nothing)
+    previous_hook, previous_point = HOOK[], get(ENTRY, :icount_point, C_NULL)
     LIBRARY[] = path
     handle = dlopen(path)
     foreach(name -> ENTRY[name] = dlsym(handle, name), ENTRIES)
@@ -135,6 +137,9 @@ function load_counter(; path=build_counter(), hook=nothing, point=nothing)
     end
     stop(); added(); calls(); overflowed(); nparts(); allow_skip(true); trust_first(false); clear_predictions!(); allocator_calls()
     region(() -> nothing)
+    if !isnothing(previous_hook) && previous_hook[] == previous_point
+        previous_hook[] = C_NULL
+    end
     HOOK[], POINT[] = hook, point
     POINT_COST[] = 0
     if !isnothing(hook)
@@ -162,16 +167,20 @@ With `warm`, `f` runs once first, uncounted, so that everything it calls is comp
 consumes state prepared for it (the tape of a reverse pass) runs it beforehand itself and passes
 `warm=false`. Collections are switched off during the counted call. `parts` lists each marked part: its
 kind, its length in time steps, the count of one instance, its instances, how many of them were skipped
-and whether two counted instances agreed.
+and whether two counted instances agreed. Set `GPR_COUNT_PREDICT=0` to step through every instance,
+including repeated parts and blocks with an installed prediction.
 """
 function counted(f::F; warm::Bool=true) where {F}
     POINT_COST[] >= 0 || error("load the counter with load_counter() first")
     warm && f()
+    full = !predicting()
     GC.gc()
+    previous_skip = full && allow_skip(false)
     previous_gc = GC.enable(false)
     steps, value = try
         region(f)
     finally
+        full && allow_skip(previous_skip)
         GC.enable(previous_gc)
     end
     overflowed() && error("the region has more parts than the counter can hold")

@@ -24,6 +24,7 @@ import KernelAbstractions as KA
 end
 
 function test_device_survey(backend; precisions=(Float64, Float32))
+    Float32 in precisions && test_float32_seed_range(backend)
     @testset "Batched survey on $(typeof(backend))" begin
         default_type = KA.supports_float64(backend) ? Float64 : Float32
         nx, ny = 23, 18
@@ -212,6 +213,48 @@ function test_device_survey(backend; precisions=(Float64, Float32))
     test_2d_device_range(backend)
     test_batched_receiver_scales(backend)
     test_device_ampere_range(backend)
+end
+
+function test_float32_seed_range(backend)
+    @testset "Weak and strong 2D channels in a Float32 shot on $backend" begin
+        c = FDTDConfig(5,5,1.,1.,4eps0,1,CPMLParams(npml=0),SourceConfig(1e7,3,3,0.),
+                       [3,2,4],fill(3,3))
+        mask = falses(5,5)
+        mask[3,3] = true
+        e,z = fill(4.,5,5),zeros(5,5)
+        # Only the source cell depends on the material at step one. Its
+        # field equals the drive, including when the other residuals are large.
+        a = 0x1p-50
+        obs = [[0. 0x1p120 0.],zeros(1,3),[0. 0x1p350 0x1p140]]
+        waves = [[a],[2a],[-a]]
+        expected = [-a^2/4,-a^2/2]
+        args = (e,z,z,z,mask,:both)
+        # At exponent 24 the scaled permittivity product is floatmin.
+        # At 25 it is subnormal, at 75 it vanishes and at 120 even the
+        # seed vanishes without a separate transpose.
+        for peak in (0x1p24,0x1p25,0x1p75,0x1p120)
+            one = device_gradient(backend,[4.,0.],c,[0. peak 0.],waves[1],args...;precision=Float32)
+            @test one.gradient == expected
+        end
+        # A weak arrival after a large residual in the same trace. All
+        # fields are zero at the earlier time, so its gradient is zero.
+        later = FDTDConfig(5,5,1.,1.,4eps0,2,c.cpml,c.source,[3],[3])
+        pulse = device_gradient(backend,[4.,0.],later,reshape([0x1p75,0.],2,1),[0.,a],args...;precision=Float32)
+        @test pulse.gradient == expected
+        # A later unit drive with zero residual cannot change the first
+        # sample's gradient or the precision needed to recover it.
+        pair = FDTDConfig(5,5,1.,1.,4eps0,2,c.cpml,c.source,[3,2],[3,3])
+        data = run_forward!(backend,pair,e,z,z,z,[a,1.];precision=Float32)
+        data[1,:] .= (0.,0x1p70)
+        early = device_gradient(backend,[4.,0.],pair,data,[a,1.],args...;precision=Float32)
+        @test early.gradient == expected
+        for batch_size in 1:3
+            shots = device_survey(backend,[4.,0.],fill(c,3),obs,waves,args...;precision=Float32,batch_size)
+            @test shots.gradient == 6expected
+            @test shots.misfit == 0x1p699
+            @test shots.trajectory_bytes == 2batch_size*sizeof(Float32)
+        end
+    end
 end
 
 function test_float32_batch_storage()

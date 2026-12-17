@@ -72,16 +72,19 @@ function run_forward_hand_tape(config::FDTDConfig,
                                tau::Matrix{Float64},
                                sigma::Matrix{Float64},
                                src_waveform::Vector{Float64})
-    nx, ny, nt = config.nx, config.ny, config.nt
-    dx, dy, dt = config.dx, config.dy, config.dt
-    p = config.cpml.npml
-    si, sj = config.source.ix, config.source.iy
-
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
 
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
     cpml = init_cpml(config)
     tape = HandAdjointTape(config)
+    return _field_mode_2d(_hand_tape_traces!, config.dt, config, dc, cpml, tape, src_waveform)
+end
+
+function _hand_tape_traces!(config, dc, cpml, tape, src_waveform)
+    nx, ny, nt = config.nx, config.ny, config.nt
+    dx, dy, dt = config.dx, config.dy, config.dt
+    p = config.cpml.npml
+    si, sj = config.source.ix, config.source.iy
     rec = zeros(nt, length(config.rx_ix))
     ax = dt / (mu0 * dx)
     ay = dt / (mu0 * dy)
@@ -671,8 +674,20 @@ function _hand_pullback(config, dc, state, profiles, residual, traces, runs, nce
     # Even an ordinary residual can attenuate on its way back to the source.
     small = 0 < maximum(abs, residual) < 0x1p-450
     seed = small ? residual .* 0x1p128 : residual
+    # A time step below eps0*2^-512 can make W=cb*le underflow even
+    # for unit permittivity and a normal squared residual. Normalize
+    # the largest interior cb without amplifying large conductivity
+    # sums. The lower limit keeps eps_scale finite even for dt=2^-1074.
+    shift = 0
+    if config.dt < eps0 * 0x1p-512
+        largest = maximum(@view dc.cb[2:end-1, 2:end-1])
+        minimum_shift = max(0, exponent(eps0) - exponent(config.dt) - 1022)
+        shift = clamp(-exponent(largest) - 1, minimum_shift, 1022)
+    end
+    eps_scale = eps0 / ldexp(config.dt, shift)
     ge, gs = _field_mode_2d(_hand_transpose, config.dt, config, dc, state, profiles, seed,
-                            traces, runs, ncells, param_type, rx)
+                            traces, runs, ncells, param_type, rx, eps_scale, shift)
+    iszero(shift) || (gs .*= ldexp(1.0, -shift))
     if small
         ge .*= 0x1p-128
         gs .*= 0x1p-128
@@ -680,13 +695,23 @@ function _hand_pullback(config, dc, state, profiles, residual, traces, runs, nce
     return ge, gs
 end
 
-function _hand_transpose(config, dc, state, profiles, residual, traces, runs, ncells, param_type, rx)
+function _hand_transpose(config, dc, state, profiles, residual, traces, runs, ncells, param_type, rx, eps_scale, shift)
     nx, ny, p = config.nx, config.ny, config.cpml.npml
     g = (; nx, ny, p, regions=p == 0 || min(nx, ny) >= 2p + 2)
     f = _hand_reverse_workspace(config, state, g.regions)
     k = _hand_reverse_coefficients(config, profiles)
+    if !iszero(shift)
+        # Scale W only. Its curl and CPML terms contain one inverse
+        # spacing each. The electrical gradients undo the scale in
+        # eps_scale and in the final conductivity sum, respectively.
+        scale = ldexp(1.0, shift)
+        dc = DebyeCoeffs(dc.c1, dc.c2, dc.ca, dc.cb .* scale, dc.cp)
+        k.ex ./= scale
+        k.ey ./= scale
+        k = merge(k, (; idx=k.idx / scale, idy=k.idy / scale))
+    end
     acc = (; geps=zeros(param_type === :sigma ? 0 : ncells),
-             gsig=zeros(param_type === :eps_inf ? 0 : ncells), traces, runs, eps_scale=eps0 / config.dt)
+             gsig=zeros(param_type === :eps_inf ? 0 : ncells), traces, runs, eps_scale)
     _hand_reverse_sweep!(acc, f, dc, k, g, rx, residual, config.nt)
     return acc.geps, acc.gsig
 end

@@ -114,7 +114,7 @@ export mode base
 unset retry
 if (( $# == 0 )); then
     set -- retry lock aliases control parent_fail child_fail explicit empty empty_control isolation worker_fail \
-        noise smoke_noise missing overlap seed_fail collect_fail no_gpu caps ad_fail gpu_fail window_fail
+        noise smoke_noise missing overlap seed_fail collect_fail no_gpu gprmax_missing caps ad_fail gpu_fail window_fail
 fi
 for mode; do
     echo "checking $mode"
@@ -236,6 +236,24 @@ EXPECTED
             echo 0 >"$base/logs/joint_cuda_primary.exit"
             GPR_GPU_PROJECT="$root/missing" expect_failure run_3d joint
             [[ ! -e $base/logs/joint_cuda_primary.exit && ! -e $base/events ]] ;;
+        gprmax_missing)
+            mkdir -p "$base/validation"
+            csv="$base/validation/gprmax3d_agreement.csv"
+            echo prior >"$csv"
+            log="$base/logs/validation_gprmax"
+            for reason in python gpu; do
+                echo 0 >"$log.exit"
+                echo success >"$log.log"
+                if [[ $reason == python ]]; then
+                    GPRMAX_PYTHON= expect_failure bash "$here/run_validation.sh" gprmax
+                    grep -Fq 'set GPRMAX_PYTHON' "$log.log"
+                else
+                    GPRMAX_PYTHON=python GPR_GPU_PROJECT="$base/missing" \
+                      expect_failure bash "$here/run_validation.sh" gprmax
+                    grep -Fq 'missing GPU project' "$log.log"
+                fi
+                [[ $(<"$log.exit") == 1 && $(<"$csv") == prior && ! -e $base/events ]]
+            done ;;
         caps)
             GPR_MAX_ITER=50 run_3d cuda ad
             prefix="$base/inversion3d_cuda_lambda0.001"

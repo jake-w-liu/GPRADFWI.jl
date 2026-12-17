@@ -255,7 +255,7 @@ function loop_worker(scale, loops, mode, block, measure, path)
         return
     end
     calibration = nothing
-    if mode == "ad" && !(window && block == "nt") && get(ENV, "GPR_COUNT_PREDICT", "1") != "0"
+    if mode == "ad" && !(window && block == "nt") && predicting()
         kind = window ? GPRADFWI._POINT_AD_BLOCK_2D : GPRADFWI._POINT_NATIVE_BLOCK_2D
         with_blocks(q, L) = window ? checkpointed_gradient(q.x, q.cfg, q.obs, q.wave, q.e, q.d, q.t, q.s, q.mask; block_size=L) :
                             gradient_with(step!, q, L)

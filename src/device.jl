@@ -292,6 +292,39 @@ end
 _host_columns(a::Matrix, n) = view(a, :, 1:n)
 _host_columns(a, n) = Array(@view a[:,1:n])
 
+# With a weak field the material product can underflow even if the seed
+# itself is normal. Use the recorded field scale and leave two binary
+# orders for the local Ampere factors. Never cast a subnormal seed.
+function _float32_seed_span(recorded,residual)
+    # An exactly matched arrival has no seed. Its field must not widen
+    # the range used to scale a much weaker, earlier arrival.
+    peak = 0f0
+    @inbounds for i in eachindex(recorded,residual)
+        iszero(residual[i]) || (peak = max(peak,abs(recorded[i])))
+    end
+    return iszero(peak) ? 126 : clamp(124+exponent(peak),0,126)
+end
+
+# Pack one range of nonzero receiver cotangents into normal Float32 values.
+# The largest has magnitude in [1,2). Return the largest deferred magnitude
+# or zero. Each seed participates in just one transpose of the trajectory.
+function _float32_seed_band!(dest,residual,shift,span)
+    lo = ldexp(1.,-shift-span)
+    hi = ldexp(2.,-shift)
+    remaining = 0.
+    @inbounds for i in eachindex(dest,residual)
+        v = residual[i]
+        a = abs(v)
+        if a < lo
+            remaining = max(remaining,a)
+            dest[i] = 0f0
+        else
+            dest[i] = a >= hi ? 0f0 : Float32(ldexp(v,shift))
+        end
+    end
+    return remaining
+end
+
 function _device_group(backend, configs, observations, waveforms, ids, model,
                        kind, batch_size, ::Type{T}, gathers=nothing) where T
     c = configs[first(ids)]
@@ -347,6 +380,7 @@ function _device_group(backend, configs, observations, waveforms, ids, model,
             continue
         end
         offset = 0
+        pending = nothing
         for (lane,s) in enumerate(batch)
             obs = observations[s]
             cols = offset+1:offset+size(obs,2)
@@ -372,40 +406,63 @@ function _device_group(backend, configs, observations, waveforms, ids, model,
                 # Independent shots can have very different residual scales. Keep each
                 # peak in [1,2) before casting its channels to the transpose precision.
                 peak = maximum(abs,residual)
-                shifts[lane] = isfinite(peak) && peak > 0 ? -exponent(peak) : 0
-                @views host_records[:,cols] .= ldexp.(residual,shifts[lane])
+                isfinite(peak) || throw(DomainError(peak,"nonfinite receiver residual"))
+                shifts[lane] = peak > 0 ? -exponent(peak) : 0
+                recorded = view(host_records,:,cols)
+                span = _float32_seed_span(recorded,residual)
+                more = _float32_seed_band!(recorded,residual,shifts[lane],span)
+                if more > 0
+                    isnothing(pending) && (pending = Tuple{Int,UnitRange{Int},Int,Int,Matrix{Float64}}[])
+                    push!(pending,(lane,cols,-exponent(more),span,copy(residual)))
+                end
             end
             offset += size(obs, 2)
         end
         nc == 0 && continue
         all(isfinite,host_records) || throw(DomainError(extrema(host_records),"receiver residual exceeds the adjoint precision"))
-        buf.rec isa Matrix || copyto!(buf.rec, 1, host_records, 1, length(host_records))
-        _zero_device_fields!(state)
-        adj = buf.reverse
-        _zero_device_fields!(adj)
-        for n in nt:-1:1
-            ebar!(state.E,state.P,state.ex,state.ey,adj.qx,adj.qy,adj.wx,adj.wy,
-                  model.ex,model.ey,model.dc,model.grid,buf.first_rx,
-                  buf.rec,model.slots,buf.tape,adj.ge,adj.gs,n; ndrange=interior)
-            hbar!(state.Hx,state.Hy,state.hx,state.hy,adj.wx,adj.wy,adj.qx,adj.qy,
-                  model.hx,model.hy,model.grid; ndrange=full)
-        end
-        KA.synchronize(backend)
-        # Sum shot gradients in Float64. Independent lanes never atomically
-        # accumulate into shared parameter cells.
-        if kind !== :sigma
-            ge = _host_columns(adj.ge, length(batch))
-            stride = kind === :both ? 2 : 1
-            for lane in axes(ge,2), k in 1:nc
-                gradient[(k-1)*stride+1] += ldexp(Float64(ge[k,lane]), -shifts[lane])
+        while true
+            buf.rec isa Matrix || copyto!(buf.rec, 1, host_records, 1, length(host_records))
+            _zero_device_fields!(state)
+            adj = buf.reverse
+            _zero_device_fields!(adj)
+            for n in nt:-1:1
+                ebar!(state.E,state.P,state.ex,state.ey,adj.qx,adj.qy,adj.wx,adj.wy,
+                      model.ex,model.ey,model.dc,model.grid,buf.first_rx,
+                      buf.rec,model.slots,buf.tape,adj.ge,adj.gs,n; ndrange=interior)
+                hbar!(state.Hx,state.Hy,state.hx,state.hy,adj.wx,adj.wy,adj.qx,adj.qy,
+                      model.hx,model.hy,model.grid; ndrange=full)
             end
-        end
-        if kind !== :eps_inf
-            gs = _host_columns(adj.gs, length(batch))
-            stride = kind === :both ? 2 : 1
-            for lane in axes(gs,2), k in 1:nc
-                gradient[k*stride] += ldexp(Float64(gs[k,lane]), -shifts[lane])
+            KA.synchronize(backend)
+            # Sum shot gradients in Float64. Independent lanes never atomically
+            # accumulate into shared parameter cells.
+            if kind !== :sigma
+                ge = _host_columns(adj.ge, length(batch))
+                stride = kind === :both ? 2 : 1
+                for lane in axes(ge,2), k in 1:nc
+                    gradient[(k-1)*stride+1] += ldexp(Float64(ge[k,lane]), -shifts[lane])
+                end
             end
+            if kind !== :eps_inf
+                gs = _host_columns(adj.gs, length(batch))
+                stride = kind === :both ? 2 : 1
+                for lane in axes(gs,2), k in 1:nc
+                    gradient[k*stride] += ldexp(Float64(gs[k,lane]), -shifts[lane])
+                end
+            end
+            isnothing(pending) && break
+            # A completed lane contributes zero on subsequent passes.
+            fill!(host_records,0)
+            remaining = 0
+            for (lane,cols,shift,span,values) in pending
+                shifts[lane] = shift
+                more = _float32_seed_band!(view(host_records,:,cols),values,shift,span)
+                if more > 0
+                    remaining += 1
+                    pending[remaining] = (lane,cols,-exponent(more),span,values)
+                end
+            end
+            resize!(pending,remaining)
+            iszero(remaining) && (pending = nothing)
         end
     end
     return (; loss_parts, gradient, trajectory_bytes=sizeof(T)*length(buf.tape))

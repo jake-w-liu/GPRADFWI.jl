@@ -205,14 +205,13 @@ function run_forward!(config::FDTDConfig,
     return _field_mode_2d(_forward_traces, config.dt, config, dc, src_waveform, state, profiles, _ROWS)
 end
 
-# `run_forward!` without the switch of the subnormal mode: `forward_misfit`
-# calls this method. Enzyme differentiates its column blocks; a call outside
-# Enzyme steps by rows, as the forward solver does.
+# The objective uses the forward solver's floating-point mode. Enzyme
+# differentiates its column blocks and ordinary calls step by rows.
 function _run_forward!(config::FDTDConfig, eps_inf, deps, tau, sigma, src_waveform)
     _validate_forward_inputs(config, eps_inf, deps, tau, sigma, src_waveform)
     dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
     state, profiles = _wave_workspace(config)
-    return _forward_traces(config, dc, src_waveform, state, profiles, _trace_layout())
+    return _field_mode_2d(_forward_traces, config.dt, config, dc, src_waveform, state, profiles, _trace_layout())
 end
 
 # The survey, backtracking and multipole trace loops share the forward

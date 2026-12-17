@@ -76,10 +76,10 @@ function debye_gradient(config::FDTDConfig, observed::Union{Matrix{Float64},Matr
         dc = _forward_coefficients(config, eps_inf, deps, tau, sigma)
         # All five coefficients are differentiated in the window (kind :poles).
         coefficients = (; dc.ca, dc.cb, dc.cp, dc.c1, dc.c2)
-        return _scaled_ad_gradient(waveform, schedule) do high_seed
+        return _scaled_ad_gradient(waveform, schedule) do seed_mode
             state, profiles = _ad_workspace(config, scratch)
             blocks = _ad_sweep(state, coefficients, nothing, profiles, config, waveform, observed, mask,
-                               schedule, scratch; kind=Val(:poles), high_seed)
+                               schedule, scratch; kind=Val(:poles), seed_mode)
             (e,d,t,s),active,bars = _pullback_inputs(mask,(eps_inf,deps,tau,sigma),blocks.dmaterial)
             ge, gd, gt, gs = zero(e), zero(d), zero(t), zero(s)
             Enzyme.autodiff(Enzyme.Reverse, _debye_pullback, Enzyme.Active,

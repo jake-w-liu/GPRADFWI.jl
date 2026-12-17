@@ -1,5 +1,27 @@
 @testset verbose = true "CPML" begin
 
+    @testset "Representable gains on a long grid axis" begin
+        # At x=2^1014 the product with dt is subnormal. At 2^1018 the
+        # denominator of the peak also overflows and the graded sigma
+        # is subnormal. Half-depth, unit kappa and zero alpha give c=b-1.
+        layer=CPMLParams(npml=1,sigma_fac=16.,kappa_max=1.,alpha_max=0.)
+        for x in (0x1p1014,0x1p1018)
+            g=YeeGrid3D(5,5,5;spacing=(x,1.,1.),npml=1,kappa_max=1.)
+            cfg=FDTDConfig(5,5,x,1.,g.dt,1,layer,SourceConfig(1e7,3,3,0.),[3],[3])
+            two=GPRADFWI.init_cpml(cfg).ch_x[1]
+            three=GPRADFWI._yee3_axis_profile(g,1,true,Float64).c[1]
+            for (gain,factor) in ((two,big(layer.sigma_fac)),(three,-log(big(g.reflection))))
+                sigma=factor*(g.order+1)*big(.5)^g.order/(2big(eta0)*x)
+                expected=Float64(expm1(-sigma*g.dt/big(eps0)))
+                @test abs(expected) > floatmin()
+                # The subnormal graded conductivity has at least 49 bits.
+                @test gain ≈ expected rtol=8eps()
+            end
+        end
+        # The ratio also survives when both products overflow.
+        @test GPRADFWI._pml_peak(0x1p1023,3,2eta0,0x1p1023) == 2/eta0
+    end
+
     @testset "Finite passive limits on graded strips" begin
         config=create_config(nx=7, ny=7, dx=.01, fc=1e9, npml=2,
                              src_ix=3, src_iy=3, rx_iy=3, rx_ix_list=[3], nt=3)

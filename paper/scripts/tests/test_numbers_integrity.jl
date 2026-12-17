@@ -15,6 +15,25 @@ without_stop(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :s
 @testset "Complete experiment inputs" begin
     @test isempty(MISSING)
 
+    @testset "Object tables require the correct scene and toolchain" begin
+        mktempdir() do dir
+            root = mkpath(joinpath(dir, "dispersive_joint"))
+            data = joinpath(root, "primary_four_metrics.csv")
+            receipt = joinpath(root, "primary_all_provenance.csv")
+            write(data, "metric\n1\n")
+            @test_throws "missing run provenance" toolchain(data)
+            note = comment(joinpath(DATA, "primary_summary.csv"))
+            for selection in ("asymmetric,all", "primary,clean")
+                write(receipt, "$note\nscene,selection\n$selection\n")
+                @test_throws "wrong scene or selection" toolchain(data)
+            end
+            write(receipt, "$note\nscene,selection\nprimary,all\n")
+            @test toolchain(data).commit == CODE_COMMIT[]
+            open(io -> println(io, replace(note, "fast-math off" => "fast-math on")), receipt, "a")
+            @test_throws "invalid toolchain" toolchain(data)
+        end
+    end
+
     @testset "Missing inputs keep the public macro names" begin
         mktempdir() do dir
             # The standalone reproduction package has no manuscript from
@@ -409,6 +428,13 @@ without_stop(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :s
         end
         sweep = table(joinpath(BENCH, "ad3d_cylinder_native.csv"))
         @test_nowarn check_scale(sweep, "cylinder_native")
+        # 560 = 43 * 13 + 1. The last step must be counted directly, also
+        # for a two-level schedule that ends with a short segment.
+        for name in ("native_block_13", "native_two_level_13_91")
+            tail = row(sweep, :method, name)
+            @test tail.predicted_blocks == 43
+            @test_throws "not predicted from short blocks" check_3d_count(merge(tail, (; predicted_blocks=44)))
+        end
         @test_throws "3D methods" check_scale(subset(sweep, 1:2), "cylinder_native")
         @test_throws "3D methods" check_scale(subset(sweep, 1:length(sweep.method)-1), "cylinder_native")
         invalid = deepcopy(sweep)

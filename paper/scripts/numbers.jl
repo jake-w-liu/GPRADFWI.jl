@@ -22,41 +22,11 @@ const OUT = joinpath(PAPER, "numbers.tex")
 # ---------------------------------------------------------------- tables
 # Every table that the text reads, for the check of its provenance before numbers.tex is written.
 const READ_TABLES = Set{String}()
-"Columns of a CSV file with `#` comment lines, as a NamedTuple of vectors."
+Base.include(@__MODULE__, joinpath(HERE, "plotting", "table.jl"))
 function table(path)
-    lines = filter(l -> !startswith(l, '#') && !isempty(strip(l)), readlines(path))
-    # Recorded once the file is read: a missing table leaves placeholders and is not checked.
+    result = read_experiment_table(path)
     push!(READ_TABLES, normpath(abspath(path)))
-    names = Symbol.(split(first(lines), ','))
-    # Split directly into columns. Keep the source tokens for mixed columns
-    # and parse each filled numeric field only once.
-    cells = [Vector{SubString{String}}(undef, length(lines) - 1) for _ in names]
-    for k in 2:length(lines)
-        width = 0
-        for (j, value) in enumerate(eachsplit(lines[k], ','; keepempty=true))
-            j <= length(names) || error("extra field in data row $(k-1) of $path")
-            cells[j][k-1] = value
-            width = j
-        end
-        width == length(names) || error("missing field in data row $(k-1) of $path")
-    end
-    function column(k)
-        tokens = cells[k]
-        values = Vector{Float64}(undef, length(tokens))
-        filled = false
-        for (j, token) in enumerate(tokens)
-            if isempty(token)
-                values[j] = NaN
-            else
-                value = tryparse(Float64, token)
-                isnothing(value) && return String.(tokens)
-                values[j] = value
-                filled = true
-            end
-        end
-        return filled ? values : String.(tokens)
-    end
-    return NamedTuple{Tuple(names)}(Tuple(column(k) for k in eachindex(names)))
+    return result
 end
 comment(path) = first(filter(startswith('#'), readlines(path)))
 "Row `k` of the table `t`."
@@ -311,9 +281,11 @@ define("numSecondPoleEps", sig(1.0 / (1 + (2π * FC * 2e-9)^2), 1))
 const PROVENANCE_LINE = r"Julia ([\d.]+), Enzyme ([\d.]+) \(fast-math off\), GPRADFWI ([\d.]+) \(([^)]*)\), (.+?)(?:, (?:threads|[A-Za-z]+\.)|$)"
 function provenance_lines(path)
     found = Set{NamedTuple{(:julia, :enzyme, :commit, :cpu), NTuple{4, String}}}()
-    for line in readlines(path)
+    for line in eachline(path)
         startswith(line, '#') || continue
         m = match(PROVENANCE_LINE, line)
+        isnothing(m) && occursin(r"Julia [\d.]+, Enzyme ", line) &&
+            error("invalid toolchain or fast-math setting in $path")
         isnothing(m) || push!(found, (julia=String(m[1]), enzyme=String(m[2]), commit=String(m[4]), cpu=String(m[5])))
     end
     return found
@@ -322,9 +294,14 @@ end
 function toolchain(path)
     found = provenance_lines(path)
     if isempty(found) && basename(dirname(path)) == "dispersive_joint"
-        for f in filter(endswith("_provenance.csv"), readdir(dirname(path); join=true))
-            union!(found, provenance_lines(f))
-        end
+        scene = match(r"^(primary_aperture|primary|asymmetric)_", basename(path))
+        isnothing(scene) && error("unknown dispersive scene for $path")
+        receipt = joinpath(dirname(path), first(scene.captures) * "_all_provenance.csv")
+        isfile(receipt) || error("missing run provenance for $path")
+        record = only_row(table(receipt))
+        (record.scene, record.selection) == (first(scene.captures), "all") ||
+            error("wrong scene or selection in $receipt")
+        union!(found, provenance_lines(receipt))
     elseif isempty(found)
         t = table(path)
         if hasproperty(t, :package_commit)
@@ -791,6 +768,27 @@ from("numJointContrastLong", "numJointUnscaled", "numJointScaledMatched", "numJo
     scaled = [1e3 * joint(n).est_sigma_contrast for n in ("scaled_lambda0", "scaled_lambda1e2", "scaled", "scaled_lambda1e6")]
     all(>(0), scaled) || error("the conductivity contrast is not positive for every penalty weight: $scaled")
 end
+# Compare damping toward the host with no penalty on conductivity.
+from("numDampLow", "numDampHigh") do
+    for (case, weight, macro_name) in (("scaled_lambda0", 0, nothing), ("scaled_damp1e4", 1e4, "numDampLow"),
+                                        ("scaled_damp1e6", 1e6, "numDampHigh"))
+        stem = joinpath(DATA, "joint_runs", "joint_$case")
+        r = only_row(table(stem * ".csv"))
+        r.case == case && r.assumed_poles == "host" && r.iterations == 300 &&
+            r.sigma_scale == host.sigma / 4 && r.lambda_sigma == 0 && r.lambda_damp_sigma == weight ||
+            error("unmatched damping control for $case")
+        m = required_table(stem * "_maps.csv")
+        inside = m.sigma_true .!= host.sigma
+        length(inside) == 51 * 41 && allunique(zip(m.i, m.j)) && all(in(75:125), m.i) && all(in(85:125), m.j) &&
+            all(==(target.sigma), m.sigma_true[inside]) && inside == (m.eps_true .!= 4) &&
+            agrees(mean(m.sigma_est[inside]) - mean(m.sigma_est[.!inside]), r.est_sigma_contrast) &&
+            agrees(weight * sum(abs2, m.sigma_est .- host.sigma), r.final_sigma_penalty) ||
+            error("damping penalty or contrast disagrees with the map for $case")
+        if !isnothing(macro_name)
+            define(macro_name, signed(1e3 * r.est_sigma_contrast))
+        end
+    end
+end
 # Matching aggregate contrast and RMSE do not identify a fixed image.
 function check_fixed_image(control, source)
     function image(m)
@@ -998,14 +996,25 @@ of its loop structure (that of `regions` for `window`) and by the count of the h
 function check_ratios(t)
     hand = only(k for k in eachindex(t.mode) if t.loops[k] == "regions" && t.mode[k] == "hand")
     structure(k) = t.loops[k] == "window" ? "regions" : t.loops[k]
-    # A count over its ratio returns the forward count to two roundings.
-    forward(k) = t.instructions[k] / t.instructions_over_forward[k]
     for k in eachindex(t.mode)
-        reference = findfirst(j -> structure(j) == structure(k), eachindex(t.mode))
-        isapprox(forward(k), forward(reference); rtol=4eps()) && t.instructions_over_hand[k] == t.instructions[k] / t.instructions[hand] ||
+        reference = only(j for j in eachindex(t.mode) if t.loops[j] == structure(k) && t.mode[j] == "forward")
+        t.instructions_over_forward[k] == t.instructions[k] / t.instructions[reference] &&
+            t.instructions_over_hand[k] == t.instructions[k] / t.instructions[hand] ||
             error("the cost ratios of the $(t.loops[k]) $(t.mode[k]) row disagree with the counts of its table")
     end
 end
+# The counting model is fitted only for blocks of length >= 2. A one-step
+# remainder is stepped directly. A direct reference has no fitted coefficients.
+function valid_prediction(r, direct)
+    direct && return r.predicted_blocks == 0 && isnan(r.block_intercept) && isnan(r.block_slope)
+    isinteger(r.block_size) && 2 <= r.block_size <= r.nt && isinteger(r.nt) || return false
+    n, b = Int(r.nt), Int(r.block_size)
+    return isinteger(r.block_intercept) && isinteger(r.block_slope) && r.block_slope > 0 &&
+           r.predicted_blocks == n ÷ b + (n % b >= 2)
+end
+
+relative_spread(a, b) = abs(a - b) / min(a, b)
+
 # The fine problem refines each axis and the CPML by four. The continuous
 # memory model and the measured curves must use the same single-pole state.
 function check_loop_grid(t, scale; sweep=false)
@@ -1016,6 +1025,12 @@ function check_loop_grid(t, scale; sweep=false)
         check_count(at(t, i))
         (t.scale[i], t.nx[i], t.ny[i], t.nt[i], t.parameters[i], t.state_bytes[i]) ==
             (scale, 200k, 170k, nt, cells, state) || error("wrong 2D grid or state size for $scale")
+        # The two matching window sweeps in loops_primary are checked as a pair below.
+        pair = !sweep && scale == "primary" && t.loops[i] == "window" && t.mode[i] == "ad"
+        direct = t.mode[i] != "ad" || (sweep && t.block_size[i] == nt)
+        pair || valid_prediction(at(t, i), direct) || error("incorrect predicted block count or fit in the 2D table")
+        t.mode[i] == "forward" || 0 <= t.gradient_relative_l2[i] < 1e-10 ||
+            error("invalid 2D gradient error for $scale")
         if t.mode[i] != "ad"
             !sweep || (t.mode[i], t.loops[i], t.block_size[i]) in (("hand", "regions", 0), ("forward", "regions", 0)) ||
                 error("wrong hand or forward reference for the 2D block sweep")
@@ -1037,7 +1052,8 @@ end
 loops_reference = Ref{Any}(nothing)
 from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreement", "numCountAgreement", "numAdRecordMB",
      "numAdMemoryMB", "numHandMemoryMB", "numRegionRecord", "numRegionSweepGB", "numRegionSweepOverForward",
-     "numRegionBlock", "numRegionBlockMB", "numRegionBlockOverForward", "numStepSpeedup", "numCellRecord",
+     "numRegionBlock", "numRegionBlockMB", "numRegionBlockOverForward", "numStepRatio", "numBlockRatio", "numCellRecord",
+     "numRegionSpread", "numCellSpread",
      "numCellSweepOverForward", "numCellSweepGB", "numCostRowsTwoD") do
     t = table(joinpath(BENCH, "loops_primary.csv"))
     check_loop_grid(t, "primary")
@@ -1052,17 +1068,22 @@ from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreemen
     length(window) == 2 && all(r -> r.block_size == r.nt, window) ||
         error("the window gradient of the primary problem is not one sweep counted in two processes")
     ad = first(window)
-    spread = abs(window[1].instructions - window[2].instructions) / min(window[1].instructions, window[2].instructions)
-    # Counts of one call in fresh processes agree to about 1e-4 (the memory addresses of a process change a few paths).
+    valid_prediction(ad, false) && valid_prediction(last(window), true) ||
+        error("the primary window needs one predicted and one directly counted sweep")
+    spread = relative_spread(ad.instructions, last(window).instructions)
+    # Independent, direct check of the full-length window gradient.
     spread < 5e-4 || error("two counts of the same gradient differ by more than 5e-4; revise the appendix")
     define("numCountAgreement", spread == 0 ? "0" : power(spread))
     loops_reference[] = (; window, hand)
     region_sweep, region_blocks = single("regions"), blocks("regions")
     cell_sweep, cell_blocks = single("cell_tests"), blocks("cell_tests")
-    display_cost = ratio_display(over_forward(ad), over_forward(hand))
+    define("numRegionSpread", power(relative_spread(region_blocks.block_slope, region_sweep.block_slope)))
+    define("numCellSpread", power(relative_spread(cell_blocks.block_slope, cell_sweep.block_slope)))
+    # Quote enough digits for both schedule ratios to follow from the printed costs.
+    display_cost = ratio_display(over_forward(ad), over_forward(hand); digits=3)
     define("numAdOverForward", display_cost.a); define("numHandOverForward", display_cost.b)
     define("numAdOverHand", display_cost.ratio)
-    # The response places the hand adjoints near the lower end of the range of 2 to 5 forward solves.
+    # This is an instruction ratio only. It gives no elapsed time.
     2 <= over_forward(hand) < 3 || error("the 2D hand adjoint does not cost 2 to 3 forward solves; revise the response")
     # Section 2.3: the record holds three values per window cell and step; the window of the
     # primary problem is its 51 x 41 unknowns.
@@ -1075,10 +1096,10 @@ from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreemen
     define("numGradAgreement", power(maximum(r.gradient_relative_l2 for r in (window..., region_sweep, region_blocks, cell_sweep, cell_blocks))))
     define("numRegionRecord", sig(values_per_cell_step(region_sweep), 2))
     define("numRegionSweepGB", gigabytes(region_sweep.held_bytes))
-    define("numRegionSweepOverForward", sig(over_forward(region_sweep), 2))
+    define("numRegionSweepOverForward", sig(over_forward(region_sweep), 3))
     define("numRegionBlock", count_text(region_blocks.block_size)); define("numRegionBlockMB", megabytes(region_blocks.held_bytes))
-    define("numRegionBlockOverForward", sig(over_forward(region_blocks), 2))
-    # Section 3.1 calls these blocks the length of least memory for this record: sqrt(nt/r), with
+    define("numRegionBlockOverForward", sig(over_forward(region_blocks), 3))
+    # Check proximity to the continuous model sqrt(nt/r), with
     # the record of one step r in states from the single sweep.
     r = region_sweep.held_bytes / (region_sweep.nt * region_sweep.state_bytes)
     abs(region_blocks.block_size - sqrt(region_sweep.nt / r)) <= 2 ||
@@ -1088,21 +1109,15 @@ from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreemen
     speedup > 1 || error("the AD step does not cost less than the forward step as it stands; revise Section 3.1")
     ad.held_bytes < min(region_blocks.held_bytes, region_sweep.held_bytes) ||
         error("the AD step does not need less memory than the forward step as it stands; revise Section 3.1")
-    # The factor quoted in Section 3.1 and the Conclusions has the same leading digit at full and at
-    # displayed precision, for the cheaper schedule and for the blocks.
-    cheaper = min(over_forward(region_blocks), over_forward(region_sweep))
-    factor = ratio_digits(string(cheaper), string(over_forward(ad)), 1)
-    factor == ratio_digits(sig(cheaper, 2), display_cost.a, 1) && cheaper > over_forward(ad) ||
-        error("the factor does not follow from the forward solves of Table 3; revise Section 3.1")
-    blocked = over_forward(region_blocks)
-    factor == ratio_digits(string(blocked), string(over_forward(ad)), 1) ==
-              ratio_digits(sig(blocked, 2), display_cost.a, 1) ||
-        error("the block schedule gives a different factor in the Conclusions")
-    words = Dict("2" => "two", "3" => "three", "4" => "four", "5" => "five", "6" => "six", "7" => "seven", "8" => "eight", "9" => "nine")
-    haskey(words, factor) || error("the factor $factor has no word; revise the Abstract, Section 3.1 and the Conclusions")
-    define("numStepSpeedup", words[factor])
-    # The caption of Table 3 compares the AD step with all the listed AD gradients.
-    over_forward(ad) < min(over_forward(cell_blocks), over_forward(cell_sweep)) ||
+    for (name, row) in (("numStepRatio", argmin(r -> r.instructions, (region_blocks, region_sweep))),
+                        ("numBlockRatio", region_blocks))
+        factor = ratio_digits(string(row.instructions), string(ad.instructions), 2)
+        factor == ratio_digits(sig(over_forward(row), 3), display_cost.a, 2) ||
+            error("the ratio $name does not follow from the displayed costs of Table 3")
+        define(name, factor)
+    end
+    # Cell tests also change the forward solve. Compare raw counts across loop structures.
+    ad.instructions < min(cell_blocks.instructions, cell_sweep.instructions) ||
         error("the AD step is not the cheapest AD gradient in Table 3")
     # Section 3.1: tests in the loop body enlarge the record.
     values_per_cell_step(cell_sweep) > values_per_cell_step(region_sweep) ||
@@ -1115,9 +1130,9 @@ from("numAdOverForward", "numHandOverForward", "numAdOverHand", "numGradAgreemen
     define("numCostRowsTwoD", join([
         line("Forward solve", forward; solves="1"),
         line("Hand adjoint", hand; solves=display_cost.b),
-        line("AD gradient", ad; solves=display_cost.a),
-        line("AD of the forward step, blocks of $(count_text(region_blocks.block_size))", region_blocks),
-        line("AD of the forward step, single sweep", region_sweep),
+        line("Window AD", ad; solves=display_cost.a),
+        line("Full-grid AD, blocks of $(count_text(region_blocks.block_size))", region_blocks; solves=sig(over_forward(region_blocks), 3)),
+        line("Full-grid AD, single sweep", region_sweep; solves=sig(over_forward(region_sweep), 3)),
         line("Forward solve, cell-branch loops", cell_forward; solves="1"),
         line("AD, cell-branch loops, blocks of $(count_text(cell_blocks.block_size))", cell_blocks),
         line("AD, cell-branch loops, single sweep", cell_sweep)], "\n    "))
@@ -1170,7 +1185,7 @@ function survey_error(t)
     all(k -> (t.scale[k], t.nx[k], t.ny[k], t.nt[k], t.parameters[k], t.parameter_type[k],
               t.shots[k], t.receivers_per_shot[k]) == ("primary", 200, 170, 1028, 2091, "eps_inf", 5, 44), ids) &&
         allequal(t.observations_sha256[ids]) && allequal(t.fd_step[ids]) &&
-        first(t.fd_step[ids]) > 0 && allequal(t.fd_directional[ids]) ||
+        first(t.fd_step[ids]) == 1e-3 && allequal(t.fd_directional[ids]) ||
         error("inconsistent five-shot gradient inputs")
     for k in ids
         fd = t.fd_directional[k]
@@ -1272,19 +1287,10 @@ from("numScatterStores", "numGatherStores", "numScatterOverGather") do
     define("numScatterStores", count_text(scatter.stores_per_cell)); define("numGatherStores", count_text(gather.stores_per_cell))
     ratio = scatter.instructions / gather.instructions
     define("numScatterOverGather", sig(ratio, 2))
-    # Section 3.1 calls this ratio most of the factor between the two reverse passes of the
-    # solver: more than half of it on a logarithmic scale, and no more than all of it.
-    split = table(joinpath(BENCH, "split_primary.csv"))
-    pass(p) = row(split, :part, p).instructions_over_forward
-    solver = pass("ad_reverse") / pass("hand_reverse")
-    sqrt(solver) < ratio <= solver ||
-        error("the scatter-to-gather ratio ($ratio) is not most of the factor between the reverse passes ($solver); revise Section 3.1")
-    # The Discussion: without the scattered form (the AD reverse pass divided by the ratio) more
-    # than half of the factor between the AD gradient and the hand adjoint vanishes on a logarithmic scale.
-    adf, adr, hf, hr = (pass(p) for p in ("ad_forward", "ad_reverse", "hand_forward", "hand_reverse"))
-    total, gathered = (adf + adr) / (hf + hr), (adf + adr / ratio) / (hf + hr)
-    log(total / gathered) > log(total) / 2 ||
-        error("the scattered reverse code is not most of the factor against the hand adjoint; revise the Discussion")
+    # The isolated, nondispersive kernel does not measure how much of the
+    # full gradient cost is explained by the access pattern.
+    scatter.instructions > gather.instructions ||
+        error("the isolated scatter does not use more instructions than the gather")
 end
 # The AD gradient of Table 3 with two default threads against one (data_generation/exp_threads.jl,
 # the worker of the AD row, one process per setting). With more than one default thread Enzyme
@@ -1377,8 +1383,16 @@ function check_3d_count(r)
     isinteger(r.instructions) && r.instructions > 0 && isinteger(r.held_bytes) && isinteger(r.allocated_bytes) &&
         0 < r.held_bytes <= r.allocated_bytes || error("invalid 3D count or memory for $(r.method)")
     reference = startswith(r.method, "forward") || startswith(r.method, "hand")
-    reference == isnan(r.block_slope) && (reference ? r.predicted_blocks == 0 : r.block_slope > 0 && r.predicted_blocks > 0) ||
+    valid_prediction(r, reference) ||
         error("the blocks of $(r.method) are not predicted from short blocks")
+    # Enforce the production benchmark's bound again at publication.
+    if !startswith(r.method, "forward")
+        errors = (r.eps_gradient_relative_l2, r.sigma_gradient_relative_l2)
+        if endswith(r.method, "_poles")
+            errors = (errors..., r.strength_gradient_relative_l2, r.relaxation_gradient_relative_l2)
+        end
+        all(x -> 0 <= x < 5e-11, errors) || error("invalid 3D gradient error for $(r.method)")
+    end
     return r
 end
 
@@ -1386,7 +1400,6 @@ function check_scale(t, scale)
     all(==(scale), t.scale) && allunique(t.method) &&
         all(in(t.method), getproperty(REQUIRED_3D, Symbol(scale))) ||
         error("incomplete, duplicate or mislabeled 3D methods for $scale")
-    foreach(k -> check_3d_count(at(t, k)), eachindex(t.method))
     if scale in ("cylinder_blocks", "cylinder_native")
         prefix = scale == "cylinder_native" ? "native_" : ""
         for k in eachindex(t.method)
@@ -1405,6 +1418,7 @@ function check_scale(t, scale)
                 error("3D schedule disagrees with checkpoint or replay counts")
         end
     end
+    foreach(k -> check_3d_count(at(t, k)), eachindex(t.method))
     return t
 end
 
@@ -1432,7 +1446,7 @@ function check_3d_grid(t, scale)
         if m == "checkpointed"
             b == ceil(Int, sqrt(nt)) && s == 0 || error("wrong checkpointed schedule")
         elseif native
-            # The two levels that hold the fewest states for the record of the native step (native_schedule).
+            # The fixed rounded reference schedule uses a nominal squared record size of five states squared.
             nb = max(1, round(Int, cbrt(nt / 5)))
             b == nb && s == nb * max(1, round(Int, sqrt(cld(nt, nb)))) || error("wrong native 3D schedule")
         else
@@ -1548,8 +1562,7 @@ from("numThreeDAdOverForward", "numThreeDHandOverForward", "numThreeDAdOverHand"
     # Section 3.6: this record exceeds the budget of one sweep, so the gradient runs in blocks.
     R * ad.nt > 2^28 && ad.block_size < ad.nt || error("the 3D gradient of the inversion grid is one sweep; revise Section 3.6")
     define("numThreeDBlock", count_text(ad.block_size)); define("numThreeDMemoryGB", gigabytes(ad.held_bytes))
-    # The time step of the forward solver as it stands, differentiated by Enzyme with the two levels of
-    # stored states that hold the least memory for its record (native_step3d.jl of the package).
+    # Full-grid AD with the reference schedule from native_step3d.jl.
     before = c["native_two_level"]
     define("numThreeDNativeOverForward", sig(solves(before), 2))
     define("numThreeDNativeBlock", count_text(before.block_size)); define("numThreeDNativeSegment", count_text(before.segment_size))
@@ -1560,7 +1573,7 @@ from("numThreeDAdOverForward", "numThreeDHandOverForward", "numThreeDAdOverHand"
     # the cylinder stage and of the cylinder_native stage, whose counts per step differ by numNativeSpread.
     slopes = unique(r.block_slope for (m, r) in sweep)
     length(slopes) == 1 || error("the rows of the step as it stands do not share one calibration")
-    native_spread = abs(only(slopes) / before.block_slope - 1)
+    native_spread = relative_spread(only(slopes), before.block_slope)
     native_spread < 1e-2 || error("two calibrations of the step as it stands differ by 1e-2 or more; revise the appendix")
     define("numNativeSpread", native_spread == 0 ? "0" : power(native_spread))
     # The Discussion: the AD step needs less memory than the step as it stands with every measured schedule.
@@ -1569,11 +1582,12 @@ from("numThreeDAdOverForward", "numThreeDHandOverForward", "numThreeDAdOverHand"
     record = record_per_step([r for (m, r) in sweep if startswith(m, "native_block_")])
     states = record / before.state_bytes
     define("numRecordStates", sig(states, 2)); define("numThreeDNativeSweepGB", gigabytes(record * before.nt))
-    # The appendix: the schedule of the Table 5 row holds the fewest states for the record that the sweep
-    # measures, B = cbrt(nt/r^2) and S = B sqrt(nt/B), rounded (native_schedule of the package uses r^2 = 5).
-    nb = max(1, round(Int, cbrt(before.nt / states^2)))
-    (before.block_size, before.segment_size) == (nb, nb * max(1, round(Int, sqrt(cld(Int(before.nt), nb))))) ||
-        error("the schedule of the forward step as it stands is not the one of least memory for its measured record; revise the appendix")
+    # The rounded schedule is checked in check_3d_grid independently of the fitted record.
+    # Check that the six measured footprints support a linear estimate of bytes per step.
+    series = [r for (m, r) in sweep if startswith(m, "native_block_")]
+    offsets = [r.held_bytes - r.restart_bytes - record * r.block_size for r in series]
+    record > 0 && maximum(abs, offsets .- mean(offsets)) < 0.02 * record * maximum(BLOCK_SCHEDULES) ||
+        error("the linear record estimate misses a measured footprint by over 2% of the largest record")
     # The appendix gives the lowest cost in forward solves of the sweep of Fig. 2; the AD step must cost
     # less than the step as it stands with every measured schedule.
     cheapest = minimum(r -> r.instructions / forward.instructions, native[2:end])
@@ -1589,7 +1603,7 @@ from("numThreeDAdOverForward", "numThreeDHandOverForward", "numThreeDAdOverHand"
         line("AD gradient, blocks of $(count_text(ad.block_size))", ad; solves=costs.a),
         line("AD gradient, four properties", poles),
         line("Hand adjoint, four properties", hand_poles),
-        line("AD of the forward step as it stands", before)], "\n    "))
+        line("Full-grid AD, two levels", before)], "\n    "))
 end
 # The primary problem extruded to 3D.
 from("numRefSteps", "numRefRecordMB", "numRefBlock", "numRefMemoryGB", "numRefHand",
@@ -1658,8 +1672,6 @@ from("numRefHalo", "numStateMB", "numCpmlMB", "numFullStateTB", "numAllGB", "num
     define("numGradientMB", megabytes(estimate("accumulated_gradient_bytes"), 3))
 end
 
-# Range of the measured ratio of the AD gradient to the hand adjoint over the
-
 # Range of the ratio of the AD gradient to the hand adjoint over the two primary windows, the fine grid,
 # the 3D cylinder with two and with four properties and the extruded grid (Abstract, Discussion).
 from("numRatioLow", "numRatioHigh", "numAdForwardLow", "numAdForwardHigh"; partial_benchmark=true) do
@@ -1686,6 +1698,15 @@ end
 # ---------------------------------------------------------------- 3D solver and inversion
 from("numCavityPhase", "numCavityDecay") do
     t = table(joinpath(VALIDATION, "physics3d_cavity.csv"))
+    # Verify refinement and second-order behavior on the single Debye pole
+    # used for the convergence claim. Separate maxima cover all materials.
+    ids = findall(==("one_pole"), t.material)
+    sort!(ids; by=k -> t.refinement[k])
+    t.refinement[ids] == [1, 2, 4] || error("missing cavity refinement")
+    for errors in (t.phase_rel_error[ids], t.decay_rel_error[ids])
+        orders = log2.(errors[1:2] ./ errors[2:3])
+        all(p -> 1.9 <= p <= 2.1, orders) || error("cavity errors do not fall at second order")
+    end
     finest = t.refinement .== maximum(t.refinement)
     decay = [something(tryparse(Float64, string(x)), NaN) for x in t.decay_rel_error[finest]]
     define("numCavityPhase", sig_up(100 * maximum(t.phase_rel_error[finest]), 1))
@@ -1695,6 +1716,14 @@ from("numGprmaxOhmic", "numGprmaxDebye") do
     t = table(joinpath(VALIDATION, "gprmax3d_agreement.csv"))
     # The agreement of GPRADFWI with gprMax in double precision (the solver column names the code).
     double = (t.precision_bits .== 64) .& (t.solver .== "GPRADFWI")
+    expected = Set((case, device, n) for case in ("ohmic_pec", "debye_cpml", "layered_debye_cpml")
+                   for (device, n) in (("cpu", 1), ("cpu", 4), ("cuda", 1)))
+    rows = findall(double)
+    length(rows) == length(expected) && Set(zip(t.case[rows], t.backend[rows], t.threads[rows])) == expected &&
+        all(k -> (t.cells_x[k], t.cells_y[k], t.cells_z[k]) == (96, 80, 64) &&
+                 t.gprmax_version[k] == "4.0.2" && 0 < t.resolved_channels[k] &&
+                 0 <= t.worst_resolved_channel_relative_l2[k] < Inf, rows) ||
+        error("incomplete double-precision gprMax comparison")
     worst(pattern) = maximum(t.worst_resolved_channel_relative_l2[double .& occursin.(pattern, t.case)])
     define("numGprmaxOhmic", power(worst(r"ohmic"i))); define("numGprmaxDebye", power(worst(r"debye"i)))
 end
@@ -1802,6 +1831,18 @@ from("numPackageCommit") do
     commit = only(codes).commit
     commit != "unknown" && !endswith(commit, "-dirty") ||
         error("the tables come from uncommitted or unidentified code of the package ($commit)")
+    # A later archive commit can contain the results. It must still run the
+    # solver and the experiment sources that wrote them.
+    if ispath(joinpath(PACKAGE, ".git"))
+        occursin(r"^[0-9a-f]{7,40}$", commit) || error("invalid solver commit $commit")
+        inputs = ["src", "examples", "Project.toml", "Manifest.toml", "paper/scripts/data_generation"]
+        success(`git -C $PACKAGE merge-base --is-ancestor $commit HEAD`) ||
+            error("the solver revision $commit is absent from this checkout's history")
+        isempty(read(`git -C $PACKAGE ls-files --others --exclude-standard -- $inputs`, String)) ||
+            error("untracked solver or experiment files in $PACKAGE")
+        success(`git -C $PACKAGE diff --quiet $commit -- $inputs`) ||
+            error("the solver or experiment code differs from the tables at $commit")
+    end
     println("all $(length(paths)) tables come from GPRADFWI $commit")
     CODE_COMMIT[] = commit
     define("numPackageCommit", commit)

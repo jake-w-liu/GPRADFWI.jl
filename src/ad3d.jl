@@ -79,6 +79,15 @@ function _ad3_material_gradient(model,bars,cells,dt,::Val{Poles}) where Poles
         for b in polebars
             magnitude=max(magnitude,maximum(abs,b))
         end
+        # An unused anchor has zero cotangents even when its material
+        # coefficients cannot be represented in the field precision.
+        if iszero(magnitude) && ndims(bars.ca)==3 &&
+           !_yee3_active_anchor(Tuple(CartesianIndices(bars.ca)[i])...,size(bars.ca))
+            for field in (gd...,gt...)
+                field[j] = 0.
+            end
+            continue
+        end
         # A constitutive cotangent can be subnormal even when dividing by
         # the material denominator produces a representable physical gradient.
         # A tiny permittivity can already amplify the cotangent enough
@@ -250,7 +259,7 @@ function _ad3_gradient(grid,model,source,receivers,waveform,observations,mask,po
                        prepared=nothing,cells=_r3_mask_cells(grid,mask),window=_ad3_window(grid,cells))
     src, points = _r3_inputs(grid,source,receivers,waveform,observations)
     ctx = isnothing(prepared) ? _yee3_prepare(grid,model,nothing,Float64) : prepared
-    current = _yee3_density(waveform,prod(grid.spacing),Float64)
+    current = _yee3_density(waveform,_yee3_volume(grid.spacing),Float64)
     observed = _r3_observations(observations,true)
     rx = _ad3_receivers(ctx.g.n,points)
     return _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gradients,
@@ -364,6 +373,7 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
     ordinary = tiny = 0.0
     loss_parts = zeros(2)
     extra = _ad3_seed_shift(ctx,current,isnothing(seeds) ? observed : seeds)
+    isnothing(seeds) || (extra = _r3_weighted_seed_shift(extra,weight,seeds))
     seed_scale = ldexp(1.,extra)
     for s in nsegments:-1:1
         head,tail = (s-1)*per+1,min(s*per,nblocks)
