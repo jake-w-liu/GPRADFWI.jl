@@ -20,7 +20,9 @@
 
 #define ARM_CODE 0xE0A70001u   /* raised by the traced thread to set or clear its debug registers */
 #define RESUME_FLAG 0x10000u
-#define TABLE_BITS 22
+/* 2^25 slots (512 MB), so that up to 2^24 blocks are live: Enzyme's caches of the 3D forward step as it stands
+   in blocks of 96 steps hold more than 2^21 at once. */
+#define TABLE_BITS 25
 #define TABLE_MASK ((1u << TABLE_BITS) - 1)
 
 static ULONG_PTR entry_malloc, entry_realloc, entry_free;
