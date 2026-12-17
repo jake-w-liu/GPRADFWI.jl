@@ -21,9 +21,28 @@ scripts="${GPR_BENCH_SCRIPTS:-$pkg/examples}"
 export GPR_BENCH_LOGS="$data/logs"
 export GPR_COUNT_JOBS="${GPR_COUNT_JOBS:-4}"
 julia_run() { GPR_DATA="${work%"$smoke"}" julia "$julia_channel" --startup-file=no --threads=1,0 --project="$pkg" "$@"; }
-# Validate single replacements as well as the complete join. Only the first
-# part supplies provenance. All parts must agree on column order.
+# The joined table retains only the first header. Require identical provenance
+# across all parts and the same package sources as the recorded revision, as
+# in numbers.jl. A later archive commit may add results without changing them.
+check_ad3d_source() {
+  local note commit extra
+  local marker='^# .*Julia [0-9.]+, Enzyme [0-9.]+ \(fast-math off\), GPRADFWI [0-9.]+ \(([0-9a-f]{7,40})\), .+'
+  local inputs=(src examples Project.toml Manifest.toml paper/scripts/data_generation)
+  IFS= read -r note <"$1" && [[ $note =~ $marker ]] ||
+    { echo "missing or invalid benchmark provenance in $1" >&2; return 1; }
+  commit=${BASH_REMATCH[1]}
+  if [[ -e $pkg/.git ]]; then
+    extra=$(git -C "$pkg" ls-files --others --exclude-standard -- "${inputs[@]}") || return 1
+    [[ -z $extra ]] && git -C "$pkg" merge-base --is-ancestor "$commit" HEAD &&
+      git -C "$pkg" diff --quiet "$commit" -- "${inputs[@]}" && return 0
+  elif [[ $commit == "${GPR_PACKAGE_COMMIT:-}" ]]; then
+    return 0
+  fi
+  echo "benchmark revision $commit does not match the package sources at $pkg" >&2
+  return 1
+}
 read_ad3d() {
+  check_ad3d_source "$1" || return 1
   awk -F, '
     function reject(reason) { print FILENAME ": " reason > "/dev/stderr"; failed=1; exit 1 }
     BEGIN {
@@ -40,6 +59,9 @@ read_ad3d() {
       included[scale]=1
     }
     { sub(/\r$/, "") }
+    NR == 1 { provenance=$0 }
+    FNR == 1 && $0 != provenance { reject("different benchmark provenance") }
+    FNR > 1 && /^#.*Julia .*Enzyme .*GPRADFWI/ { reject("repeated benchmark provenance") }
     /^#/ { if (FILENAME == ARGV[1]) print; next }
     !NF { next }
     { for (i=1; i<=NF; i++) if ($i ~ /^[[:space:]]*$/) reject("empty column") }

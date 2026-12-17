@@ -22,6 +22,9 @@ case "${1:-}" in
         fi
         ;;
     join|bench|overlap)
+        export GPR_PACKAGE="$root/frozen" GPR_PACKAGE_COMMIT=24116e3
+        mkdir "$GPR_PACKAGE"
+        note="# One shot per row; Julia 1.13.5, Enzyme 0.13.221 (fast-math off), GPRADFWI 0.1.0 ($GPR_PACKAGE_COMMIT), Processor, NT."
         for part in cylinder cylinder_blocks cylinder_native extruded; do
             case "$part" in
                 cylinder) methods='forward hand_adjoint checkpointed two_level hand_adjoint_poles two_level_poles native_two_level' ;;
@@ -29,7 +32,8 @@ case "${1:-}" in
                 cylinder_native) methods='native_block_4 native_block_8 native_block_13 native_block_24 native_block_48 native_block_96 native_two_level_2_34 native_two_level_8_64 native_two_level_13_91' ;;
                 extruded) methods='forward hand_adjoint two_level' ;;
             esac
-            { echo 'scale,method,instructions,held_bytes'
+            { echo "$note"
+              echo 'scale,method,instructions,held_bytes'
               for method in $methods; do printf '%s,%s,2000000,4096\n' "$part" "$method"; done
             } >"$root/bench/ad3d_$part.csv"
         done
@@ -108,9 +112,9 @@ set -euo pipefail
 [[ ${GPR_COUNT_JOBS:-} == "${expect_jobs:-4}" ]] || exit 98
 case "$outcome" in
     fail) exit 17 ;;
-    interrupted) head -n 2 "$fixture" >"$6"; exit 17 ;;
+    interrupted) head -n 3 "$fixture" >"$6"; exit 17 ;;
     missing) exit 0 ;;
-    incomplete) head -n 2 "$fixture" >"$6" ;;
+    incomplete) head -n 3 "$fixture" >"$6" ;;
     fresh) sed 's/,2000000,4096/,3000000,4096/' "$fixture" >"$6" ;;
     *) exit 99 ;;
 esac
@@ -173,6 +177,26 @@ SH
         fi
         bash "$here/run_benchmarks.sh" ad3d
         cp "$root/bench/ad3d.csv" "$root/valid.csv"
+        # The first part alone supplies the joined header. Even a homogeneous
+        # set from a different solver must leave the previous join untouched.
+        part="$root/bench/ad3d_extruded.csv"
+        cp "$part" "$root/part.csv"
+        for bad in commit cpu missing repeated stale; do
+            cp "$root/part.csv" "$part"
+            case "$bad" in
+                commit) sed '1s/24116e3/acbd123/' "$root/part.csv" >"$part" ;;
+                cpu) sed '1s/Processor/Other/' "$root/part.csv" >"$part" ;;
+                missing) tail -n +2 "$root/part.csv" >"$part" ;;
+                repeated) echo "$note" >>"$part" ;;
+                stale) export GPR_PACKAGE_COMMIT=acbd123 ;;
+            esac
+            if bash "$here/run_benchmarks.sh" ad3d; then
+                echo "published incorrect benchmark provenance ($bad)" >&2; exit 1
+            fi
+            [[ $(<"$root/logs/bench_ad3d.exit") != 0 ]]
+            cmp "$root/valid.csv" "$root/bench/ad3d.csv"
+        done
+        export GPR_PACKAGE_COMMIT=24116e3
         for invalid in swapped empty partial duplicate wrongscale blank; do
             case "$invalid" in
                 blank) data=$'scale,method,instructions,held_bytes\nextruded,forward,,4096\nextruded,hand_adjoint,2000000,4096\nextruded,two_level,2000000,4096' ;;
@@ -182,7 +206,7 @@ SH
                 duplicate) data=$'scale,method,instructions,held_bytes\nextruded,forward,2000000,4096\nextruded,forward,3000000,8192' ;;
                 wrongscale) data=$'scale,method,instructions,held_bytes\ncylinder,forward,2000000,4096' ;;
             esac
-            printf '%s\n' "$data" >"$root/bench/ad3d_extruded.csv"
+            printf '%s\n' "$note" "$data" >"$root/bench/ad3d_extruded.csv"
             if bash "$here/run_benchmarks.sh" ad3d; then
                 echo "published invalid benchmark table ($invalid)" >&2; exit 1
             fi
