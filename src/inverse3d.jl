@@ -736,7 +736,7 @@ function _r3_shot_buffers(shared,backend,T,nc,np_grad,nt,trace_length)
     trace = _yee3_allocate(backend,T,(trace_length,))
     host_trace = _yee3_host_storage(backend) ? trace : Vector{T}(undef,trace_length)
     residual = T===Float64 ? host_trace : Vector{Float64}(undef,trace_length)
-    seed = Ref((0,0.0,0.0,0.0,0))
+    seed = Ref((0,0.0,0.0,0.0,_UNIT_SEED))
     return (;shared.state,tape,qtape,shared.transpose,trace,host_trace,residual,seed)
 end
 
@@ -873,21 +873,24 @@ function _r3_forward_stage!(prepared,plan,domain,buffers,rec,::Type{T},fresh,rev
         _r3_combine_seeds!(residual,plan.groups)
     end
     isnothing(saved_seed) || copyto!(saved_seed,residual)
-    next_peak,span = 0.,0
+    next_peak,span = 0.,_UNIT_SEED
     reverse || return (;shift,misfit,residual_norm,next_peak,span)
     if T===Float64
         extra=_r3_weighted_seed_shift(_r3_seed_shift(prepared,plan.density),weight,residual)
         extra!=0 && (recorded .= ldexp.(residual,extra))
         shift+=extra
     else
-        # Normalize each seed range to a peak in [1,2) and undo the exact
+        # Scale each seed range separately and undo the exact
         # power of two in Float64 after its transpose. The pole sensitivities
         # use the same kind of scaling.
         peak=maximum(abs,residual)
         extra=peak>0 ? -exponent(peak) : 0
-        span=_float32_seed_span(recorded,residual)
+        span=_float32_seed_span(recorded,residual,plan.density.values,g.dtmu,maximum(g.invh),
+                                g.epsdt,prepared.max_cb,tape,qtape)
         next_peak=_float32_seed_band!(recorded,residual,extra,span)
-        shift+=extra
+        _float32_scale_history!(tape,span)
+        isempty(qtape) || _float32_scale_history!(qtape,span)
+        shift+=extra+span.boost+span.tape_shift
         all(isfinite,recorded) || throw(DomainError(extrema(residual),"receiver residual exceeds the adjoint precision"))
     end
     buffers.host_trace === buffers.trace || copyto!(buffers.trace,1,buffers.host_trace,1,samples)
@@ -933,7 +936,7 @@ function _r3_shot(grid,prepared,plan,domain,sens,::Type{T}; reverse=true,workspa
         recorded=reshape(view(buffers.host_trace,1:samples),nt,nr)
         residual=reshape(view(buffers.residual,1:samples),nt,nr)
         extra=-exponent(next_peak)
-        shift=fld(exponent(weight),2)+extra
+        shift=fld(exponent(weight),2)+extra+span.boost+span.tape_shift
         next_peak=_float32_seed_band!(recorded,residual,extra,span)
         buffers.host_trace === buffers.trace || copyto!(buffers.trace,1,buffers.host_trace,1,samples)
         part = _r3_transpose_gradient!(prepared,plan,domain,sens,buffers,rec,T,false,

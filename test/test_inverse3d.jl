@@ -183,6 +183,20 @@ function test_float32_seed_range3d(backend)
         m=DebyeModel3D(4.,0.)
         mask=falses(size(g))
         mask[3,3,3]=true
+        # At the source, E1=-a and E2=(1-z)E1 from the four curl terms.
+        # Each field is finite even when their sum would overflow Float32.
+        peak32 = Float64(floatmax(Float32))
+        large = gradient3d(g,m,p,[p],[peak32],zeros(1,1);mask,backend,precision=Float32)
+        @test only(large.gradient.eps_inf) ≈ -peak32^2/4 rtol=4eps(Float32)
+        @test only(large.gradient.sigma) ≈ -peak32^2/2 rtol=4eps(Float32)
+        a, z = .75peak32, 16eps0/mu0
+        pair = gradient3d(g,m,p,[p],[a,0.],zeros(2,1);mask,backend,precision=Float32)
+        # Differentiate both time steps, including the conductivity in ca.
+        de = -a^2/4*(1+(1-z)*(1-2z))
+        ds = -a^2/2*(1+(1-z)*(3-2z))
+        @test only(pair.gradient.eps_inf) ≈ de rtol=16eps(Float32)
+        @test only(pair.gradient.sigma) ≈ ds rtol=16eps(Float32)
+
         # H is independent of the first impressed current. E=-a gives
         # two normal gradients, even with a much larger magnetic residual.
         a=0x1p-50
@@ -194,16 +208,95 @@ function test_float32_seed_range3d(backend)
             @test only(shot.gradient.eps_inf) == -a^2/4
             @test only(shot.gradient.sigma) == -a^2/2
         end
+
+        # An active high-cb neighbor cannot influence the first source
+        # sample. At the source cb=2^-64 and the drive gives E1=-1.
+        gsmall = YeeGrid3D(5,5,5;spacing=1.,dt=4eps0*0x1p-64)
+        epsmap = fill(4.,size(gsmall))
+        epsmap[2,2,2] = 0x1p-104
+        contrast = gradient3d(gsmall,DebyeModel3D(epsmap,0.),p,[p],[0x1p64],
+                              zeros(1,1);mask,backend,precision=Float32)
+        @test only(contrast.gradient.eps_inf) == -.25
+        @test only(contrast.gradient.sigma) == -0x1p-65
+
+        # Only the first drive reaches the neighbor by step two. The
+        # larger second drive contributes solely to the source residual.
+        neighbor = YeePoint3D(4,3,3,:Ey)
+        chosen = falses(size(g))
+        chosen[4,3,3] = true
+        dispersed = gradient3d(g,m,p,[p,neighbor],[0x1p-105,0x1p125],zeros(2,2);
+                               mask=chosen,backend,precision=Float32)
+        # One magnetic and one electric update before the material product.
+        arrival = 0x1p-105*(4eps0/mu0)
+        @test only(dispersed.gradient.eps_inf) ≈ -arrival^2/4 rtol=8eps(Float32)
+        @test only(dispersed.gradient.sigma) ≈ -arrival^2/2 rtol=8eps(Float32)
+
         # The first sample in the same trace precedes the weak arrival.
         later=gradient3d(g,m,p,[p],[0.,a],reshape([0x1p75,0.],2,1);mask,backend,precision=Float32)
         @test only(later.gradient.eps_inf) == -a^2/4
         @test only(later.gradient.sigma) == -a^2/2
+        # A matched second drive at floatmax must leave the first seed
+        # alone. The first field is normal before any history rescaling.
+        tiny = Float64(floatmin(Float32))
+        pulse = [tiny,Float64(floatmax(Float32))]
+        tail = Float64.(forward3d(g,m,p,[p],pulse;backend,precision=Float32))
+        tail[1] = 1.
+        first_only = gradient3d(g,m,p,[p],pulse,tail;mask,backend,precision=Float32)
+        @test only(first_only.gradient.eps_inf) == -tiny/4
+        @test only(first_only.gradient.sigma) == -tiny/2
+
+        # The padded corner has no active edge. Its large cb must not
+        # set a scale that erases normal derivatives at the source.
+        for cb in (1.,0x1p-64)
+            local_grid = YeeGrid3D(5,5,5;spacing=1.,dt=4eps0*cb)
+            material = fill(4.,size(local_grid))
+            material[end,end,end] = 0x1p-120*cb
+            shot = gradient3d(local_grid,DebyeModel3D(material,0.),p,[p],[inv(cb)],
+                              zeros(1,1);mask,backend,precision=Float32)
+            @test only(shot.gradient.eps_inf) == -.25
+            @test only(shot.gradient.sigma) == -cb/2
+        end
+
         # A later, exactly matched unit drive carries no cotangent.
         matched=Float64.(forward3d(g,m,p,[p,q],[a,1.];backend,precision=Float32))
         matched[1,:] .= (0.,0x1p70)
         early=gradient3d(g,m,p,[p,q],[a,1.],matched;mask,backend,precision=Float32)
         @test only(early.gradient.eps_inf) == -a^2/4
         @test only(early.gradient.sigma) == -a^2/2
+
+        # A strong source residual at n=1 has zero derivative ten cells
+        # away. The first arrival at that voxel takes ten +x steps.
+        h, distance = .01, 10
+        grid = YeeGrid3D(5+distance,5,5;spacing=h,dt=eps0)
+        far = YeePoint3D(3+distance,3,3,:Ey)
+        region = falses(size(grid))
+        region[3+distance,3,3] = true
+        pulse = [-4h^3;zeros(distance)]
+        traces = Float64.(forward3d(grid,m,p,[p,far],pulse;backend,precision=Float32))
+        traces[1,1] -= 0x1p40
+        traces[end,2] = 0.
+        # The drive gives unit Ey and each step contributes dt²/(4ε₀μ₀h²).
+        # Roundoff enters ten field updates and the local material product.
+        field = (eps0/(4mu0*h^2))^distance
+        expected = -field^2 .* [.25,.125]
+        mixed = gradient3d(grid,m,p,[p,far],pulse,traces;mask=region,backend,precision=Float32)
+        @test only(mixed.gradient.eps_inf) ≈ expected[1] rtol=32eps(Float32)
+        @test only(mixed.gradient.sigma) ≈ expected[2] rtol=32eps(Float32)
+        for bytes in (0,10000)
+            f = run_fwi3d(grid,m,[p],[p,far],[pulse],[traces],region;param_type=:material,
+                          keep_forward_bytes=bytes,max_iter=0,verbose=false,shot_weights=[4.],
+                          backend,precision=Float32)
+            @test f.gradient ≈ 4expected rtol=32eps(Float32)
+        end
+
+        # A seed scale chosen for the first sample must not overflow
+        # the conductivity product at the later, unit-amplitude sample.
+        wide = YeeGrid3D(5,5,5;spacing=1e12)
+        drive = [0x1p-105,1.] .* (4eps0*prod(wide.spacing)/wide.dt)
+        result = gradient3d(wide,m,p,[p],drive,zeros(2,1);mask,backend,precision=Float32)
+        # The first sample affects the second by less than one Float32 ULP.
+        @test only(result.gradient.eps_inf) ≈ -.25 rtol=8eps(Float32)
+        @test only(result.gradient.sigma) ≈ -wide.dt/(8eps0) rtol=8eps(Float32)
 
         # A fixed tangential edge and the first H sample contribute zero
         # to the gradient. The pole history must survive both transposes.

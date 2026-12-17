@@ -248,6 +248,72 @@ function test_float32_seed_range(backend)
         data[1,:] .= (0.,0x1p70)
         early = device_gradient(backend,[4.,0.],pair,data,[a,1.],args...;precision=Float32)
         @test early.gradient == expected
+        # The rightmost cell first responds on the last step. The source
+        # receiver has a much stronger field and residual but cannot yet
+        # depend on this cell. With E_old=0 and sigma=0, the two local
+        # derivatives are -E_new^2/4 and -dt*E_new^2/(8eps0).
+        cfar = create_config(nx=31,ny=10,dx=.01,nt=22,fc=600e6,npml=2,
+                             src_ix=4,src_iy=5,rx_ix_list=[4,25],rx_iy=5)
+        far = falses(31,10)
+        far[25,5] = true
+        eps_far, rest = fill(4.,31,10), zeros(31,10)
+        shot_args = (eps_far,rest,rest,rest,far,:both)
+        wave = create_source(cfar)
+        traces = run_forward!(backend,cfar,eps_far,rest,rest,rest,wave;precision=Float32)
+        @test all(iszero,@view traces[1:end-1,2]) && !iszero(traces[end,2])
+        ge = -traces[end,2]^2/4
+        reference = [ge,ge*cfar.dt/(2eps0)]
+        for amplitude in (1.,1e28)
+            shot = device_gradient(backend,[4.,0.],cfar,zeros(22,2),amplitude*wave,
+                                   shot_args...;precision=Float32)
+            # Allow roundoff accumulated over 21 neighboring cells.
+            @test all(isapprox.(shot.gradient,amplitude^2*reference;rtol=1e-5))
+        end
+        # The second drive produces a unit field. A large cb must still
+        # fit when multiplied by the seed chosen for the weak first sample.
+        large = create_config(nx=5,ny=5,dx=1e12,nt=2,fc=1.,npml=0,
+                              src_ix=3,src_iy=3,rx_ix_list=[3],rx_iy=3)
+        drives = [0x1p-105,1.] .* (4eps0*large.dx^2/large.dt)
+        shot = device_gradient(backend,[4.,0.],large,zeros(2,1),drives,args...;precision=Float32)
+        @test all(isapprox.(shot.gradient,[-.25,-large.dt/(8eps0)];rtol=8eps(Float32)))
+        # Consecutive finite fields can overflow the conductivity sum
+        # even with a unit seed. Compare each entry with a Float64 solve.
+        for nt in (1,2,3)
+            top = FDTDConfig(5,5,1.,1.,4eps0,nt,c.cpml,c.source,[3],[3])
+            drives = zeros(nt)
+            drives[1] = Float64(floatmax(Float32))
+            data = zeros(nt,1)
+            reference = hand_adjoint_gradient(top,data,drives,args...)
+            shot = device_gradient(backend,[4.,0.],top,data,drives,args...;precision=Float32)
+            @test all(isapprox.(shot.gradient,reference;rtol=8eps(Float32)))
+        end
+        # The conductivity product cb*E exceeds Float32 even though both
+        # factors and the physical derivatives are finite.
+        for h in (1e9,1e10)
+            top = FDTDConfig(5,5,h,h,200h*eps0,1,c.cpml,c.source,[3],[3])
+            field = 0x1p112
+            drives = [field*4eps0*h^2/top.dt]
+            reference = field^2 .* [-.25,-top.dt/(8eps0)]
+            shot = device_gradient(backend,[4.,0.],top,zeros(1,1),drives,args...;precision=Float32)
+            @test all(isapprox.(shot.gradient,reference;rtol=8eps(Float32)))
+        end
+        # A matched large tail must not flush the first, weak derivative.
+        drives = [0x1p-126,Float64(floatmax(Float32))]
+        data = run_forward!(backend,later,e,z,z,z,drives;precision=Float32)
+        data[1] = -1.
+        early = device_gradient(backend,[4.,0.],later,data,drives,args...;precision=Float32)
+        @test early.gradient == [-0x1p-128,-0x1p-127]
+        # Only the weak neighbor is selected. The second source sample
+        # arrives too late to affect it, even with a large residual there.
+        edge = FDTDConfig(5,5,1.,1.,4eps0,2,c.cpml,c.source,[3,4],[3,3])
+        neighbor = falses(5,5)
+        neighbor[4,3] = true
+        drives = [0x1p-105,0x1p127]
+        value = run_forward!(backend,edge,e,z,z,z,drives;precision=Float32)[2,2]
+        @test abs(value) >= floatmin(Float32)
+        shot = device_gradient(backend,[4.,0.],edge,zeros(2,2),drives,e,z,z,z,
+                               neighbor,:both;precision=Float32)
+        @test all(isapprox.(shot.gradient,value^2 .* [-.25,-.5];rtol=8eps(Float32)))
         for batch_size in 1:3
             shots = device_survey(backend,[4.,0.],fill(c,3),obs,waves,args...;precision=Float32,batch_size)
             @test shots.gradient == 6expected

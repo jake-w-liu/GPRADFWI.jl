@@ -11,6 +11,33 @@ include("test_pole_fwi3d.jl")
 include("test_yee3d_gather.jl")
 include("test_yee3d_invariants.jl")
 
+function test_cuda_gradient_reuse3d(backend,precision)
+    @testset "Host gradient storage across CUDA shots, $precision" begin
+        g = YeeGrid3D(32,28,22;spacing=.01,npml=2)
+        m = DebyeModel3D(3.8,.006;strengths=(1.3,.5),relaxation_times=(5g.dt,.1g.dt))
+        p = YeePoint3D(9,8,3,:Ex)
+        rx = [p,YeePoint3D(10,10,4,:Ey),YeePoint3D(14,11,5,:Hy)]
+        mask = trues(size(g))
+        wave = [1e-6,-.5e-6,.3e-6,0.]
+        obs = fill(.02,length(wave),length(rx))
+        solve(n) = run_fwi3d(g,m,fill(p,n),rx,fill(wave,n),fill(obs,n),mask;
+                             backend,precision,param_type=:material,
+                             keep_forward_bytes=0,max_iter=0,verbose=false)
+        one, many = solve(1), solve(8)
+        # All six material channels must survive the next device transfer.
+        for j in 1:6
+            ref = one.gradient[j:6:end]
+            @test !iszero(ref)
+            @test many.gradient[j:6:end] ≈ 8ref rtol=8eps(Float64)
+        end
+        bytes(n) = @allocated solve(n)
+        bytes(1)
+        bytes(8)
+        # Allow two host gradients for extra plans and kernel submissions.
+        @test bytes(8)-bytes(1) < 2sizeof(one.gradient)
+    end
+end
+
 if ARGS == ["cuda"]
     @eval using CUDA
     CUDA.functional(true) || error("CUDA device unavailable")
@@ -31,6 +58,7 @@ if ARGS == ["cuda"]
         test_reference3d(CUDA.CUDABackend();precision=T)
         test_inverse3d_backend(CUDA.CUDABackend();precision=T)
         test_pole_fwi3d(CUDA.CUDABackend();precision=T,check_enzyme=false)
+        test_cuda_gradient_reuse3d(CUDA.CUDABackend(),T)
     end
 elseif ARGS == ["metal"]
     @eval using Metal

@@ -181,7 +181,8 @@ function _device_model(backend, config, dc_host, mask, ::Type{T}) where T
     # A zero cb would silently disconnect an updated node from its curl and current,
     # even when their product with the physical coefficient fits in T.
     interior_cb = @view dc_host.cb[2:nx-1,2:ny-1]
-    all(x -> 0 < T(x) < Inf, interior_cb) ||
+    lo, hi = extrema(interior_cb)
+    0 < T(lo) && T(hi) < Inf ||
         throw(ArgumentError("electric update coefficient exceeds the requested field precision"))
     cpml = init_cpml(config)
     upload(a) = _upload(backend, T, a)
@@ -201,7 +202,8 @@ function _device_model(backend, config, dc_host, mask, ::Type{T}) where T
     slots = isnothing(mask) ? KA.zeros(backend, Int32, 0, 0) :
                              _upload(backend, Int32, _build_idx_map(mask,Int32))
     # Keep a host reference for the rare source increment below.
-    return (; grid, dc, slots, hx, hy, ex, ey, nc, source_cb=dc_host.cb, key=_native_grid_key(config))
+    return (; grid, dc, slots, hx, hy, ex, ey, nc, max_cb=T(hi),
+             source_cb=dc_host.cb, key=_native_grid_key(config))
 end
 
 function _device_workspace(backend, config, np, nc, width, channels, kind, ::Type{T}) where T
@@ -292,25 +294,76 @@ end
 _host_columns(a::Matrix, n) = view(a, :, 1:n)
 _host_columns(a, n) = Array(@view a[:,1:n])
 
-# With a weak field the material product can underflow even if the seed
-# itself is normal. Use the recorded field scale and leave two binary
-# orders for the local Ampere factors. Never cast a subnormal seed.
-function _float32_seed_span(recorded,residual)
-    # An exactly matched arrival has no seed. Its field must not widen
-    # the range used to scale a much weaker, earlier arrival.
-    peak = 0f0
-    @inbounds for i in eachindex(recorded,residual)
-        iszero(residual[i]) || (peak = max(peak,abs(recorded[i])))
+# An arrival at a weak receiver can carry the only derivative of a cell.
+# Measure the smallest nonzero field that actually contributes a residual.
+# Allow a factor of 256 for local material coefficients. Raising all seeds
+# by a power of two lets channels share a transpose even at a weak wavefront.
+const _UNIT_SEED = (width=126, boost=0, tape_shift=0, clear_from=0)
+
+function _float32_history_peak(history,last)
+    (isnothing(history) || isempty(history)) && return 0f0
+    return maximum(abs,selectdim(history,ndims(history),1:last+1))
+end
+
+function _float32_seed_span(recorded,residual,density,dtmu,invh,epsdt,max_cb,tape,qtape=nothing)
+    smallest, largest = Inf32, 0f0
+    low, high = Inf, 0.
+    last = 0
+    @inbounds for r in axes(recorded,2), n in axes(recorded,1)
+        a = abs(recorded[n,r])
+        largest = max(largest,a)
+        v = abs(residual[n,r])
+        iszero(v) && continue
+        last = max(last,n)
+        low, high = min(low,v), max(high,v)
+        iszero(a) || (smallest = min(smallest,a))
     end
-    return iszero(peak) ? 126 : clamp(124+exponent(peak),0,126)
+    # The source can be stronger than every receiver. A large, exactly
+    # matched arrival after the last seed cannot affect the gradient.
+    u, r, cb = Float64(dtmu), Float64(invh), Float64(max_cb)
+    field = max(1.,Float64(largest),cb*maximum(abs,density;init=0f0))
+    # Unused fields near floatmax can still overflow E_old+E_new and
+    # turn a zero cotangent into NaN. Clear only this exceptional tail.
+    clear_from = last < length(density) && field >= 0x1p127 ? last+2 : 0
+    iszero(last) && return (;width=126,boost=0,tape_shift=0,clear_from)
+    # The largest coefficient need not be at the source, and a large
+    # field may never reach a selected cell. Only near the upper limit,
+    # inspect the saved part of the trajectory before reducing a seed.
+    if field*max(1.,cb,cb*epsdt) >= 0x1p96
+        field = max(1.,Float64(_float32_history_peak(tape,last)),
+                    Float64(_float32_history_peak(qtape,last)))
+    end
+    # Even a small seed cannot prevent overflow in a sum of two fields.
+    # Material derivatives are linear in the stored histories.
+    tape_shift = field >= 0x1p127 ? -1 : 0
+    natural = isfinite(smallest) ? 118 + exponent(smallest) + tape_shift : 126
+    width = min(126, exponent(high)-exponent(low))
+    # Bound a unit seed times the curl, permittivity and material factors.
+    # Leave 30 binary orders when boosting weak channels and at least ten
+    # for propagation and sums when a strong shot requires a smaller seed.
+    growth = max(cb*r,field*max(1.,cb,cb*epsdt))*max(1.,u*r)
+    power = exponent(growth)
+    boost = power > 116 ? max(-126,116-power) : min(max(0,width-natural),max(0,96-power))
+    span = clamp(min(126,natural) + boost,0,126)
+    return (;width=span,boost,tape_shift,clear_from)
+end
+
+function _float32_scale_history!(history,span)
+    if span.clear_from != 0
+        d = ndims(history)
+        fill!(selectdim(history,d,span.clear_from:size(history,d)),0f0)
+    end
+    span.tape_shift == 0 || (history .*= ldexp(1f0,span.tape_shift))
+    return nothing
 end
 
 # Pack one range of nonzero receiver cotangents into normal Float32 values.
-# The largest has magnitude in [1,2). Return the largest deferred magnitude
-# or zero. Each seed participates in just one transpose of the trajectory.
+# Each seed participates in one transpose. The caller removes the scale,
+# including any common boost, after converting the gradient to Float64.
 function _float32_seed_band!(dest,residual,shift,span)
-    lo = ldexp(1.,-shift-span)
+    lo = ldexp(1.,-shift-span.width)
     hi = ldexp(2.,-shift)
+    extra = shift+span.boost
     remaining = 0.
     @inbounds for i in eachindex(dest,residual)
         v = residual[i]
@@ -319,7 +372,7 @@ function _float32_seed_band!(dest,residual,shift,span)
             remaining = max(remaining,a)
             dest[i] = 0f0
         else
-            dest[i] = a >= hi ? 0f0 : Float32(ldexp(v,shift))
+            dest[i] = a >= hi ? 0f0 : Float32(ldexp(v,extra))
         end
     end
     return remaining
@@ -403,16 +456,22 @@ function _device_group(backend, configs, observations, waveforms, ids, model,
                 end
             end
             if nc != 0 && T !== Float64
-                # Independent shots can have very different residual scales. Keep each
-                # peak in [1,2) before casting its channels to the transpose precision.
+                # Shot amplitudes and residual scales can vary across lanes.
                 peak = maximum(abs,residual)
                 isfinite(peak) || throw(DomainError(peak,"nonfinite receiver residual"))
                 shifts[lane] = peak > 0 ? -exponent(peak) : 0
                 recorded = view(host_records,:,cols)
-                span = _float32_seed_span(recorded,residual)
+                host = isnothing(buf.staging) ? buf : buf.staging
+                density = @view host.density[:,lane]
+                tape = @view buf.tape[:,:,lane]
+                span = _float32_seed_span(recorded,residual,density,c.dt/mu0,
+                                          max(model.grid.idx,model.grid.idy),model.grid.eps_over_dt,
+                                          model.max_cb,tape)
                 more = _float32_seed_band!(recorded,residual,shifts[lane],span)
+                _float32_scale_history!(tape,span)
+                shifts[lane] += span.boost + span.tape_shift
                 if more > 0
-                    isnothing(pending) && (pending = Tuple{Int,UnitRange{Int},Int,Int,Matrix{Float64}}[])
+                    isnothing(pending) && (pending = Tuple{Int,UnitRange{Int},Int,typeof(span),Matrix{Float64}}[])
                     push!(pending,(lane,cols,-exponent(more),span,copy(residual)))
                 end
             end
@@ -454,7 +513,7 @@ function _device_group(backend, configs, observations, waveforms, ids, model,
             fill!(host_records,0)
             remaining = 0
             for (lane,cols,shift,span,values) in pending
-                shifts[lane] = shift
+                shifts[lane] = shift + span.boost + span.tape_shift
                 more = _float32_seed_band!(view(host_records,:,cols),values,shift,span)
                 if more > 0
                     remaining += 1

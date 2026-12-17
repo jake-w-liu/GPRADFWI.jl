@@ -305,7 +305,7 @@ function _yee3_validate_model(grid,model)
     end
     limit = sqrt(min_eps)*sqrt(eps0*mu0)/hypot(inv.(grid.spacing)...)
     grid.dt <= limit*(1+8eps(Float64)) || throw(DomainError(grid.dt,"3D material CFL limit is $limit seconds"))
-    return nothing
+    return min_eps
 end
 
 # Exact integral against a linearly interpolated electric field. Computing
@@ -540,7 +540,7 @@ function _yee3_prepare(grid,model,backend,::Type{T}; compact=false) where T
         backend isa KA.Backend || throw(ArgumentError("supply a KernelAbstractions backend"))
         T===Float64 && !KA.supports_float64(backend) && throw(ArgumentError("backend requires Float32 precision"))
     end
-    _yee3_validate_model(grid,model)
+    min_eps = _yee3_validate_model(grid,model)
     upload(a) = _yee3_upload(backend,a)
     # A homogeneous forward solve reads the same small set of scalars at every
     # edge. Keep voxel arrays for material differentiation and for long pole
@@ -585,7 +585,11 @@ function _yee3_prepare(grid,model,backend,::Type{T}; compact=false) where T
     tiny(a) = any(issubnormal,a)
     flush = native && !any(tiny,host_coeffs) && !tiny((g.invh...,g.dtmu,g.epsdt)) &&
             !any(p -> any(tiny,p), (profiles.e...,profiles.h...))
-    return (; backend,native=Val(native),threaded,flush,g,dc,profiles,
+    # Unused anchors can have arbitrarily large coefficients. Only edges
+    # covered by the CFL check contribute to the transpose. Bound their cb
+    # by the instantaneous permittivity, allowing for coefficient rounding.
+    max_cb = T===Float32 ? min(Float64(maximum(host_coeffs.cb)),2*(grid.dt/eps0)/min_eps) : 0.
+    return (; backend,native=Val(native),threaded,flush,g,dc,profiles,max_cb,
             hkernel=native ? nothing : _yee3_hkernel!(backend,threads),
             ekernel=native ? nothing : _yee3_ekernel!(backend,threads),
             gather=native ? nothing : _yee3_gather!(backend,128))
