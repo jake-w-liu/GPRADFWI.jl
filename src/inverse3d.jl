@@ -991,17 +991,22 @@ function _r3_transpose_gradient!(prepared,plan,domain,sens,buffers,rec,::Type{T}
           strengths=_r3_pole_gradient(grad.de,sens.strength_shift,np_grad),
           relaxation_times=_r3_pole_gradient(grad.tau,sens.time_shift,np_grad))
     else
+        result,staging = gradient_view
+        if !isnothing(staging)
+            foreach(copyto!,staging,grad)
+            grad = staging
+        end
         if T === Float32
-            copyto!(gradient_view.eps_inf,grad.e)
-            copyto!(gradient_view.sigma,grad.s)
+            copyto!(result.eps_inf,grad.e)
+            copyto!(result.sigma,grad.s)
         end
         if !isnothing(sens.strength_shift)
             for p in 1:np_grad
-                @views gradient_view.strengths[p] .= ldexp.(Float64.(grad.de[:,p]),sens.strength_shift[:,p])
-                @views gradient_view.relaxation_times[p] .= ldexp.(Float64.(grad.tau[:,p]),sens.time_shift[:,p])
+                @views result.strengths[p] .= ldexp.(Float64.(grad.de[:,p]),sens.strength_shift[:,p])
+                @views result.relaxation_times[p] .= ldexp.(Float64.(grad.tau[:,p]),sens.time_shift[:,p])
             end
         end
-        gradient_view
+        result
     end
     return _r3_rescale_gradient!(gradient,weight,shift)
 end
@@ -1320,12 +1325,17 @@ function run_fwi3d(grid::YeeGrid3D,initial::DebyeModel3D,sources,receivers,wavef
     # The survey sums each gradient before the next transpose resets its
     # buffers. Reuse the host arrays directly for Float64, and a single
     # set of Float64 conversion buffers for the scaled Float32 derivatives.
-    gradient_view = if adjoint_cells>0 && _yee3_host_storage(backend)
-        grad = shared.transpose.grad
+    gradient_view = if adjoint_cells>0
+        # Copy each accelerator result to the same host arrays across shots.
+        # Float64 gradients can be scaled and summed directly from those arrays.
+        staging = _yee3_host_storage(backend) ? nothing :
+                  map(a -> Array{precision}(undef,size(a)),shared.transpose.grad)
+        grad = isnothing(staging) ? shared.transpose.grad : staging
         storage(a) = precision===Float64 ? a : similar(a,Float64)
         columns(a) = ntuple(p -> view(a,:,p),np_fit)
-        (;eps_inf=storage(grad.e),sigma=storage(grad.s),
-          strengths=columns(storage(grad.de)),relaxation_times=columns(storage(grad.tau)))
+        result = (;eps_inf=storage(grad.e),sigma=storage(grad.s),
+                   strengths=columns(storage(grad.de)),relaxation_times=columns(storage(grad.tau)))
+        (result,staging)
     end
     kept_bytes = sum(weights[k]>0 ? _r3_shot_buffer_bytes(backend,precision,adjoint_cells,np_fit,
                      length(waveforms[k]),length(plans[k].observed)) : 0 for k in 1:ns)
