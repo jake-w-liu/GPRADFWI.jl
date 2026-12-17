@@ -220,6 +220,16 @@ end
 
 # mode: forward, hand (hand-derived adjoint) or ad (reverse mode with blocks
 # of `block` steps; block = nt is a single reverse sweep).
+# The first `steps` steps of a problem, on which the blocks of its gradients are calibrated: a block executes
+# the same instructions for every record length on the same grid, whereas blocks of 2 steps over the whole
+# record of the fine grid would store 2,056 states (about 37 GB).
+const CALIBRATION_STEPS = 12
+function short_problem(p, steps=CALIBRATION_STEPS)
+    c = p.cfg
+    cfg = GPRADFWI.FDTDConfig(c.nx, c.ny, c.dx, c.dy, c.dt, steps, c.cpml, c.source, c.rx_ix, c.rx_iy)
+    return (; p..., cfg, obs=p.obs[1:steps, :], wave=p.wave[1:steps])
+end
+
 function loop_worker(scale, loops, mode, block, measure, path)
     measure in ("instructions", "memory") || throw(ArgumentError("measure instructions or memory"))
     # Enzyme's records of numbers are counted only in the memory process, before any gradient is compiled.
@@ -249,7 +259,8 @@ function loop_worker(scale, loops, mode, block, measure, path)
         kind = window ? GPRADFWI._POINT_AD_BLOCK_2D : GPRADFWI._POINT_NATIVE_BLOCK_2D
         with_blocks(q, L) = window ? checkpointed_gradient(q.x, q.cfg, q.obs, q.wave, q.e, q.d, q.t, q.s, q.mask; block_size=L) :
                             gradient_with(step!, q, L)
-        calibration = calibrate_blocks!(L -> with_blocks(p, L), kind)
+        short = short_problem(p)
+        calibration = calibrate_blocks!(L -> with_blocks(short, L), kind)
     end
     repeats = parse(Int, get(ENV, "GPR_COUNT_REPEATS", "1"))
     repeats in (1, 2) || throw(ArgumentError("GPR_COUNT_REPEATS must be 1 or 2"))
@@ -310,7 +321,8 @@ function loop_report(scale, path, cases)
             println(io, "# instructions are those of one call (instruction_count.jl); instructions_over_forward divides them by the forward ",
                     "solve of the same loop structure and instructions_over_hand by the hand-derived adjoint. repeat_difference is the ",
                     "relative difference of two counts (NaN when counted once). predicted_blocks is the number of blocks whose count ",
-                    "block_intercept + block_slope * B came from blocks of 2 and 4 steps (calibrate_blocks!). held_bytes is the memory ",
+                    "block_intercept + block_slope * B came from blocks of 2 and 4 steps on the first 12 steps of the record ",
+                    "(calibrate_blocks!, checked on 3). held_bytes is the memory ",
                     "that the call holds and allocated_bytes the bytes that it allocates, Enzyme's records included (memory_count.jl).")
             println(io, LOOP_HEADER)
             function line(loops, mode, out)
