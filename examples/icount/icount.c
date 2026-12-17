@@ -204,7 +204,8 @@ EXPORT void icount_point(long long kind, long long length, long long phase) {
         if (open_part >= 0) {
             part_t *q = &parts[open_part];
             q->instances++;
-            if (kind >= 0 && kind < MAX_KINDS && predicted[kind]) { skipping = 2; resume = 0; }
+            /* A one-step remainder lies outside the calibration domain. Count it directly. */
+            if (length >= 2 && kind >= 0 && kind < MAX_KINDS && predicted[kind]) { skipping = 2; resume = 0; }
             else if (allow_skip && q->state == 2) { skipping = 1; resume = 0; }
             else part_start = steps;
         }
@@ -237,7 +238,7 @@ EXPORT unsigned long long icount_calls(void) { return calls; }
 EXPORT void icount_allow_skip(int on) { allow_skip = on; }
 /* Instructions of the skipped and predicted instances, to be added to the count of the region. */
 EXPORT long long icount_added(void) { return added; }
-/* Predict the instances of a kind as a + b * length (b > 0), or clear every prediction (kind < 0). */
+/* Predict instances of length >= 2 as a + b * length (b > 0), or clear every prediction (kind < 0). */
 EXPORT int icount_predict(long long kind, long long a, long long b) {
     if (kind < 0) { for (int k = 0; k < MAX_KINDS; k++) predicted[k] = 0; return 1; }
     if (kind >= MAX_KINDS || b <= 0) return 0;

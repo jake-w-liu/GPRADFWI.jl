@@ -116,7 +116,7 @@ end
 # Field values ahead of a wavefront decay through the subnormal range, and
 # subnormal arithmetic is many times slower on x86 processors (3D forward in
 # Float32: 2.35x). The 3D processor kernels therefore flush subnormal
-# results and inputs. Each thread restores its previous mode after the call.
+# results and inputs unless a coefficient is itself subnormal. Each thread restores its previous mode after the call.
 # A flushed region must not wait for other tasks:
 # the thread could then run unrelated code in that mode, or the task could
 # resume on another thread and restore the wrong one. Threaded steps therefore
@@ -127,12 +127,16 @@ end
 # The switch is a foreign call, so code that Enzyme differentiates must not
 # contain it.
 @inline function _flush_subnormals(f::F,args::Vararg{Any,N}) where {F,N}
+    return _field_mode_3d(f, true, args...)
+end
+
+@inline function _field_mode_3d(f::F, flush::Bool, args::Vararg{Any,N}) where {F,N}
     previous = get_zero_subnormals()
-    previous || set_zero_subnormals(true)
+    previous == flush || set_zero_subnormals(flush)
     try
         return f(args...)
     finally
-        previous || set_zero_subnormals(false)
+        previous == flush || set_zero_subnormals(previous)
     end
 end
 

@@ -30,12 +30,18 @@ using Test
         @test value("sweep predicted") == value("sweep complete")
         @test value("sweep predicted parts") == 5
         @test value("sweep slope") > 0
+        @test value("tail predicted") == value("tail complete")
+        @test value("tail skipped") == 0
+        @test value("long blocks skipped") == 5
+        @test value("restored disabled") == 1
         if Sys.iswindows()
             @test value("allocating repeat") == value("allocating")
             @test value("allocator calls") == 400
             # Ten blocks of 1064 to 1640 bytes, all freed again.
             @test value("traced bytes") == sum(1000 + 64k for k in 1:10)
             @test value("traced live") == 0
+            @test value("reused bytes") == 1024
+            @test value("largest block") == 2048
         end
     end
 end

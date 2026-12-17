@@ -529,7 +529,12 @@ function _yee3_prepare(grid,model,backend,::Type{T}; compact=false) where T
     # serial one (two threads: 1.7x at 512 cells, 1.1x at 1728, 0.9x at 4096).
     threaded = Threads.nthreads()>1 && prod(g.n)>=1024min(Threads.nthreads(),grid.nz)
     threads = (32,4,2)
-    return (; backend,native=Val(native),threaded,g,dc,profiles,
+    # Flushing a subnormal coefficient can erase a normal product (e.g. cb*J).
+    # Decide once per model, before the native forward and reverse sweeps.
+    tiny(a) = any(issubnormal,a)
+    flush = native && !any(tiny,host_coeffs) && !tiny((g.invh...,g.dtmu,g.epsdt)) &&
+            !any(p -> any(tiny,p), (profiles.e...,profiles.h...))
+    return (; backend,native=Val(native),threaded,flush,g,dc,profiles,
             hkernel=native ? nothing : _yee3_hkernel!(backend,threads),
             ekernel=native ? nothing : _yee3_ekernel!(backend,threads),
             gather=native ? nothing : _yee3_gather!(backend,128))
@@ -943,8 +948,8 @@ end
 # advance that edge without the current. Its electric field, polarization
 # and CPML memories are then restored and the edge is advanced once more with
 # the current density subtracted inside the curl, in the order of the device
-# kernels. The native and device paths therefore agree bit for bit while no
-# field value is subnormal (the native loops flush such values to zero).
+# kernels. A different subnormal mode on a device can change intermediate
+# values as well as the recorded fields.
 @inline function _yee3_strip_slot(g,::Val{A},i,j,k) where A
     slot = _yee3_pml_active(g.pml_axes,Val(A)) ?
            _estrip(A==1 ? i : (A==2 ? j : k),g.n[A],g.p[A]) : 0
@@ -1040,20 +1045,20 @@ end
 
 @inline _yee3_plane_chunk(t,tasks,nz) = (((t-1)*nz)÷tasks+1):((t*nz)÷tasks)
 
-function _yee3_threaded_step!(s,dc,profiles,g,source,amplitude)
+function _yee3_threaded_step!(s,dc,profiles,g,source,amplitude,flush=true)
     nz = g.n[3]
     tasks = min(Threads.nthreads(),nz)
     # Each task owns complete z planes. A sweep writes only its own planes.
     # The subnormal mode belongs to the thread, so every task sets it.
     Threads.@threads :dynamic for t in 1:tasks
-        _flush_subnormals(() -> _yee3_fast_hphase!(s,profiles,g,_yee3_plane_chunk(t,tasks,nz)))
+        _field_mode_3d(() -> _yee3_fast_hphase!(s,profiles,g,_yee3_plane_chunk(t,tasks,nz)), flush)
     end
     held = _yee3_hold_source(s,g,source)
     Threads.@threads :dynamic for t in 1:tasks
-        _flush_subnormals(() -> _yee3_fast_ephase!(s,dc,dc,profiles,g,_yee3_plane_chunk(t,tasks,nz)))
+        _field_mode_3d(() -> _yee3_fast_ephase!(s,dc,dc,profiles,g,_yee3_plane_chunk(t,tasks,nz)), flush)
     end
     # As in the serial step, so that both give the same bits.
-    _flush_subnormals(() -> _yee3_drive_source!(s,dc,dc,profiles,g,source,amplitude,held))
+    _field_mode_3d(() -> _yee3_drive_source!(s,dc,dc,profiles,g,source,amplitude,held), flush)
     return nothing
 end
 
@@ -1065,9 +1070,9 @@ function _yee3_step!(ctx,s,source,input,rec=nothing,n=0;tape=nothing)
     amplitude = input isa _Yee3Drive ? input : eltype(ctx.dc.ca)(input)
     if ctx.native === Val(true)
         if ctx.threaded
-            _yee3_threaded_step!(s,ctx.dc,ctx.profiles,ctx.g,source,amplitude)
+            _yee3_threaded_step!(s,ctx.dc,ctx.profiles,ctx.g,source,amplitude,ctx.flush)
         else
-            _flush_subnormals(() -> _yee3_fast_step!(s,ctx.dc,ctx.dc,ctx.profiles,ctx.g,source,amplitude))
+            _field_mode_3d(() -> _yee3_fast_step!(s,ctx.dc,ctx.dc,ctx.profiles,ctx.g,source,amplitude), ctx.flush)
         end
         if !isnothing(rec)
             @inbounds for r in eachindex(rec.points)

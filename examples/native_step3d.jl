@@ -9,10 +9,9 @@
 # (GPRADFWI._count_point; examples/instruction_count.jl).
 const POINT_NATIVE_STEP_3D, POINT_NATIVE_SAVE_3D, POINT_NATIVE_RESTORE_3D, POINT_NATIVE_BLOCK_3D = 21, 22, 23, 24
 
-# The schedule that makes the states held and the record of one block,
-# nt/S + S/B + r*B states, fewest for a record of r states per step:
-# B = cbrt(nt/r^2) and S = sqrt(nt*B). The native step records 2.0 to 2.4
-# states per step on the grids of the manuscript, so r^2 = 5.
+# The continuous model nt/S + S/B + r*B has its minimum at B = cbrt(nt/r^2)
+# and S = sqrt(nt*B). Use a fixed reference r^2 = 5 and round the schedule.
+# The measured size of the record can differ from this reference.
 function native_schedule(nt)
     block = max(1, round(Int, cbrt(nt / 5)))
     return block, block * max(1, round(Int, sqrt(cld(nt, block))))
@@ -46,7 +45,7 @@ function native_ad_gradient3d(grid, model, source, receivers, waveform, observat
     per = isnothing(segment_size) ? nblocks : min(segment_size ÷ span, nblocks)
     nsegments = cld(nblocks, per)
     # Outer level: the state at the start of every segment after the first.
-    G._flush_subnormals() do
+    G._field_mode_3d(ctx.flush) do
         for s in 1:nsegments-1
             for n in (s-1)*per*span+1:s*per*span
                 G._count_point(POINT_NATIVE_STEP_3D, 1, 0)
@@ -77,7 +76,7 @@ function native_ad_gradient3d(grid, model, source, receivers, waveform, observat
                 G._count_point(POINT_NATIVE_RESTORE_3D, 1, 1)
             end
         end
-        G._flush_subnormals() do
+        G._field_mode_3d(ctx.flush) do
             for b in head:tail-1
                 for n in (b-1)*span+1:b*span
                     G._count_point(POINT_NATIVE_STEP_3D, 1, 0)
@@ -105,7 +104,7 @@ function native_ad_gradient3d(grid, model, source, receivers, waveform, observat
                 boundaries[s-1]
             end
             G._count_point(POINT_NATIVE_BLOCK_3D, min(b*span, nt) - (b-1)*span, 0)
-            G._flush_subnormals() do
+            G._field_mode_3d(ctx.flush) do
                 Enzyme.autodiff(Enzyme.Reverse, G._ad3_block!, Enzyme.Active,
                     Enzyme.Duplicated(start, state_bar), Enzyme.Duplicated(amp, amp_bar), pol_arg,
                     Enzyme.Const(ctx.profiles), Enzyme.Const(ctx.g), Enzyme.Const(src),

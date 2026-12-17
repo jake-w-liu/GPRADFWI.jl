@@ -78,12 +78,37 @@ println("recovered first excess ", only(recovered.parts).first[1] - only(recover
 end
 calibration = calibrate_blocks!(L -> sweep(0.25, L, 3), 97)
 predicted = counted(() -> sweep(0.25, 7, 5))
+# A one-step remainder can follow complete blocks, as for 560 steps in blocks of 13.
+# Make the remainder deliberately non-affine and compare against full stepping.
+@noinline function tail(x)
+    GPRADFWI._count_point(97, 1, 0)
+    y = loop(x, 87)
+    GPRADFWI._count_point(97, 1, 1)
+    return y
+end
+@noinline mixed(x) = sweep(x, 7, 5) + tail(x)
+with_tail = counted(() -> mixed(0.25))
 InstructionCount.clear_predictions!()
+InstructionCount.allow_skip(false)
 complete = counted(() -> sweep(0.25, 7, 5))
 println("sweep predicted ", predicted.instructions)
 println("sweep complete ", complete.instructions)
 println("sweep predicted parts ", sum(p -> p.state === :predicted ? p.skipped : 0, predicted.parts; init=0))
 println("sweep slope ", calibration.slope)
+direct = counted(() -> mixed(0.25))
+InstructionCount.allow_skip(true)
+println("tail predicted ", with_tail.instructions)
+println("tail complete ", direct.instructions)
+println("tail skipped ", only(p.skipped for p in with_tail.parts if p.length == 1))
+println("long blocks skipped ", only(p.skipped for p in with_tail.parts if p.length == 7))
+# A nested measurement must restore the collector's entry state.
+gc_entry = GC.enable(false)
+try
+    counted(() -> loop(1.5, 10))
+    println("restored disabled ", Int(!GC.enable(false)))
+finally
+    GC.enable(gc_entry)
+end
 
 if Sys.iswindows()
     # A call of the allocator counts as one instruction, and so a count that allocates repeats exactly.
@@ -102,4 +127,16 @@ if Sys.iswindows()
     allocating(10)
     println("traced bytes ", MemoryCount.traced_bytes() - before)
     println("traced live ", MemoryCount.trace_count(:memtrace_live))
+    # Two block allocations can reuse space. Two non-block allocations count in full.
+    @noinline function example_parts()
+        for (kind, n) in ((17, 1024), (17, 2048), (21, 4096), (21, 4096))
+            GPRADFWI._count_point(kind, 1, 0)
+            allocate(n)
+            GPRADFWI._count_point(kind, 1, 1)
+        end
+    end
+    GPRADFWI._COUNT_POINT[] = C_NULL
+    memory = MemoryCount.held_memory(example_parts; hook=GPRADFWI._COUNT_POINT, transient=(17,))
+    println("reused bytes ", memory.allocated - memory.held)
+    println("largest block ", memory.largest_part)
 end

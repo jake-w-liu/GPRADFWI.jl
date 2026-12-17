@@ -483,27 +483,27 @@ function _r3n_reverse!(ctx,d,transpose,plan,runs,sens,tape,qtape,rec,nt)
         isempty(axes(qtape,3)) ||
             _r3n_runs(columns -> _r3n_hold_poles!(qtape,d.Q,runs,columns,n,nvoxels),tasks,nruns,size(tape,1))
         if tasks==1
-            _flush_subnormals() do
+            _field_mode_3d(ctx.flush) do
                 _r3n_ephases!(d,te,w,dc,profiles,g,1:nz)
                 _r3n_accumulate!(grad,w,tape,qtape,sens,runs,1:nruns,g.epsdt,n)
             end
         else
             # The subnormal mode belongs to the thread, so every task sets it.
             Threads.@threads :dynamic for t in 1:tasks
-                _flush_subnormals(() -> _r3n_ephases!(d,te,w,dc,profiles,g,_yee3_plane_chunk(t,tasks,nz)))
+                _field_mode_3d(() -> _r3n_ephases!(d,te,w,dc,profiles,g,_yee3_plane_chunk(t,tasks,nz)), ctx.flush)
             end
             # Every run has its own history rows and gradient entries.
             Threads.@threads :dynamic for t in 1:min(tasks,nruns)
-                _flush_subnormals(() -> _r3n_accumulate!(grad,w,tape,qtape,sens,runs,
-                                                         _r3n_chunk(t,min(tasks,nruns),nruns),g.epsdt,n))
+                _field_mode_3d(() -> _r3n_accumulate!(grad,w,tape,qtape,sens,runs,
+                                                         _r3n_chunk(t,min(tasks,nruns),nruns),g.epsdt,n), ctx.flush)
             end
         end
         _r3n_inject!(d,plan,rec,n,false)
         if tasks==1
-            _flush_subnormals(() -> _r3n_hphases!(d,te,w,profiles,g,1:nz))
+            _field_mode_3d(() -> _r3n_hphases!(d,te,w,profiles,g,1:nz), ctx.flush)
         else
             Threads.@threads :dynamic for t in 1:tasks
-                _flush_subnormals(() -> _r3n_hphases!(d,te,w,profiles,g,_yee3_plane_chunk(t,tasks,nz)))
+                _field_mode_3d(() -> _r3n_hphases!(d,te,w,profiles,g,_yee3_plane_chunk(t,tasks,nz)), ctx.flush)
             end
         end
         _count_point(_POINT_HAND_REVERSE_3D,1,1)
@@ -756,6 +756,21 @@ end
     return ldexp(Float64(predicted),shift)+ldexp(_r3_residual(0.,observed),shift)
 end
 
+# Wide data can lie outside binary64 even when the weighted loss is finite.
+# Apply the power of two before rounding the difference, including near zero.
+function _r3_scaled_residual(predicted,observed::_R3WideSample,shift)
+    x, y = Float64(predicted), observed.value
+    isfinite(x) || return x
+    if y isa Union{Integer,Rational}
+        Q = Rational{BigInt}
+        return _round_receiver_ratio((Q(x)-Q(y)) * (big(2)//1)^shift)
+    end
+    # Subtract at the precision of a binary64 rounding boundary. Keep MPFR's
+    # direction of rounding even for a very large exponent gap.
+    return _rounded_receiver_difference(BigFloat(x; precision=53),
+        y isa BigFloat ? y : BigFloat(y; precision=128), shift)
+end
+
 function _r3_rescale_gradient!(gradient,weight,seed_shift)
     if weight!=1 || seed_shift!=0
         mantissa,power=frexp(weight)
@@ -970,10 +985,11 @@ samples may appear in any order and may be repeated.
 Forward and transpose kernels execute on the selected backend. Without a
 backend, the forward and reverse sweeps run as native loops over the interior
 and the CPML strips, on several threads when Julia has them. They perform the
-operations of the kernels in the same order and flush subnormal numbers to
-zero, so they return the gradient of the kernels bit for bit as long as no
-field value is subnormal. Otherwise the two differ by what the flushing
-removes: by rounding errors for fields of ordinary size (the field ahead of a
+operations of the kernels in the same order. Native sweeps flush subnormal
+inputs and results to zero unless the model, grid or CPML coefficients include
+a subnormal value. Different arithmetic modes can affect intermediate results
+as well as recorded fields. Differences observed in tests were at the level
+of rounding errors for fields of ordinary size (the field ahead of a
 wavefront decays through the subnormal range, in Float32 already on a grid of
 44 x 40 x 36 cells), and by up to 1e-3 in single entries when the whole field
 lies within a few orders of magnitude of the smallest normal number (Float32

@@ -892,7 +892,7 @@ _receiver_residual(a::Integer,b::Rational) = _exact_receiver_difference(a,b)
 # Every binary64 rounding boundary, including those at zero and overflow,
 # fits in 54 bits. MPFR's return gives the side of an inexact difference.
 # A 55-bit point toward it lies in the same binary64 rounding interval.
-function _rounded_receiver_difference(x::BigFloat, y::BigFloat)
+function _rounded_receiver_difference(x::BigFloat, y::BigFloat, shift::Int=0)
     z = BigFloat(; precision=54)
     side = ccall((:mpfr_sub, Base.MPFR.libmpfr), Cint,
                  (Ref{BigFloat}, Ref{BigFloat}, Ref{BigFloat}, Base.MPFR.MPFRRoundingMode),
@@ -900,6 +900,13 @@ function _rounded_receiver_difference(x::BigFloat, y::BigFloat)
     if !iszero(side) && isfinite(z) && !iszero(z)
         inner = BigFloat(z; precision=55)
         z = side > 0 ? prevfloat(inner) : nextfloat(inner)
+    end
+    if !iszero(shift)
+        # Multiplication by a power of two preserves the significand, including
+        # its rounding-direction bit, even at low ambient MPFR precision.
+        ccall((:mpfr_mul_2si, Base.MPFR.libmpfr), Cint,
+              (Ref{BigFloat}, Ref{BigFloat}, Clong, Base.MPFR.MPFRRoundingMode),
+              z, z, shift, Base.MPFR.MPFRRoundNearest)
     end
     return Float64(z, RoundNearest)
 end

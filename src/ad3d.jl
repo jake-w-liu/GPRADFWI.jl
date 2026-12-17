@@ -332,7 +332,7 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
     # Outer level: the state at the start of every segment after the first.
     # With one block per segment the working state itself holds the start of
     # the last segment, so that state is not copied.
-    _flush_subnormals() do
+    _field_mode_3d(ctx.flush) do
         for s in 1:nsegments-1
             for n in (s-1)*per*span+1:s*per*span
                 _count_point(_POINT_AD_STEP_3D,1,0)
@@ -379,7 +379,7 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
                 _count_point(_POINT_AD_RESTORE_3D,1,1)
             end
         end
-        _flush_subnormals() do
+        _field_mode_3d(ctx.flush) do
             for b in head:tail-1
                 for n in (b-1)*span+1:b*span
                     _count_point(_POINT_AD_STEP_3D,1,0)
@@ -407,7 +407,7 @@ function _ad3_sweep(grid,model,ctx,src,rx,current,observed,cells,window,pole_gra
                 boundaries[s-1]
             end
             _count_point(_POINT_AD_BLOCK_3D,min(b*span,nt)-(b-1)*span,0)
-            _flush_subnormals() do
+            _field_mode_3d(ctx.flush) do
                 Enzyme.autodiff(Enzyme.Reverse,_ad3_window_block!,Enzyme.Active,
                     Enzyme.Duplicated(start,state_bar), Enzyme.Duplicated(amp,amp_bar), pol_arg,
                     Enzyme.Duplicated(rows,rows_bar), Enzyme.Const(fixed),

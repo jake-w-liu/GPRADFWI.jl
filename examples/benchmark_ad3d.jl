@@ -6,7 +6,7 @@
 # (the `native_` methods, native_step3d.jl).
 #   julia +1.13.5 --threads=1,0 --project=. examples/benchmark_ad3d.jl results.csv cylinder
 # Omit the path for standard output. Omit scales to run all of AD3D_METHODS.
-# The blocks of a reverse sweep are not stepped through: their count is an affine function of the block
+# For blocks of at least two steps, the count is estimated as an affine function of the block
 # length, a + b * B, which the process counts on single-level blocks of 2 and 4 steps first, checked on 3
 # (calibrate_blocks! of instruction_count.jl; GPR_COUNT_PREDICT=0 counts every block in full).
 # Each row is counted in a fresh process with one thread, after the process has compiled on a grid of a
@@ -32,7 +32,7 @@ const AD3D_SCALES = (small=((27,23,19),112,3), medium=((60,50,40),200,3),
 # `_poles` methods also return the gradients of the pole strengths and
 # relaxation times. A `native_` method differentiates the time step of the
 # forward solver as it stands with the same schedule (native_step3d.jl), and
-# `native_two_level` with the two levels that its record makes cheapest.
+# `native_two_level` with two levels chosen from a continuous storage model.
 const AD3D_METHODS = (small=("forward","forward_cell_tests","hand_adjoint","one_block",
                              "checkpointed","one_block_poles","native_one_block_poles",
                              "one_block_cell_tests"),
@@ -202,8 +202,7 @@ end
 # The schedule of a method on problem `p`: whether it differentiates the native step, whether it
 # returns the pole gradients, and its lengths. Blocks of `block` steps inside segments of `segment`
 # steps; without a segment, one level. `two_level` is the default schedule of the package (one
-# sweep, or one level of blocks), and for the native step the two levels that its record makes
-# cheapest.
+# sweep, or one level of blocks), and for the native step a two-level schedule from a storage model.
 function ad3d_schedule(p,method)
     nt = length(p.w)
     poles = endswith(method,"_poles")

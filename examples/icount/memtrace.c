@@ -47,7 +47,12 @@ static unsigned slot(ULONG_PTR p) { return (unsigned)((p * 0x9e3779b97f4a7c15ull
 static void insert(ULONG_PTR p, unsigned long long n) {
     unsigned i = slot(p);
     while (keys[i] != 0 && keys[i] != p) i = (i + 1) & TABLE_MASK;
-    if (keys[i] == 0 && ++live_blocks > (1u << (TABLE_BITS - 1))) overflow = 1;
+    if (keys[i] == 0) {
+        /* Keep an empty slot for every unsuccessful lookup even after overflow.
+           The caller rejects the measurement when it sees the flag. */
+        if (live_blocks >= (1u << (TABLE_BITS - 1))) { overflow = 1; return; }
+        live_blocks++;
+    }
     keys[i] = p; sizes[i] = n;
 }
 
@@ -137,7 +142,10 @@ EXPORT int memtrace_install(void *m, void *r, void *f) {
     if (!keys) {
         keys = (ULONG_PTR *)calloc((size_t)1 << TABLE_BITS, sizeof(ULONG_PTR));
         sizes = (unsigned long long *)calloc((size_t)1 << TABLE_BITS, sizeof(unsigned long long));
-        if (!keys || !sizes) return 0;
+        if (!keys || !sizes) {
+            free(keys); free(sizes); keys = NULL; sizes = NULL;
+            return 0;
+        }
     }
     if (!handler) handler = AddVectoredExceptionHandler(1, on_trap);
     return handler != NULL;
@@ -148,8 +156,9 @@ EXPORT int memtrace_start(void) {
     HMODULE handles[MAX_MODULES];
     DWORD bytes = 0;
     if (!EnumProcessModules(GetCurrentProcess(), handles, sizeof(handles), &bytes)) return 0;
+    if (bytes > sizeof(handles)) return 0;
     modules = 0;
-    for (DWORD k = 0; k < bytes / sizeof(HMODULE) && modules < MAX_MODULES; k++) {
+    for (DWORD k = 0; k < bytes / sizeof(HMODULE); k++) {
         MODULEINFO info;
         if (GetModuleInformation(GetCurrentProcess(), handles[k], &info, sizeof(info))) {
             module_low[modules] = (ULONG_PTR)info.lpBaseOfDll;

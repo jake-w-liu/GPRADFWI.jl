@@ -1,6 +1,6 @@
 # Work of one gradient of the 2D Maxwell–Debye–CPML time loop for one shot: the instructions that
 # the hand-derived adjoint and the reverse-mode gradient execute, with three forms of the time step and
-# two reverse sweeps, counted exactly (instruction_count.jl), and the bytes that each allocates.
+# two reverse sweeps, counted with block calibration (instruction_count.jl), and the bytes that each allocates.
 #   julia --project=. examples/benchmark_loop_structure.jl primary loops.csv
 # Scales: medium (80 x 64 cells), primary (200 x 170) and fine, the primary
 # model on cells of a quarter of the size (800 x 680).
@@ -19,8 +19,8 @@
 # steps computed twice. Each row is counted in a fresh process with one thread,
 # after a first call of the same work; instructions_over_forward divides by the
 # forward solve of the same loop structure and instructions_over_hand by the
-# hand-derived adjoint. The blocks of a reverse sweep are not stepped through:
-# their count is an affine function of the block length, a + b * B, which the
+# hand-derived adjoint. For blocks of at least two steps in a reverse sweep,
+# the count is estimated as an affine function of the block length, a + b * B, which the
 # process counts on blocks of 2 and 4 steps first and checks on 3 (calibrate_blocks! in
 # instruction_count.jl). The single sweep of `window` requested as nt is
 # counted in full, which checks this prediction at 1,028 steps; with

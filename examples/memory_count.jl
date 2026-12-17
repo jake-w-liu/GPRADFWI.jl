@@ -3,12 +3,10 @@
 # loaded module (the code that Julia and Enzyme generate) allocates with malloc and grows with realloc,
 # which Julia does not count: Enzyme's records of plain numbers. A trace (icount/memtrace.c) sets debug
 # registers of the measuring thread to the entries of malloc, realloc and free and keeps the live blocks
-# with their sizes; the compiled code is unchanged. The parts that a solve or a gradient marks
-# (GPRADFWI._count_point) release what they allocate when they end: a block of the reverse sweep frees its
-# record before the next block starts, and the other parts allocate nothing. What a call allocates outside
-# its parts is counted as held until the call returns. The memory that a call holds is therefore the bytes
-# allocated outside its parts plus the largest allocation of one part, an upper bound of the largest memory
-# in use at one time. The trace needs Windows on an x86-64 processor.
+# with their sizes. Each block of the reverse sweep can reuse the preceding block's space. The storage
+# estimate adds all bytes allocated outside these blocks to the largest allocation in any one block.
+# This counts even small allocations inside forward steps. It is not the process working set.
+# The trace needs Windows on an x86-64 processor.
 module MemoryCount
 
 using Base.Libc: Libdl
@@ -72,6 +70,7 @@ const INSIDE = Ref(0)
 const LARGEST = Ref(0)
 # The largest allocation of one part of each kind (kinds 1 to 64).
 const BY_KIND = zeros(Int, 64)
+const TRANSIENT = fill(false, 64)
 
 # The point function of this process: it reads the count at both ends of a part, without allocating.
 function memory_point(kind::Int, length::Int, phase::Int)
@@ -80,24 +79,32 @@ function memory_point(kind::Int, length::Int, phase::Int)
         PART_START[] = bytes
     else
         part = bytes - PART_START[]
-        INSIDE[] += part
-        LARGEST[] = max(LARGEST[], part)
+        if TRANSIENT[kind]
+            INSIDE[] += part
+            LARGEST[] = max(LARGEST[], part)
+        end
         BY_KIND[kind] = max(BY_KIND[kind], part)
     end
     return nothing
 end
 
+const SMALL_PART_BYTES = 2^20
+
 """
     held_memory(f; hook, transient) -> (; held, allocated, largest_part, value)
 
 The bytes that `f()` allocates (`allocated`), and the memory that it holds: those allocated outside its
-marked parts plus the largest allocation of one part. `hook` is the point pointer of the program
-(`GPRADFWI._COUNT_POINT`), and `transient` the kinds of part that may allocate (the reverse-mode blocks);
+transient blocks plus the largest allocation in one such block. `hook` is the point pointer of the program
+(`GPRADFWI._COUNT_POINT`), and `transient` the kinds of part whose memory can be reused (the reverse-mode blocks);
 a part of another kind that allocates a mebibyte or more is an error. `f` runs once first with the point function in place,
 so that neither the compilation of `f` nor that of the point function is counted.
 """
-const SMALL_PART_BYTES = 2^20
 function held_memory(f::F; hook, transient) where {F}
+    previous_hook = hook[]
+    fill!(TRANSIENT, false)
+    for kind in transient
+        TRANSIENT[kind] = true
+    end
     hook[] = @cfunction(memory_point, Cvoid, (Int, Int, Int))
     try
         f()
@@ -111,16 +118,14 @@ function held_memory(f::F; hook, transient) where {F}
         value = f()
         allocated = allocated_bytes() - before
         trace_count(:memtrace_overflow) == 0 || error("the table of the memory trace is full")
-        # A part of another kind may allocate a few objects while the collector runs during the call (576
-        # bytes once in a 3D sweep of the native step), which cannot change a held memory of at least one
-        # state; a part that allocates a mebibyte or more breaks the rule that only blocks hold memory.
+        # Non-block allocations count in full. Large ones would indicate an unexpected code path.
         for kind in eachindex(BY_KIND)
             BY_KIND[kind] < SMALL_PART_BYTES || kind in transient ||
                 error("a part of kind $kind allocates $(BY_KIND[kind]) bytes; only $(Tuple(transient)) may allocate")
         end
         return (; held=allocated - INSIDE[] + LARGEST[], allocated, largest_part=LARGEST[], value)
     finally
-        hook[] = C_NULL
+        hook[] = previous_hook
     end
 end
 

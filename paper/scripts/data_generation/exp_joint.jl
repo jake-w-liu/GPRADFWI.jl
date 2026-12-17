@@ -13,6 +13,11 @@ physical = median(host[4][ctx.param_mask]) / median(host[1][ctx.param_mask])
 const CASES = Dict(
     "unscaled" => (poles=:host, sigma_scale=1.0, lambda_sigma=1e4),
     "scaled" => (poles=:host, sigma_scale=physical, lambda_sigma=1e4),
+    # Match the scaled zero-smoothness case except for a quadratic penalty
+    # on conductivity departures from the host. Use the same two nonzero
+    # weights as the scaling comparison and the upper smoothness control.
+    "scaled_damp1e4" => (poles=:host, sigma_scale=physical, lambda_sigma=0.0, damping=1e4),
+    "scaled_damp1e6" => (poles=:host, sigma_scale=physical, lambda_sigma=0.0, damping=1e6),
     "scaled_lambda0" => (poles=:host, sigma_scale=physical, lambda_sigma=0.0),
     "scaled_lambda1e2" => (poles=:host, sigma_scale=physical, lambda_sigma=1e2),
     "scaled_lambda1e6" => (poles=:host, sigma_scale=physical, lambda_sigma=1e6),
@@ -22,6 +27,7 @@ const CASES = Dict(
     "image_eps_sigma" => (poles=:true, sigma_scale=physical, lambda_sigma=0.0, eps=:image, image="true_poles_lambda0"))
 case = first(ARGS)
 c = CASES[case]
+damping = get(c, :damping, 0.0)
 iterations = length(ARGS) > 1 ? parse(Int, ARGS[2]) : MAX_ITER
 label = length(ARGS) > 1 ? "$(case)_$(iterations)" : case
 poles = c.poles === :host ? (host[2], host[3]) : (ctx.deps_true, ctx.tau_true)
@@ -62,8 +68,10 @@ record = joint_recorder(trace, ctx.param_mask, target, eps_start, host[1], host[
 r = run_fwi_multisource(ctx.configs, ctx.obs_datas_clean, ctx.src_waveforms,
     eps_start, poles..., host[4], ctx.param_mask; max_iter=iterations, param_type,
     gradient_backend=:checkpointed, lambda=1.0, lambda_sigma=c.lambda_sigma, eps_scale=1.0,
+    lambda_damp_sigma=damping,
     sigma_scale=c.sigma_scale, verbose=false, callback=record)
 row = (; case, assumed_poles=c.poles, sigma_scale=c.sigma_scale, lambda_sigma=c.lambda_sigma,
+         lambda_damp_sigma=damping, final_sigma_penalty=last(r.loss_reg_sigma_history),
          iterations=r.n_iter, data_reduction_pct=reduction_pct(r.loss_data_history),
          true_sigma_contrast=contrast(ctx.sigma_true, host[4]),
          est_sigma_contrast=contrast(r.sigma_est, host[4]),

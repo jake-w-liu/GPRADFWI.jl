@@ -50,7 +50,7 @@ added() = ccall(ENTRY[:icount_added], Int64, ())
 calls() = ccall(ENTRY[:icount_calls], UInt64, ())
 allow_skip(on::Bool) = ccall(ENTRY[:icount_allow_skip], Cvoid, (Cint,), on)
 trust_first(on::Bool) = ccall(ENTRY[:icount_trust_first], Cvoid, (Cint,), on)
-"Predict the parts of `kind` as `a + b * length` instructions, without stepping through them."
+"Predict parts of `kind` with at least two steps as `a + b * length` instructions, without stepping through them."
 predict!(kind, a, b) = ccall(ENTRY[:icount_predict], Cint, (Int64, Int64, Int64), kind, a, b) == 1 ||
     throw(ArgumentError("cannot predict kind $kind with a = $a, b = $b"))
 clear_predictions!() = (ccall(ENTRY[:icount_predict], Cint, (Int64, Int64, Int64), -1, 0, 0); nothing)
@@ -91,9 +91,14 @@ end
 
 # The region is entered and left in this compiled function.
 @noinline function region(f::F) where {F}
-    start()
-    value = f()
-    return Int(stop()), value
+    local value, steps
+    try
+        start()
+        value = f()
+    finally
+        steps = stop()
+    end
+    return Int(steps), value
 end
 
 @noinline function calibration(point::F, k) where {F}
@@ -163,11 +168,11 @@ function counted(f::F; warm::Bool=true) where {F}
     POINT_COST[] >= 0 || error("load the counter with load_counter() first")
     warm && f()
     GC.gc()
-    GC.enable(false)
+    previous_gc = GC.enable(false)
     steps, value = try
         region(f)
     finally
-        GC.enable(true)
+        GC.enable(previous_gc)
     end
     overflowed() && error("the region has more parts than the counter can hold")
     parts = [part(i) for i in 0:nparts()-1]
@@ -185,8 +190,8 @@ the count of its block part of length L is read (`block_count`). The first two l
 every length must lie on the line to `rtol` (`affine_blocks`), since counts of the same call vary by
 about 1e-4 between processes.
 From two steps on, every step of a block adds the same instructions to within some tens; a block of one
-step is not on the line. Later counts in the process add a + b * length for every part of `kind`
-instead of stepping through it.
+step is not on the line. Count one-step remainders directly. For longer blocks of this kind,
+later counts in the process add a + b * length.
 """
 function calibrate_blocks!(run::F, kind; lengths=BLOCK_LENGTHS, rtol=1e-4) where {F}
     fit = affine_blocks(lengths, [block_count(run, kind, L) for L in lengths]; rtol)
@@ -221,8 +226,8 @@ The count a + bB of a block of B steps through the counts of blocks of `lengths[
 checked on every length to `rtol`. The counts may come from separate processes.
 """
 function affine_blocks(lengths, counts; rtol=1e-4)
-    length(lengths) >= 3 && allunique(lengths) && length(counts) == length(lengths) ||
-        throw(ArgumentError("three distinct block lengths at least, each with its count"))
+    length(lengths) >= 3 && allunique(lengths) && all(>=(2), lengths) && length(counts) == length(lengths) ||
+        throw(ArgumentError("at least three distinct lengths of two or more steps, each with its count"))
     # The slope is rounded to whole instructions per step; the steps of a block differ by some tens.
     L1, L2 = lengths[1], lengths[2]
     slope = div(counts[2] - counts[1], L2 - L1, RoundNearest)

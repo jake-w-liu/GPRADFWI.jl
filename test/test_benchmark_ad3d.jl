@@ -38,7 +38,7 @@ end
 
 
 @testset "The native step: schedules, and gradients equal to the hand adjoint" begin
-    # The two levels that make the states held and the record of one block fewest.
+    # Rounded two-level schedule for the reference storage model.
     for nt in (1, 6, 90, 112, 560, 6750)
         b, s = native_schedule(nt)
         @test b >= 1 && s >= b && s % b == 0
