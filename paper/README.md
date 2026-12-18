@@ -5,12 +5,7 @@ This folder holds the scripts and the data tables behind the article
 in dispersive media: measured cost and synthetic tests in 2D and 3D*
 (Computers & Geosciences, second revision).
 
-The [archive checkout](https://github.com/jake-w-liu/GPRADFWI.jl/tree/af3c0fd/paper) pairs
-the previously released tables with their exact reporting programs. For
-these tables, use commit `af3c0fd` with its Git history. New experiments
-on main need a fresh data directory because the drivers have changed.
-
-The archived experiments used [solver revision 4668d44](https://github.com/jake-w-liu/GPRADFWI.jl/commit/4668d44a6208c7104946b89fde1aafaa588548ca).
+The archived experiments used [solver revision a9104aa](https://github.com/jake-w-liu/GPRADFWI.jl/commit/a9104aa771e0b6f12d1fee417f6f9bb5db8b0b34).
 Use the checkout containing the archive for the numerical summaries. Its
 reporting script checks the accepted step counts of the damping experiments
 against the optimization histories. Both runs stopped before the common
