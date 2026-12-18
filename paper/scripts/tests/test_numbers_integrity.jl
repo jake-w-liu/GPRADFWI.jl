@@ -113,6 +113,29 @@ without_stop(r) = (; (k => v for (k, v) in pairs(r) if k ∉ (:iteration_cap, :s
         @test_throws "window" low_penalty_peak(low, subset(m, 2:length(m.i)))
     end
 
+    @testset "Host inversion means use the true host and the final accepted iterate" begin
+        summary = table(joinpath(DATA, "background_summary.csv"))
+        for key in ("wrong_host","estimated_host")
+            s = row(summary, :case, key)
+            h = table(joinpath(DATA, "background_$(key)_history.csv"))
+            m = table(joinpath(DATA, "background_$(key)_maps.csv"))
+            @test isnothing(check_host_inversion(s,h,m))
+            @test_throws "iteration sequence" check_host_inversion((;s...,iterations=s.iterations-1),h,m)
+            for bad in ((;s...,contrast_recovery_pct=s.ring_contrast_recovery_pct),
+                        (;s...,rmse=s.rmse+0.1), (;s...,target_mean=s.target_extreme))
+                @test_throws "summary and map disagree" check_host_inversion(bad,h,m)
+            end
+            @test_throws "summary and data history" check_host_inversion((;s...,data_reduction_pct=0),h,m)
+            @test_throws "invalid host inversion window" check_host_inversion(s,h,subset(m,2:length(m.i)))
+            if key == "wrong_host"
+                disk = findall(==(15),m.eps_true)
+                recovery = sum(i -> m.eps_est[i]-4, disk) / (11 * length(disk))
+                @test Dict(MACROS)["numWrongHostRecovery"] == string(round(Int,100recovery))
+                @test Dict(MACROS)["numWrongHostIterations"] == string(length(h.iteration)-1)
+            end
+        end
+    end
+
     @testset "Primary termination and history" begin
         t = table(joinpath(DATA, "primary_summary.csv"))
         ad = without_stop(row(t, :gradient, "checkpointed_ad"))

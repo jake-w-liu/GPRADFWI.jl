@@ -647,11 +647,28 @@ from("numNoiseBandShare", "numNoiseBandGHz", "numNyquistGHz") do
 end
 
 # ---------------------------------------------------------------- host model
-from("numWrongHostMisfitRatio", "numWrongHostReduction", "numWrongHostPeak", "numWrongHostRmse", "numWrongHostShiftCm", "numHoldoutFactor",
+function check_host_inversion(r, h, m)
+    check_history(r, h, r.case)
+    length(m.i) == 51 * 41 && allunique(zip(m.i, m.j)) &&
+        all(in(75:125), m.i) && all(in(85:125), m.j) ||
+        error("invalid host inversion window for $(r.case)")
+    disk = (m.i .- 100).^2 .+ (m.j .- 105).^2 .<= 100
+    values = m.eps_est[disk]
+    # The target and its true host are uniform over this window.
+    all(==(15), m.eps_true[disk]) && all(==(4), m.eps_true[.!disk]) &&
+        agrees(r.target_mean, mean(values)) && r.target_extreme == maximum(values) &&
+        agrees(r.contrast_recovery_pct, 100 * (mean(values) - 4) / (15 - 4)) &&
+        agrees(r.rmse, window_rmse(m, :eps_est)) ||
+        error("host inversion summary and map disagree for $(r.case)")
+    return nothing
+end
+from("numWrongHostIterations", "numWrongHostRecovery", "numWrongHostMisfitRatio", "numWrongHostReduction", "numWrongHostPeak", "numWrongHostRmse", "numWrongHostShiftCm", "numHoldoutFactor",
      "numUpperLayerError", "numLowerEpsEstimate", "numEstInterfaceCm", "numEstHostReduction", "numEstHostRmse") do
     t = table(joinpath(DATA, "background_summary.csv"))
     wrong, est = row(t, :case, "wrong_host"), row(t, :case, "estimated_host")
     define("numWrongHostMisfitRatio", sig(wrong.data_initial / first(table(joinpath(DATA, "primary_history.csv")).data), 2))
+    define("numWrongHostIterations", count_text(wrong.iterations))
+    define("numWrongHostRecovery", pct(wrong.contrast_recovery_pct))
     define("numWrongHostReduction", pct(wrong.data_reduction_pct))
     define("numWrongHostPeak", fixed(wrong.target_extreme, 1)); define("numWrongHostRmse", fixed(wrong.rmse, 2))
     wrong.target_extreme > 15 || error("the wrong-host image does not overshoot the true value; revise Section 3.4 and Fig. 4")
@@ -681,6 +698,7 @@ from("numWrongHostMisfitRatio", "numWrongHostReduction", "numWrongHostPeak", "nu
     end
     for (key, name, r) in (("wrong_host", "Wrong host model", wrong), ("estimated_host", "Estimated host model", est))
         maps = table(joinpath(DATA, "background_$(key)_maps.csv"))
+        check_host_inversion(r, table(joinpath(DATA, "background_$(key)_history.csv")), maps)
         inversion_row(key, name, length(maps.i), r.iterations, r.data_reduction_pct, pct(r.contrast_recovery_pct),
                       window_rmse(maps, :eps_start), r.rmse)
     end

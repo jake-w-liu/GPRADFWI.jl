@@ -45,13 +45,19 @@ julia +1.13.5 --threads=1,4 --project=.. scripts/numbers.jl
 Run every stage with a single clean checkout. The numerical summaries check for a common Julia version, Enzyme
 version, processor and package revision. In a Git checkout they also compare
 the solver, examples, environment and experiment sources with that revision.
-Keep the Git history when reproducing the archived results.
+Keep the Git history to verify the archived results against their sources.
+For a source download of this release without Git metadata, extract the
+article data and set `GPR_PACKAGE_COMMIT=a9104aa` in the environment
+before running `scripts/numbers.jl`. This is the exact solver identifier
+recorded in the tables. It lets the script count the source lines and bytes
+in the downloaded copy. The script cannot check ancestry or local changes
+without the Git history.
 
 In a noise experiment, each seed records both the iteration limit and the number of accepted steps. Generate the full set of seeds in a fresh directory when changing versions or limits. Collecting seeds with different column layouts fails. The summary and the individual seed files must agree.
 
 The launchers write logs and exit codes under `$GPR_DATA/logs`. Each job writes its tables in a temporary directory. A failed job leaves the preceding tables in place. Check the exit status before using them. Run benchmark invocations for the same output directory in sequence. A single invocation can request several stages. The `ad3d` stage checks and joins the four 3D tables. In the 2D launcher, setting `GPR_SMOKE` directs short tests to `$GPR_DATA/smoke`. A nondefault `GPR_MAX_ITER=N` uses `$GPR_DATA/partial/max_iter_N` outside smoke mode.
 
-By default the scripts use this checkout and write tables to `data/`, figures to `figs/` and macros to `out/`. Override these locations with `GPR_PACKAGE`, `GPR_DATA`, `GPR_FIGS` and `GPR_PAPER`. For a package copy without Git metadata, set `GPR_PACKAGE_COMMIT` to its revision. If a GPU experiment uses a different checkout, instantiate its GPU environment first or set `GPR_GPU_PROJECT` to the corresponding environment.
+By default the scripts use this checkout and write tables to `data/`, figures to `figs/` and macros to `out/`. Override these locations with `GPR_PACKAGE`, `GPR_DATA`, `GPR_FIGS` and `GPR_PAPER`. For new experiments without Git metadata, set `GPR_PACKAGE_COMMIT` to the revision of the solver you are running. If a GPU experiment uses a different checkout, instantiate its GPU environment first or set `GPR_GPU_PROJECT` to the corresponding environment.
 
 ## Interpreting the benchmarks
 
